@@ -449,25 +449,95 @@ namespace ChinaClock
             Check(lines, ref fails, "时钟名排除 操作中心通知", !ClockForm.TimeNameRx.IsMatch("操作中心，2 个新通知"), "");
             Check(lines, ref fails, "时钟名排除 纯日期开头", !ClockForm.TimeNameRx.IsMatch("2026年11月6日"), "");
             Rectangle fLeft = TaskbarLayout.FitTarget(new Rectangle(6, 1000, 46, 60),
-                Rectangle.FromLTRB(0, 0, 58, 1080), DockEdge.Left, 120, 64, false);
+                Rectangle.FromLTRB(0, 0, 58, 1080), DockEdge.Left, 120, 64, false, 0);
             Check(lines, ref fails, "覆盖定位 左侧=底锚+钳制", fLeft.Bottom <= 1079 && fLeft.Left >= 1, fLeft.ToString());
             Rectangle fBottom = TaskbarLayout.FitTarget(new Rectangle(1800, 1042, 100, 36),
-                Rectangle.FromLTRB(0, 1040, 1920, 1080), DockEdge.Bottom, 110, 36, false);
+                Rectangle.FromLTRB(0, 1040, 1920, 1080), DockEdge.Bottom, 110, 36, false, 0);
             Check(lines, ref fails, "覆盖定位 底部=右锚+垂直居中",
                 fBottom.Right <= 1919 && Math.Abs((fBottom.Top + fBottom.Height / 2) - 1060) <= 2, fBottom.ToString());
             // Win11 宽内容（秒+星期行）不再向左压托盘图标：左缘=原生钟左缘-4，其余向右扩
             Rectangle trayB = Rectangle.FromLTRB(0, 1032, 1920, 1080);
-            Rectangle fWide = TaskbarLayout.FitTarget(new Rectangle(1807, 1042, 69, 36), trayB, DockEdge.Bottom, 110, 40, false);
+            Rectangle fWide = TaskbarLayout.FitTarget(new Rectangle(1807, 1042, 69, 36), trayB, DockEdge.Bottom, 110, 40, false, 0);
             Check(lines, ref fails, "覆盖定位 Win11 宽内容=左缘钳制不压图标",
                 fWide.Left == 1803 && fWide.Right == 1913, fWide.ToString());
-            Rectangle fOver = TaskbarLayout.FitTarget(new Rectangle(1807, 1042, 69, 36), trayB, DockEdge.Bottom, 129, 40, false);
+            Rectangle fOver = TaskbarLayout.FitTarget(new Rectangle(1807, 1042, 69, 36), trayB, DockEdge.Bottom, 129, 40, false, 0);
             Check(lines, ref fails, "覆盖定位 Win11 全宽放不下=回右锚", fOver.Left == 1751, fOver.ToString());
             // 预算恰满（maxW=115）时左移必须成功——缩字号阈值与窗口留白不一致时会差 2px 掉进
             // 右锚回退、压住音量按钮，此用例锁住该边界（见 FitToNativeClock 的 Pad 注释）
-            Rectangle fEdge = TaskbarLayout.FitTarget(new Rectangle(1807, 1042, 69, 36), trayB, DockEdge.Bottom, 115, 40, false);
+            Rectangle fEdge = TaskbarLayout.FitTarget(new Rectangle(1807, 1042, 69, 36), trayB, DockEdge.Bottom, 115, 40, false, 0);
             Check(lines, ref fails, "覆盖定位 Win11 恰满预算=左移成功不压音量", fEdge.Left == 1803 && fEdge.Right == 1918, fEdge.ToString());
-            Rectangle fW10 = TaskbarLayout.FitTarget(new Rectangle(1807, 1042, 69, 36), trayB, DockEdge.Bottom, 129, 40, true);
+            Rectangle fW10 = TaskbarLayout.FitTarget(new Rectangle(1807, 1042, 69, 36), trayB, DockEdge.Bottom, 129, 40, true, 0);
             Check(lines, ref fails, "覆盖定位 Win10 宽内容=维持右锚（右侧是操作中心）", fW10.Left == 1751, fW10.ToString());
+
+            // ---- 切桌面错位修复：右锚（FitTarget 的 rightAnchor）+ 探测矩形准入（ProbeRectPlausible）----
+            // 右锚：Win11 水平停靠时覆盖窗右缘改用托盘通知区右缘锚定，与实测矩形的右缘无关
+            Rectangle fAnchor = TaskbarLayout.FitTarget(new Rectangle(1807, 1042, 69, 36), trayB,
+                DockEdge.Bottom, 110, 40, false, 1908);
+            Check(lines, ref fails, "覆盖定位 Win11右锚=右缘锚定(tray.Right-1内)",
+                fAnchor.Right == Math.Min(1908 + 6, trayB.Right - 1), fAnchor.ToString());
+            Rectangle fAnchor2 = TaskbarLayout.FitTarget(new Rectangle(1700, 1042, 69, 36), trayB,
+                DockEdge.Bottom, 110, 40, false, 1908);
+            Check(lines, ref fails, "覆盖定位 Win11右锚=实测右缘平移不影响右缘",
+                fAnchor2.Right == fAnchor.Right, fAnchor2 + " vs " + fAnchor);
+            Rectangle fAnchorClamp = TaskbarLayout.FitTarget(new Rectangle(1807, 1042, 69, 36), trayB,
+                DockEdge.Bottom, 110, 40, false, 1920);
+            Check(lines, ref fails, "覆盖定位 Win11右锚超界=按任务栏右缘钳制",
+                fAnchorClamp.Right == trayB.Right - 1, fAnchorClamp.ToString());
+            // rightAnchor=0 ⇒ 与旧行为逐字段一致（旧公式复算对照）
+            Rectangle rLegacy = new Rectangle(1807, 1042, 69, 36);
+            Rectangle fNoAnchor = TaskbarLayout.FitTarget(rLegacy, trayB, DockEdge.Bottom, 110, 40, false, 0);
+            int legacyRight = Math.Min(rLegacy.Right + 4, trayB.Right - 1);
+            int legacyY = Math.Max(trayB.Top + 1, Math.Min(rLegacy.Top + rLegacy.Height / 2 - 20, trayB.Bottom - 40 - 1));
+            int legacyLeft = legacyRight - 110;
+            if (110 > rLegacy.Width + 10 && legacyLeft < rLegacy.Left - 4)
+            {
+                int shifted = rLegacy.Left - 4;
+                if (shifted + 110 <= trayB.Right - 2) legacyLeft = shifted;
+            }
+            Check(lines, ref fails, "覆盖定位 rightAnchor=0与旧行为逐字段一致",
+                fNoAnchor.X == legacyLeft && fNoAnchor.Y == legacyY
+                && fNoAnchor.Width == 110 && fNoAnchor.Height == 40 && fNoAnchor == fWide,
+                fNoAnchor + " vs " + new Rectangle(legacyLeft, legacyY, 110, 40));
+            // Win10 式任务栏 / 垂直停靠：右锚不生效，结果与 rightAnchor=0 完全一致
+            Rectangle fW10Anchor = TaskbarLayout.FitTarget(new Rectangle(1807, 1042, 69, 36), trayB,
+                DockEdge.Bottom, 129, 40, true, 1908);
+            Check(lines, ref fails, "覆盖定位 Win10式任务栏忽略右锚",
+                fW10Anchor == fW10, fW10Anchor + " vs " + fW10);
+            Rectangle fLeftAnchor = TaskbarLayout.FitTarget(new Rectangle(6, 1000, 46, 60),
+                Rectangle.FromLTRB(0, 0, 58, 1080), DockEdge.Left, 120, 64, false, 1908);
+            Check(lines, ref fails, "覆盖定位 垂直停靠忽略右锚", fLeftAnchor == fLeft, fLeftAnchor + " vs " + fLeft);
+
+            // 探测矩形准入：任务栏底停靠 1920x48，原生钟贴右端（gap=12px）
+            Rectangle trayRB = Rectangle.FromLTRB(0, 1032, 1920, 1080);
+            Rectangle clkRB = Rectangle.FromLTRB(1844, 1042, 1908, 1078);          // 正常
+            Rectangle clkRBShift = Rectangle.FromLTRB(1818, 1042, 1882, 1078);    // 切桌面失真：整体左移 26px、宽度不变
+            Check(lines, ref fails, "探测准入 Win11水平正常矩形通过",
+                TaskbarLayout.ProbeRectPlausible(clkRB, trayRB, DockEdge.Bottom, false, false, Rectangle.Empty, trayRB), "");
+            Check(lines, ref fails, "探测准入 切桌面左移26px失真矩形拒绝",
+                !TaskbarLayout.ProbeRectPlausible(clkRBShift, trayRB, DockEdge.Bottom, false, false, Rectangle.Empty, trayRB), "");
+            Check(lines, ref fails, "探测准入 平移超稳定带拒绝",
+                !TaskbarLayout.ProbeRectPlausible(clkRB, trayRB, DockEdge.Bottom, false, false,
+                    Rectangle.FromLTRB(1815, 1042, 1884, 1078), trayRB), "");
+            Check(lines, ref fails, "探测准入 右移越界矩形拒绝",
+                !TaskbarLayout.ProbeRectPlausible(Rectangle.FromLTRB(1850, 1042, 1930, 1078),
+                    trayRB, DockEdge.Bottom, false, false, Rectangle.Empty, trayRB), "");
+            Check(lines, ref fails, "探测准入 Win10式任务栏预留gap矩形通过",
+                TaskbarLayout.ProbeRectPlausible(Rectangle.FromLTRB(1790, 1042, 1854, 1078),
+                    trayRB, DockEdge.Bottom, true, false, Rectangle.Empty, trayRB), "");
+            Check(lines, ref fails, "探测准入 任务栏动过(previousTray变化)失真矩形放行",
+                TaskbarLayout.ProbeRectPlausible(clkRBShift, trayRB, DockEdge.Bottom, false, false,
+                    Rectangle.Empty, Rectangle.FromLTRB(0, 1030, 1918, 1078)), "");
+            Rectangle trayLeftRB = Rectangle.FromLTRB(0, 0, 58, 1080);
+            Check(lines, ref fails, "探测准入 垂直停靠贴底端矩形通过",
+                TaskbarLayout.ProbeRectPlausible(Rectangle.FromLTRB(0, 1000, 58, 1030),
+                    trayLeftRB, DockEdge.Left, false, false, Rectangle.Empty, trayLeftRB), "");
+            Check(lines, ref fails, "探测准入 垂直停靠离底端太远拒绝",
+                !TaskbarLayout.ProbeRectPlausible(Rectangle.FromLTRB(0, 800, 58, 900),
+                    trayLeftRB, DockEdge.Left, false, false, Rectangle.Empty, trayLeftRB), "");
+            Check(lines, ref fails, "探测准入 Win32来源跳过几何带但稳定带仍拒绝平移矩形",
+                !TaskbarLayout.ProbeRectPlausible(clkRBShift, trayRB, DockEdge.Bottom, false, true, clkRB, trayRB), "");
+            Check(lines, ref fails, "探测准入 Win32来源正常矩形通过",
+                TaskbarLayout.ProbeRectPlausible(clkRB, trayRB, DockEdge.Bottom, false, true, Rectangle.Empty, trayRB), "");
 
             // ---- C2：任务栏时钟窄槽位选行判定（PickLineMode 纯函数，合成宽度）----
             // 本机窄槽参考值：maxW≈80、Pad=16、三行高度预算 42（任务栏高 48 时 h-4）
@@ -3795,7 +3865,14 @@ namespace ChinaClock
         // 改为左缘最多越过原生钟左缘 4px，其余宽度向右扩（盖时钟右侧的通知铃带），
         // 全宽放不下（铃带也不够）时仍回右锚兜底。Win10 时钟右侧是操作中心按钮，
         // 向右扩会盖掉它，维持原右锚行为。
-        public static Rectangle FitTarget(Rectangle r, Rectangle tray, DockEdge dock, int w, int h, bool win10Style)
+        // rightAnchor>0（Win11 水平停靠）：右缘改用托盘通知区（TrayNotifyWnd）右缘锚定，
+        // 不再依赖 r.Right——切虚拟桌面动画期间 UIA 报回的时钟矩形会整体平移（实测约
+        // -26px、宽度不变），按 r.Right 定位会把覆盖窗右缘切进原生钟文字中间、原生钟
+        // 露出右半截（"18:08"剩"8:08"）。锚点与实测矩形无关 ⇒ 平移不再影响右缘。
+        // 仅水平停靠且非 Win10 式任务栏生效（Win10 时钟右侧是操作中心按钮，垂直停靠
+        // 时钟贴底端，两者都维持原逻辑）；左缘计算（含"左缘最多越过原生钟左缘 4px"
+        // 的左移分支）一律不变。
+        public static Rectangle FitTarget(Rectangle r, Rectangle tray, DockEdge dock, int w, int h, bool win10Style, int rightAnchor)
         {
             if (dock == DockEdge.Left || dock == DockEdge.Right)
             {
@@ -3804,7 +3881,9 @@ namespace ChinaClock
                 x = Math.Max(tray.Left + 1, Math.Min(x, tray.Right - w - 1));
                 return new Rectangle(x, bottom - h, w, h);
             }
-            int right = Math.Min(r.Right + 4, tray.Right - 1);
+            int right = (rightAnchor > 0 && !win10Style)
+                ? Math.Min(rightAnchor + 6, tray.Right - 1)
+                : Math.Min(r.Right + 4, tray.Right - 1);
             int y = r.Top + r.Height / 2 - h / 2;
             y = Math.Max(tray.Top + 1, Math.Min(y, tray.Bottom - h - 1));
             int left = right - w;
@@ -3814,6 +3893,60 @@ namespace ChinaClock
                 if (shifted + w <= tray.Right - 2) left = shifted;
             }
             return new Rectangle(left, y, w, h);
+        }
+
+        // 纯函数：探测到的时钟矩形是否可信（准入校验）。
+        // 背景：Win11 时钟是 XAML 元素，切虚拟桌面动画期间 UIA 报回的 BoundingRectangle
+        // 整体平移（实测约 -26px、宽度不变）；该错误矩形一旦被采纳，覆盖窗整体左偏、
+        // 右缘切进原生钟文字中间，且错误值会被 4s 的 fitTimer 用缓存反复应用，而下一次
+        // 真实重探又被 300s 节流 ⇒ 病态最长持续 5 分钟。故探测结果先过本函数再采纳。
+        // 三层判据：
+        //   1) 底线：矩形基本落在任务栏内（每边 ±4px 容差）且尺寸不小于 16x8；
+        //   2) 几何可信带（相对任务栏）：水平停靠时钟贴右端，垂直停靠时钟贴底端。
+        //      fromWin32=true 时跳过本条——Win32 HWND 实测可信，而 ExplorerPatcher 的
+        //      Win10 式任务栏在 Win11 上 gap 约 70px，会被几何带误杀；
+        //   3) 稳定带（相对上次采纳值）：不得平移。prevTray 与本次任务栏矩形不同 =
+        //      任务栏动过（explorer 重启/挪任务栏/DPI），历史值不可比 ⇒ 整条放行。
+        public static bool ProbeRectPlausible(Rectangle r, Rectangle tray, DockEdge dock,
+            bool win10Style, bool fromWin32, Rectangle prevNative, Rectangle prevTray)
+        {
+            if (r.IsEmpty || tray.IsEmpty) return false;
+            // 1) 底线：矩形基本落在任务栏内 + 最小尺寸
+            if (r.Left < tray.Left - 4 || r.Right > tray.Right + 4
+                || r.Top < tray.Top - 4 || r.Bottom > tray.Bottom + 4) return false;
+            if (r.Width < 16 || r.Height < 8) return false;
+            // 任务栏动过（explorer 重启/挪任务栏/DPI 变化）：历史值不可比，整条放行
+            if (!prevTray.IsEmpty && prevTray != tray) return true;
+            // 2) 几何可信带
+            if (!fromWin32)
+            {
+                float k = Math.Max(0.5f, Math.Min(4f, Math.Min(tray.Width, tray.Height) / 48f));
+                bool horizontal = dock == DockEdge.Bottom || dock == DockEdge.Top;
+                if (horizontal)
+                {
+                    int gap = tray.Right - r.Right;
+                    if (!win10Style)
+                    {
+                        if (gap < 0 || gap > 24) return false;
+                    }
+                    else
+                    {
+                        if (gap < 30 * k || gap > 130 * k) return false;
+                    }
+                }
+                else
+                {
+                    int gap = tray.Bottom - r.Bottom;
+                    if (gap < 0 || gap > 48 * k) return false;
+                }
+            }
+            // 3) 稳定带：与上次采纳的矩形相比不得平移（两种来源都查）
+            if (!prevNative.IsEmpty)
+            {
+                if (Math.Abs(r.Right - prevNative.Right) > 12) return false;
+                if (Math.Abs(r.Bottom - prevNative.Bottom) > 8) return false;
+            }
+            return true;
         }
 
         // C2：任务栏时钟窄槽位排版形态的纯决策函数（无任何 UI/全局状态，--selftest 用
@@ -10710,6 +10843,7 @@ namespace ChinaClock
 
         private Rectangle _nativeRect;   // 系统时钟区域（物理像素）
         private Rectangle _trayRect;     // 任务栏区域
+        private Rectangle _notifyRect;   // 托盘通知区（TrayNotifyWnd）区域：Win11 水平停靠时用作覆盖窗右缘锚点（取不到=空，走旧逻辑）
         private DockEdge _dock = DockEdge.Bottom; // 任务栏停靠边（F1，随 EnsureTrayRect 刷新）
         private Color _bg = SystemColors.Control;
         private bool _lightTaskbar = true;
@@ -10718,6 +10852,7 @@ namespace ChinaClock
         private bool _hideDate, _hideTz; // 侧边窄栏放不下的行（F1 宽度自适应；本机时间不上任务栏，见 F2）
         private float _fontScale = 1f, _fontScaleCache = -1f;       // 窄栏时间行缩字号
         private ClockLineMode _lineMode = ClockLineMode.Inline;     // C3：FitToNativeClock 选定的排版形态（初始 Inline=旧行为）
+        private string _lastFitSig = "";   // 上次 fit 的输入签名（差值检测用：输入没变就不重算、不动 Bounds）
         private Font _f1, _f2, _f3;
         private ToolTip _tip;            // A2：悬停显示 农历/节日/倒计时
         private string _lastTipText = "";
@@ -11191,6 +11326,18 @@ namespace ChinaClock
             else _nativeRect = r;
             if (r.IsEmpty || _trayRect.IsEmpty) return;
 
+            // 差值检测：输入没变就不重算。fitTimer 每 4s 调一次，绝大多数时候输入完全相同
+            // （矩形/任务栏/停靠边/右锚锚点/四段文本都没动），早退可省下 5 档字体测量。
+            // 签名必须覆盖所有影响结果的输入：实测矩形、任务栏矩形、停靠边、右锚锚点、
+            // 以及四段显示文本（设置项变化最终都体现在文本上，如 ShowWeekday/ShowDateLine/
+            // ShowSecondClock；PretendDock 变化体现在 _dock）——故无需额外钩子。
+            string sig = r.X + "," + r.Y + "," + r.Width + "," + r.Height
+                + "|" + _trayRect.X + "," + _trayRect.Y + "," + _trayRect.Width + "," + _trayRect.Height
+                + "|" + (int)_dock
+                + "|" + _notifyRect.X + "," + _notifyRect.Y + "," + _notifyRect.Width + "," + _notifyRect.Height
+                + "|" + _timeCore + "|" + _weekText + "|" + _timeText + "|" + _dateText + "|" + _tzText;
+            if (sig == _lastFitSig) { if (IsHandleCreated) AssertTopmost(); return; }
+
             bool vertical = _dock == DockEdge.Left || _dock == DockEdge.Right;
             // 侧边窄栏的可用宽度；Win11 水平停靠同样限宽——上限=原生钟左缘到屏幕右缘
             // （内容过宽时向右扩盖铃带、不压左侧图标，见 FitTarget；放不下先缩字号/藏行）
@@ -11315,9 +11462,15 @@ namespace ChinaClock
                 h = Math.Max(h, Math.Min(total + 4, _trayRect.Height - 8));
             }
 
-            var target = TaskbarLayout.FitTarget(r, _trayRect, _dock, w, h, TaskbarLayout.Win10StyleTaskbar);
+            // 右锚（Win11 水平停靠）：覆盖窗右缘改用托盘通知区（TrayNotifyWnd）右缘锚定，
+            // 不再随实测矩形平移而切进原生钟文字；垂直停靠、Win10 式任务栏（时钟右侧是
+            // 操作中心按钮）、取不到通知区时一律走旧逻辑（rightAnchor=0）。
+            int rightAnchor = (!vertical && !TaskbarLayout.Win10StyleTaskbar && !_notifyRect.IsEmpty)
+                ? _notifyRect.Right : 0;
+            var target = TaskbarLayout.FitTarget(r, _trayRect, _dock, w, h, TaskbarLayout.Win10StyleTaskbar, rightAnchor);
             if (Bounds != target) { Bounds = target; Invalidate(); }
             if (IsHandleCreated) AssertTopmost();
+            _lastFitSig = sig;
         }
 
         // 刷新任务栏矩形与停靠边（FindWindow/GetWindowRect 很快，可在 UI 线程调用；
@@ -11331,6 +11484,21 @@ namespace ChinaClock
             GetWindowRect(tray, out tr);
             _trayRect = Rectangle.FromLTRB(tr.Left, tr.Top, tr.Right, tr.Bottom);
             _dock = TaskbarLayout.PretendDock ?? TaskbarLayout.Detect(_trayRect, Screen.PrimaryScreen.Bounds);
+            // 托盘通知区（TrayNotifyWnd）：Win11 水平停靠时用它的右缘锚定覆盖窗右缘——
+            // 切虚拟桌面动画期间 UIA 报回的时钟矩形会整体平移（实测约 -26px），按实测
+            // 矩形的右缘定位会把覆盖窗右缘切进原生钟文字中间（原生钟露出右半截）。
+            // 取不到（部分 Win11 构建无此子窗口）时置空，回退旧的按实测矩形定位。
+            _notifyRect = Rectangle.Empty;
+            IntPtr notify = FindWindowEx(tray, IntPtr.Zero, "TrayNotifyWnd", null);
+            if (notify != IntPtr.Zero)
+            {
+                RECT nr;
+                if (GetWindowRect(notify, out nr))
+                {
+                    Rectangle n = Rectangle.FromLTRB(nr.Left, nr.Top, nr.Right, nr.Bottom);
+                    if (n.Width > 0 && n.Height > 0) _notifyRect = n;
+                }
+            }
         }
 
         // 仅在 UI 线程调用：后台线程实测系统时钟矩形（Win32 类名路径优先，UIA 兜底）。
@@ -11339,26 +11507,83 @@ namespace ChinaClock
         //   未实测到矩形时每 4 秒重试；实测到后每 5 分钟刷新一次（随日期文字变宽、
         //   explorer 重启、用户挪任务栏等自动跟上）。force=true 忽略节流立即探测。
         //   上一轮还没返回（UIA 阻塞）就不再排队，防止线程池堆积。
+        // 探测结果：时钟矩形 + 该次测得的任务栏矩形 + 是否来自 Win32 路径
+        // （任务栏矩形必须与探测同一时刻测量，才能判断“任务栏是否动过”）
+        private struct ProbeResult
+        {
+            public Rectangle Rect;
+            public Rectangle Tray;
+            public bool FromWin32;
+        }
+
         private DateTime _lastProbeAt = DateTime.MinValue;
         private int _probeInFlight;
+        private int _probeRetries;                            // 连续被拒次数（达 3 次后不再快探，等正常节奏）
+        private DateTime _probeRetryAt = DateTime.MinValue;   // 下次允许快探的时间（拒收后 800ms）
 
         private void ReprobeAsync(bool force)
         {
             DateTime now = DateTime.UtcNow;
-            if (!force && (now - _lastProbeAt).TotalSeconds < (_nativeRect.IsEmpty ? 4 : 300)) return;
+            // 拒收后的快速重探：探测结果被判为不可信（多半是切虚拟桌面动画期的 UIA 瞬时
+            // 失真）时，800ms 后允许绕过 300s 节流再探一次；否则错误矩形会被 4s 的
+            // fitTimer 用缓存反复应用，而下一次真实重探又被 300s 节流 ⇒ 病态最长 5 分钟。
+            // 连续被拒 3 次后不再快探（避免真出问题时无休止重探）。
+            bool retry = _probeRetries > 0 && _probeRetries < 3 && now >= _probeRetryAt;
+            if (!force && !retry && (now - _lastProbeAt).TotalSeconds < (_nativeRect.IsEmpty ? 4 : 300)) return;
             if (System.Threading.Interlocked.CompareExchange(ref _probeInFlight, 1, 0) != 0) return;
             _lastProbeAt = now;
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
-                    Rectangle r = TryWin32ClockRect();
-                    if (r.IsEmpty) r = TryUiaRect();
-                    if (!r.IsEmpty && IsHandleCreated)
-                        BeginInvoke((MethodInvoker)delegate { FitToNativeClock(r); });
+                    ProbeResult pr = new ProbeResult();
+                    pr.Rect = TryWin32ClockRect();
+                    pr.FromWin32 = !pr.Rect.IsEmpty;
+                    if (pr.Rect.IsEmpty) pr.Rect = TryUiaRect();
+                    pr.Tray = TryTrayRect();
+                    if (!pr.Rect.IsEmpty && IsHandleCreated)
+                    {
+                        ProbeResult captured = pr;
+                        BeginInvoke((MethodInvoker)delegate { ApplyProbeResult(captured); });
+                    }
                 }
                 finally { System.Threading.Interlocked.Exchange(ref _probeInFlight, 0); }
             });
+        }
+
+        // 仅在 UI 线程调用：探测结果的准入校验与采纳。不可信的结果一律拒收——不改
+        // _nativeRect、不动 Bounds（覆盖窗保持原位，不会被错误矩形带着左偏）；
+        // 拒收后安排一次 800ms 后的快探。采纳时清零重试计数。
+        private void ApplyProbeResult(ProbeResult pr)
+        {
+            if (pr.Rect.IsEmpty) return;
+            Rectangle tray = pr.Tray.IsEmpty ? _trayRect : pr.Tray;
+            if (!TaskbarLayout.ProbeRectPlausible(pr.Rect, tray, _dock, TaskbarLayout.Win10StyleTaskbar,
+                pr.FromWin32, _nativeRect, _trayRect))
+            {
+                _probeRetryAt = DateTime.UtcNow.AddMilliseconds(800);
+                _probeRetries++;
+                return;
+            }
+            _probeRetries = 0;
+            _probeRetryAt = DateTime.MinValue;
+            FitToNativeClock(pr.Rect);
+        }
+
+        // 仅在后台线程调用：取任务栏矩形（与探测同一时刻测量，便于比对“任务栏是否动过”）
+        private static Rectangle TryTrayRect()
+        {
+            try
+            {
+                IntPtr tray = FindWindow("Shell_TrayWnd", null);
+                if (tray == IntPtr.Zero) return Rectangle.Empty;
+                RECT tr;
+                if (!GetWindowRect(tray, out tr)) return Rectangle.Empty;
+                Rectangle r = Rectangle.FromLTRB(tr.Left, tr.Top, tr.Right, tr.Bottom);
+                if (r.Width <= 0 || r.Height <= 0) return Rectangle.Empty;
+                return r;
+            }
+            catch { return Rectangle.Empty; }
         }
 
         // 仅在后台线程调用：Win10 原生任务栏的经典定位——Shell_TrayWnd → TrayNotifyWnd →
