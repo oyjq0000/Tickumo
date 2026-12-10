@@ -29,6 +29,7 @@ namespace ChinaClock
         private Font _fSection;                  // 小节标题粗体（日程/黄历 + 宜/忌标签）
         private Rectangle _btnToday, _btnAgenda;
         private Rectangle _viewport;             // 滚动视口（月块卡片流区域，mode0 的可见范围）
+        private const int MonthBlockRadius = 2;
         private int _viewportH;                  // 视口高（构造时按 DPI 定）
         private int _pickMode;      // 中部层级：0=月块卡片流 1=选月 2=选年（十年区）3=近期日程列表
         private int _pickYear;      // 选月/选年视图浏览的年份
@@ -83,8 +84,7 @@ namespace ChinaClock
 
             using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) _s = g.DpiX / 96f;
 
-            // 主题与强调色（C1/C3）——面板每次打开重建，改设置后下次打开即生效
-            Settings.Load();
+            // 主题与强调色（C1/C3）取本次打开面板时读入的设置。
             P = PanelPalette.Load();
             BackColor = P.Back;
             _cText = P.Text; _cSub = P.Sub; _cRed = P.Red; _cBlue = P.Blue; _cGood = P.Good; _cAccent = P.Accent; _cDim = P.Dim;
@@ -129,11 +129,10 @@ namespace ChinaClock
             // 目标屏幕先定下来（审查 S08）：有记忆位置就用它所在屏，否则用任务栏屏。
             // 尺寸必须按**最终目标屏**的工作区算——此前按任务栏屏算完尺寸、位置却
             // 移到另一块小屏，结果面板超出那块屏的工作区
-            Screen scr;
-            if (Settings.PanelX >= 0 && Settings.PanelY >= 0)
-                scr = Screen.FromPoint(new Point(Settings.PanelX, Settings.PanelY));
-            else
-                scr = tray.IsEmpty ? Screen.PrimaryScreen : Screen.FromRectangle(tray);
+            Point? savedPosition = Settings.PanelPosition;
+            Screen scr = savedPosition.HasValue
+                ? Screen.FromPoint(savedPosition.Value)
+                : tray.IsEmpty ? Screen.PrimaryScreen : Screen.FromRectangle(tray);
             // 审查 T16/R12/S08：按目标屏幕工作区同时钳制宽高。
             // 宽度：月历本身是硬核；卡片可收缩到 200 逻辑像素，仍放不下就改为
             // **覆盖式**（卡片盖在月历上，不再并排占宽）——1280×200% 这类小屏
@@ -187,6 +186,7 @@ namespace ChinaClock
                 _calX = 0;                                      // 卡片在右：月历靠左
                 _cardRect = new Rectangle(_calW + gap, 0, _cardW, h);
             }
+            _viewport = new Rectangle(_calX, _pad + _headerH + _titleH, _calW, _viewportH);
             using (GraphicsPath path = RoundedPath(new Rectangle(_calX, 0, _calW - 1, h - 1), Scale(10)))
                 Region = new Region(path);
 
@@ -196,18 +196,8 @@ namespace ChinaClock
             if (dock == DockEdge.Top) loc = new Point(wa.Right - fullW - Scale(10), wa.Top + Scale(8));
             else if (dock == DockEdge.Left) loc = new Point(wa.Left + Scale(10), wa.Bottom - h - Scale(8));
             else loc = new Point(wa.Right - fullW - Scale(10), wa.Bottom - h - Scale(8)); // 底/右停靠
-            loc.X = Math.Max(wa.Left, Math.Min(loc.X, wa.Right - fullW));
-            loc.Y = Math.Max(wa.Top, Math.Min(loc.Y, wa.Bottom - h));
-            if (Settings.PanelX >= 0 && Settings.PanelY >= 0)
-            {
-                // 记忆位置（A8：拖动头部后保存）：钳回该位置所在屏幕的工作区，
-                // 屏幕拓扑变化（拔显示器等）时自动收回可见范围。
-                // 目标屏 scr 已按该记忆位置选定，尺寸也是按它的工作区算的（审查 S08）
-                loc = new Point(
-                    Math.Max(wa.Left, Math.Min(Settings.PanelX, wa.Right - fullW)),
-                    Math.Max(wa.Top, Math.Min(Settings.PanelY, wa.Bottom - h)));
-            }
-            Location = loc;
+            // 拔掉副屏后，Screen.FromPoint 选取最近的现有显示器，位置钳进它的工作区。
+            Location = ClampPanelPosition(savedPosition ?? loc, Size, wa);
 
             DateTime now = Now();
             _selected = now.Date;
@@ -372,16 +362,11 @@ namespace ChinaClock
             if (_pickMode != 0) { PickClick(p); return; }
 
             // 月块卡片流：先查块月标题（下钻），再查块内日格
-            int k = BlockAt(p.Y);
-            if (k >= 0 && _scrollOffset == 0)
+            MonthBlock block;
+            if (TryHitMonthBlock(p, out block) && _viewport.Contains(block.Title) && block.Title.Contains(p))
             {
-                int top = BlockTop(k);
-                Rectangle tr = new Rectangle(_calX + _pad, top, _cellW * 7, Scale(22));
-                if (tr.Contains(p))
-                {
-                    DrillTitle(new DateTime(_viewMonth.Year, _viewMonth.Month, 1).AddMonths(k).Year);
-                    return;
-                }
+                DrillTitle(block.Month.Year);
+                return;
             }
             DateTime hit;
             if (HitDayCell(p, out hit))
@@ -417,26 +402,15 @@ namespace ChinaClock
             }
         }
 
-        // 视口内点 → 日期（块几何反解：全局 y → 块 k → 块内标题/周头/网格区段）；非日格返回 false
+        // 视口内点 → 日期。只接受确实绘制了日期格的区域。
         private bool HitDayCell(Point p, out DateTime d)
         {
             d = DateTime.MinValue;
-            if (_pickMode != 0 || !_viewport.Contains(p.X, p.Y)) return false;
-            int step = ViewportStep();
-            int k = BlockAt(p.Y);
-            if (k < 0) return false;
-            int top = BlockTop(k);
-            int inBlock = p.Y - top;
-            int gridY = Scale(22) + Scale(22); // 块内：标题行 + 周头行
-            if (inBlock < gridY) return false; // 月标题/周头行
-            int relY = inBlock - gridY;
-            int row = Math.Max(0, Math.Min(5, relY / _cellH));
-            int relX = p.X - (_calX + _pad + _wkCol);
-            if (relX < 0 || relX >= _cellW * 7) return false;
-            int col = Math.Max(0, Math.Min(6, relX / _cellW));
-            DateTime month = _viewMonth.AddMonths(k);
-            if (month.Year < 1901 || month.Year > 2100) return false;
-            d = GridStart(month).AddDays(row * 7 + col).Date;
+            MonthBlock block;
+            if (_pickMode != 0 || !TryHitMonthBlock(p, out block) || !block.Grid.Contains(p)) return false;
+            int row = (p.Y - block.Grid.Top) / _cellH;
+            int col = (p.X - block.Grid.Left) / _cellW;
+            d = GridStart(block.Month).AddDays(row * 7 + col);
             return true;
         }
 
@@ -445,10 +419,15 @@ namespace ChinaClock
         {
             Point pt = Location;
             Screen scr = Screen.FromPoint(new Point(pt.X + Width / 2, pt.Y + Height / 2));
-            Rectangle wa = scr.WorkingArea;
-            Settings.PanelX = Math.Max(wa.Left, Math.Min(pt.X, wa.Right - Width));
-            Settings.PanelY = Math.Max(wa.Top, Math.Min(pt.Y, wa.Bottom - Height));
+            Settings.PanelPosition = ClampPanelPosition(pt, Size, scr.WorkingArea);
             Settings.Save();
+        }
+
+        internal static Point ClampPanelPosition(Point position, Size size, Rectangle workingArea)
+        {
+            return new Point(
+                Math.Max(workingArea.Left, Math.Min(position.X, workingArea.Right - size.Width)),
+                Math.Max(workingArea.Top, Math.Min(position.Y, workingArea.Bottom - size.Height)));
         }
 
         // 日格点击统一入口（含系统判定为"双击"的第二击）：全部按浏览处理——选中
@@ -810,11 +789,6 @@ namespace ChinaClock
             _pickMode = 0; _hot = -1; Invalidate();
         }
 
-        private DateTime GridStart()
-        {
-            return GridStart(_viewMonth);
-        }
-
         // 某月块的网格首格（该月 1 号回退到最近周一，周一起始）
         private static DateTime GridStart(DateTime month)
         {
@@ -825,21 +799,49 @@ namespace ChinaClock
         // ---- 多月滚动卡片流几何（优效日历式：每月一块，块间间隔，滚轮滚动+吸附） ----
 
         // 单块步进：月标题行 + 周头行 + 6 行网格 + 块间间隔（与 DrawBlock 的布局严格一致）
-        private int ViewportStep() { return Scale(22) + Scale(22) + _cellH * 6 + Scale(12); }
+        private int ViewportStep() { return 2 * Scale(22) + _cellH * 6 + Scale(12); }
 
         // 块 k（月份 = _viewMonth.AddMonths(k)）顶部在窗内的 y
         private int BlockTop(int k) { return _viewport.Y + k * ViewportStep() - _scrollOffset; }
 
-        // 窗口 y → (块 k, 块内 y)；找不到（视口外）返回 k=-1
-        private int BlockAt(int winY)
+        private struct MonthBlock
         {
-            int step = ViewportStep();
-            for (int k = -2; k <= 2; k++)
+            internal DateTime Month;
+            internal Rectangle Title;
+            internal Rectangle WeekHeader;
+            internal Rectangle Grid;
+        }
+
+        private bool TryVisibleMonthBlock(int offset, out MonthBlock block)
+        {
+            block = new MonthBlock();
+            int top = BlockTop(offset);
+            int labelHeight = Scale(22);
+            int gridHeight = _cellH * 6;
+            if (top >= _viewport.Bottom || top + 2 * labelHeight + gridHeight <= _viewport.Top) return false;
+            DateTime month = _viewMonth.AddMonths(offset);
+            if (month.Year < 1901 || month.Year > 2100) return false;
+            int left = _calX + _pad;
+            int width = _cellW * 7;
+            block.Month = month;
+            block.Title = new Rectangle(left, top, width, labelHeight);
+            block.WeekHeader = new Rectangle(left, block.Title.Bottom, width, labelHeight);
+            block.Grid = new Rectangle(left + _wkCol, block.WeekHeader.Bottom, width, gridHeight);
+            return true;
+        }
+
+        private bool TryHitMonthBlock(Point point, out MonthBlock block)
+        {
+            if (_viewport.Contains(point))
             {
-                int top = BlockTop(k);
-                if (winY >= top && winY < top + step - Scale(12)) return k;
+                for (int k = -MonthBlockRadius; k <= MonthBlockRadius; k++)
+                {
+                    if (TryVisibleMonthBlock(k, out block) && point.Y >= block.Title.Top && point.Y < block.Grid.Bottom)
+                        return true;
+                }
             }
-            return -1;
+            block = new MonthBlock();
+            return false;
         }
 
         // 开始滚动（清除悬停与 tooltip：内容在动，悬停必然失准）
@@ -993,18 +995,15 @@ namespace ChinaClock
             // 中部：mode0 = 多月滚动卡片流（每月一块：月标题 + 周头 + 网格，块间间隔，
             //   滚轮滚动 + 吸附对齐月界）；mode1/2 = 年月选择视图；mode3 = 近期日程列表。
             // 选择器/列表覆盖整个视口（矩形均为窗内坐标，含 _calX）
-            int vy = _pad + _headerH + _titleH;
-            _viewport = new Rectangle(_calX, vy, _calW, _viewportH);
+            int vy = _viewport.Top;
             if (_pickMode == 0)
             {
                 _todayCache = now.Date; // 帧级缓存：DrawCell 每格比今天
                 g.SetClip(new Rectangle(_calX, vy, _calW, _viewportH + 1)); // GDI+ 元素裁剪（文字由格级判断兜底）
-                int step = ViewportStep();
-                for (int k = -2; k <= 2; k++)
+                for (int k = -MonthBlockRadius; k <= MonthBlockRadius; k++)
                 {
-                    int top = BlockTop(k);
-                    if (top + step <= vy || top >= vy + _viewportH) continue; // 块不在视口内
-                    DrawBlock(g, k, top);
+                    MonthBlock block;
+                    if (TryVisibleMonthBlock(k, out block)) DrawBlock(g, block);
                 }
                 g.ResetClip();
                 // 月份提示浮层（优效日历同款）：滚动中/刚停下时提示视口顶块月份，帮助定位
@@ -1476,51 +1475,45 @@ namespace ChinaClock
         }
 
         // 月块绘制（多月滚动卡片流）：月标题（点击下钻选月）+ 周数列表头 + 周数列 + 6×7 网格。
-        // top 为该块顶部的窗内 y（已含滚动偏移）；块月 = _viewMonth.AddMonths(k)。
-        // 注意：TextRenderer(GDI) 不吃 GDI+ SetClip，滚动中的裁剪靠逐行/逐格与视口相交判断
-        private void DrawBlock(Graphics g, int k, int top)
+        // TextRenderer 的逐行和逐格可见性检查与点击共用块矩形。
+        private void DrawBlock(Graphics g, MonthBlock block)
         {
-            DateTime month = _viewMonth.AddMonths(k);
-            if (month.Year < 1901 || month.Year > 2100) return;
-            int bx = _calX + _pad;
-            int bw = _cellW * 7;
-            Rectangle vp = new Rectangle(_calX, _viewport.Y, _calW, _viewportH);
+            DateTime month = block.Month;
+            int bx = block.Title.Left;
 
             // 月标题（优效日历式每块自带）：左对齐，点击下钻选月；查看月（吸附顶块）强调色
-            Rectangle tr = new Rectangle(bx, top, bw, Scale(22));
-            if (tr.Top >= vp.Top && tr.Bottom <= vp.Bottom) // 行级可见性（滚动裁剪）
+            if (_viewport.Contains(block.Title)) // 行级可见性（滚动裁剪）
             {
                 bool isViewMonth = month.Year == _viewMonth.Year && month.Month == _viewMonth.Month;
-                TextRenderer.DrawText(g, month.ToString("yyyy年M月"), _fSection, tr,
+                TextRenderer.DrawText(g, month.ToString("yyyy年M月"), _fSection, block.Title,
                     isViewMonth ? _cAccent : _cSub,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             }
 
             // 周头行（周一起始）
-            int headY = top + Scale(22);
-            Rectangle headRow = new Rectangle(bx, headY, bw, Scale(22));
-            if (headRow.Top >= vp.Top && headRow.Bottom <= vp.Bottom)
+            int headY = block.WeekHeader.Top;
+            if (_viewport.Contains(block.WeekHeader))
             {
                 for (int i = 0; i < 7; i++)
                 {
-                    Rectangle r = new Rectangle(bx + _wkCol + _cellW * i, headY, _cellW, Scale(22));
+                    Rectangle r = new Rectangle(block.Grid.Left + _cellW * i, headY, _cellW, block.WeekHeader.Height);
                     TextRenderer.DrawText(g, WeekNames[i], _fWeek, r, i >= 5 ? _cRed : _cSub,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 }
                 if (_wkCol > 0)
-                    TextRenderer.DrawText(g, "周", _fSmall, new Rectangle(bx, headY, _wkCol - Scale(6), Scale(22)), _cSub,
+                    TextRenderer.DrawText(g, "周", _fSmall, new Rectangle(bx, headY, _wkCol - Scale(6), block.WeekHeader.Height), _cSub,
                         TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
             }
 
             // 周数列（B2）：每行取该行周四的 ISO 周数
             DateTime gridStart = GridStart(month);
-            int gridY = headY + Scale(22);
+            int gridY = block.Grid.Top;
             if (_wkCol > 0)
             {
                 for (int row = 0; row < 6; row++)
                 {
                     Rectangle rc = new Rectangle(bx, gridY + _cellH * row, _wkCol - Scale(6), _cellH);
-                    if (rc.Top < vp.Top || rc.Bottom > vp.Bottom) continue; // 行级可见性
+                    if (!_viewport.Contains(rc)) continue; // 行级可见性
                     TextRenderer.DrawText(g, CalendarData.IsoWeek(gridStart.AddDays(row * 7 + 3)).ToString(),
                         _fSmall, rc, _cSub,
                         TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
@@ -1531,15 +1524,14 @@ namespace ChinaClock
             for (int i = 0; i < 42; i++)
             {
                 int col = i % 7, row = i / 7;
-                Rectangle cr = new Rectangle(bx + _wkCol + _cellW * col, gridY + _cellH * row, _cellW, _cellH);
-                if (cr.Bottom <= vp.Top || cr.Top >= vp.Bottom) continue; // 格级可见性（滚动裁剪）
-                DrawCell(g, bx + _wkCol, gridY, col, row, gridStart.AddDays(i), month);
+                Rectangle cell = new Rectangle(block.Grid.Left + _cellW * col, gridY + _cellH * row, _cellW, _cellH);
+                if (!_viewport.IntersectsWith(cell)) continue; // 格级可见性（滚动裁剪）
+                DrawCell(g, cell, gridStart.AddDays(i), month);
             }
         }
 
-        private void DrawCell(Graphics g, int gx, int gy, int col, int row, DateTime d, DateTime blockMonth)
+        private void DrawCell(Graphics g, Rectangle r, DateTime d, DateTime blockMonth)
         {
-            Rectangle r = new Rectangle(gx + _cellW * col, gy + _cellH * row, _cellW, _cellH);
             bool other = d.Year != blockMonth.Year || d.Month != blockMonth.Month;
             CalendarData.DayInfo di = CalendarData.Get(d);
             bool weekend = d.DayOfWeek == DayOfWeek.Saturday || d.DayOfWeek == DayOfWeek.Sunday;

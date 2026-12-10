@@ -32,7 +32,7 @@ namespace ChinaClock
         public static int ClickActionMiddle = 1;     // 时钟中键：0=无 1=设置 2=新建日程 3=日历面板
         public static int RemindAdvanceMinutes = 0;  // 日程到点提醒提前量（分钟，0=到点才提醒）
         public static bool HotkeyEnabled = true;     // 全局热键 Ctrl+Alt+C 开/关日历面板
-        public static int PanelX = -1, PanelY = -1;
+        private static int PanelX = -1, PanelY = -1;
         private static bool? _panelPositionSaved;
         internal static Point? PanelPosition
         {

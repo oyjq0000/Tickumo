@@ -23,8 +23,14 @@ namespace ChinaClock
         public AgendaItem Result;    // 保存成功时的条目
 
         public AgendaEditForm(AgendaItem src)
+            : this(src, MainClock.Now)
+        {
+        }
+
+        internal AgendaEditForm(AgendaItem src, DateTime now)
             : base(src == null ? "添加日程" : "编辑日程", 420, 390)
         {
+            DateTime today = PickerDate(now.Date);
             int padL = Scale(20), padR = Scale(20);
             int y = Scale(54);
 
@@ -75,7 +81,9 @@ namespace ChinaClock
             _lblD1.AutoSize = true;
             _lblD1.Location = new Point(0, Scale(7));
             _dyn.Controls.Add(_lblD1);
-            _d1 = MakeDate(SrcDate(src));
+            DateTime start = src == null ? today : src.Date;
+            if (start < DateTimePicker.MinimumDateTime || start > DateTimePicker.MaximumDateTime) start = today;
+            _d1 = MakeDate(start);
             _d1.Location = new Point(Scale(96), Scale(3));
             _d1.ValueChanged += delegate { UpdatePreview(); };
             _dyn.Controls.Add(_d1);
@@ -87,7 +95,7 @@ namespace ChinaClock
             _lblD2.AutoSize = true;
             _lblD2.Location = new Point(Scale(226), Scale(7));
             _dyn.Controls.Add(_lblD2);
-            _d2 = MakeDate(src != null && src.EndDate > src.Date ? src.EndDate : DateTime.Today.AddDays(1));
+            _d2 = MakeDate(PickerDate(src != null && src.EndDate > src.Date ? src.EndDate : today.AddDays(1)));
             _d2.Location = new Point(Scale(266), Scale(3));
             _d2.Size = new Size(Scale(114), Scale(24));
             _d2.ValueChanged += delegate { UpdatePreview(); };
@@ -115,6 +123,7 @@ namespace ChinaClock
             _dTime = new DateTimePicker();
             _dTime.Format = DateTimePickerFormat.Custom;
             _dTime.CustomFormat = "HH:mm";
+            _dTime.Value = PickerDate(today.AddHours(now.Hour).AddMinutes(now.Minute));
             _dTime.ShowUpDown = true;
             _dTime.Font = _fText;
             _dTime.Size = new Size(Scale(76), Scale(24));
@@ -127,9 +136,10 @@ namespace ChinaClock
             {
                 int hh, mm;
                 string[] tt = src.Time.Split(':');
-                if (tt.Length == 2 && int.TryParse(tt[0], out hh) && int.TryParse(tt[1], out mm))
+                if (tt.Length == 2 && int.TryParse(tt[0], out hh) && int.TryParse(tt[1], out mm)
+                    && hh >= 0 && hh < 24 && mm >= 0 && mm < 60)
                 {
-                    _dTime.Value = DateTime.Today.AddHours(hh).AddMinutes(mm);
+                    _dTime.Value = PickerDate(today.AddHours(hh).AddMinutes(mm));
                     _cbTime.Checked = true; // 触发启用 + 预览
                 }
             }
@@ -203,14 +213,11 @@ namespace ChinaClock
             return n;
         }
 
-        private static DateTime SrcDate(AgendaItem src)
+        private static DateTime PickerDate(DateTime date)
         {
-            // 审查 R05：每年/农历条目的 Date 是占位（0001-01-01），直接赋给
-            // DateTimePicker.Value 会在构造阶段抛超出 MinDate 异常——整个编辑窗打不开。
-            // 钳到控件支持范围，取"今天"作为此类条目的默认基准日
-            DateTime d = src != null && src.Date != DateTime.MinValue ? src.Date : DateTime.Today;
-            if (d < DateTimePicker.MinimumDateTime || d > DateTimePicker.MaximumDateTime) d = DateTime.Today;
-            return d;
+            if (date < DateTimePicker.MinimumDateTime) return DateTimePicker.MinimumDateTime;
+            if (date > DateTimePicker.MaximumDateTime) return DateTimePicker.MaximumDateTime;
+            return date;
         }
 
         private static int KindIndexOf(AgendaItem src)

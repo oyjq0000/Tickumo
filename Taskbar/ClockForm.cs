@@ -83,8 +83,8 @@ namespace ChinaClock
         private const int WM_HOTKEY = 0x0312;
         private const int WM_TIMECHANGE = 0x001E;       // Z2：系统时间/时区被改的广播
         private const int WM_SETTINGCHANGE = 0x001A;    // Z2：系统设置变更广播（含时区）
-        private DateTime _reminderDay = DateTime.MinValue;
-        private List<string> _fired = new List<string>(); // 已提醒过的 "日期|内容"
+        private const int WM_POWERBROADCAST = 0x0218, PBT_APMRESUMEAUTOMATIC = 0x0012;
+        private readonly ReminderSchedule _reminders;
         private WinEventDelegate _hookProc;  // 保持引用防 GC 回收，否则钩子会失效
         private IntPtr _hookFore = IntPtr.Zero, _hookReorder = IntPtr.Zero;
         private IntPtr _trayHwnd = IntPtr.Zero;
@@ -115,6 +115,8 @@ namespace ChinaClock
             Icon = AppIcon.Shared;          // Alt-Tab 处显示品牌图标
 
             Settings.Load(); // 全局设置（settings.ini）
+            _reminders = new ReminderSchedule(AgendaStore.ReadOccurrences, AgendaStore.AdvanceDue,
+                delegate(string title, string text) { ShowReminder(title, text, true); });
             CalDavSync.Initialize();
             CalDavSync.ApplyUi = delegate
             {
@@ -149,9 +151,7 @@ namespace ChinaClock
             {
                 SampleBackgroundAsync();
                 MaybeDailyFetch();
-                if (AgendaStore.CheckExternalChange() && _panel != null && !_panel.IsDisposed)
-                    _panel.RefreshAgenda();
-                CheckReminders();
+                CheckAgenda();
                 CalendarSync.MaybePoll(this);
             };
         }
@@ -214,6 +214,12 @@ namespace ChinaClock
             }
             if (_msgTaskbarCreated != 0 && m.Msg == (int)_msgTaskbarCreated) RecreateTrayIcon();
             else if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HotkeyId) SmartPanelToggle(); // C6：弹窗组开着优先拉回
+            else if (m.Msg == WM_POWERBROADCAST && m.WParam.ToInt32() == PBT_APMRESUMEAUTOMATIC && _keepTopRunning)
+            {
+                PollSystemZoneFromUi();
+                RefreshClock();
+                CheckAgenda();
+            }
             else if (m.Msg == WM_TIMECHANGE || m.Msg == WM_SETTINGCHANGE)
             {
                 PollSystemZoneFromUi(); // Z2
@@ -221,6 +227,7 @@ namespace ChinaClock
                 {
                     _lastStamp = _lastTipMinute = -1;
                     RefreshClock();
+                    CheckAgenda();
                 }
             }
             base.WndProc(ref m);
@@ -440,60 +447,18 @@ namespace ChinaClock
             }
         }
 
-        // N1：当天日程提醒。无时间的条目合并成一条气泡（启动/跨天首次检查时）；
-        // 行首带 HH:mm 的条目到点（可提前 RemindAdvanceMinutes）单独提醒。
-        // 跨天重置，重启同日会重发（当作提醒）。
-        // 提前 N 天提醒独立扫描（审查 T06：此前"当天无日程"提前 return 会连带跳过它）
-        private void CheckReminders()
+        private void CheckAgenda()
+        {
+            bool changed = AgendaStore.CheckExternalChange();
+            if (changed && _panel != null && !_panel.IsDisposed) _panel.RefreshAgenda();
+            CheckReminders(changed);
+        }
+
+        private void CheckReminders(bool agendaChanged = false)
         {
             try
             {
-                DateTime now = MainClock.Now; // 提醒按主时区的"今天/到点"判定（F3）
-                DateTime today = now.Date;
-                if (today != _reminderDay) { _reminderDay = today; _fired.Clear(); }
-                int nowMin = now.Hour * 60 + now.Minute;
-                int adv = Math.Max(0, Settings.RemindAdvanceMinutes); // 提前量（A6）
-                List<AgendaItem> items = AgendaStore.On(today);
-                List<string> banner = new List<string>();
-                foreach (AgendaItem it in items)
-                {
-                    string key = today.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + "|" + (it.Time ?? "") + "|" + it.Text;
-                    if (_fired.Contains(key)) continue;
-                    if (it.Time != null)
-                    {
-                        string[] hm = it.Time.Split(':');
-                        int th, tmin;
-                        if (hm.Length != 2 || !int.TryParse(hm[0], out th) || !int.TryParse(hm[1], out tmin))
-                            continue; // 时间串不合法不弹（与旧行为一致：仅作为文本显示）
-                        int target = th * 60 + tmin - adv;
-                        if (nowMin < target) continue; // 还没到点（含提前量）
-                        _fired.Add(key);
-                        bool early = nowMin < th * 60 + tmin; // 提前量窗口内
-                        string text = (adv > 0 && early ? it.Time + " " : "") + it.Text;
-                        ShowReminder(adv > 0 && early ? "即将开始 " + it.Time : "日程提醒",
-                            text.Length > 180 ? text.Substring(0, 180) : text, true);
-                    }
-                    else
-                    {
-                        _fired.Add(key);
-                        banner.Add(it.Text);
-                    }
-                }
-                if (banner.Count > 0)
-                {
-                    string text = banner.Count <= 4 ? string.Join("\n", banner.ToArray())
-                        : banner[0] + "\n" + banner[1] + "\n… 共 " + banner.Count + " 项";
-                    ShowReminder("今日日程 " + banner.Count + " 项", text.Length > 200 ? text.Substring(0, 200) : text, true);
-                }
-
-                // 提前 N 天提醒（A7）：今天恰为目标日前 N 天时弹横幅（"（3 天后）高考"）
-                foreach (AgendaItem it in AgendaStore.AdvanceDue(today))
-                {
-                    string key = today.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + "|adv|" + it.AdvanceDays + "|" + it.Text;
-                    if (_fired.Contains(key)) continue;
-                    _fired.Add(key);
-                    ShowReminder("提前提醒", "（" + it.AdvanceDays + " 天后）" + it.Text, true);
-                }
+                _reminders.Check(DateTime.UtcNow, MainClock.Zone, Settings.RemindAdvanceMinutes, agendaChanged);
             }
             catch { }
         }
@@ -1433,6 +1398,7 @@ namespace ChinaClock
             // 重新打开，导致看起来永远关不掉；忽略紧随关闭之后的这次点击。
             if ((DateTime.Now - _panelClosedAt).TotalMilliseconds < 600) return;
             HideTip(); // 面板盖住时钟上方区域，先收掉悬停提示避免叠在面板上
+            Settings.Load();
             _panel = new CalendarPanel();
             _panel.FormClosed += delegate { _panelClosedAt = DateTime.Now; };
             _panel.Show();
