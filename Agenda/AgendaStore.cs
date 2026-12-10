@@ -16,25 +16,11 @@ namespace ChinaClock
     //   每年 05-20|结婚纪念日     公历每年重复
     //   农历 08-15|妈妈生日       农历每年重复
     // 内容开头可带 "HH:mm "（如 "15:00 例会"）→ 当天到点弹提醒（N1）
-    internal sealed class AgendaItem
+    internal sealed class AgendaItem : AgendaLine
     {
-        public DateTime Date;                       // 一次性日程的日期；重复日程=发生日（运行时填充）
-        public int LunarMonth = -1, LunarDay = -1;  // 农历每年重复（正月=1，闰月不匹配）
-        public int SolarMonth = -1, SolarDay = -1;  // 公历每年重复
-        public string Text;
-        public string Time;                         // 行首 HH:mm 或 null
-        public bool Countdown;                      // 倒数日条目（"倒数 yyyy-MM-dd|名称"）：不入日程圆点，卡片/清单显示倒计时
-        public int AdvanceDays;                     // 提前 N 天提醒（"提前 N 日期|内容"；0=不提前；带此前缀的条目经文件编辑）
-        public DateTime EndDate;                    // 跨天日程的结束日（"开始 结束|内容"）；=MinValue 表示单日
         public int Seq;                             // 排序辅助（同日多条保持文件顺序）
         public string SourceLine;                   // 加载时的 agenda.txt 原始行（Trim 后）= 行级编辑身份；null=内存新建
         internal DateTime? ReminderStartUtc;         // 远端事件的准确起点，仅用于提醒。
-
-        public bool Yearly { get { return LunarMonth > 0 || SolarMonth > 0; } }
-
-        // 跨天日程（EndDate > Date）。编辑器不预填/不覆盖跨天条目（避免"编辑区间中某天
-        // → 整段被复制成单日条目"），修改请直接编辑 agenda.txt
-        public bool IsMultiDay { get { return EndDate > Date; } }
 
         public AgendaItem Copy(DateTime occur)
         {
@@ -60,7 +46,6 @@ namespace ChinaClock
         private static string _reminderBinding, _reminderZone;
         private static Dictionary<string, List<DateTime>> _reminderTimes;
         internal static long Revision { get { return Interlocked.Read(ref _revision); } }
-        private static readonly Regex TimeRx = new Regex("^(\\d{1,2}:\\d{2})\\s*", RegexOptions.Compiled);
         private static readonly Regex QuickEditTimePrefix = new Regex(@"^\d{1,2}\s*[:：](?:\s*\d|$)", RegexOptions.Compiled);
         // 提前 N 天前缀：中文 提前 / 英文 advance（大小写不敏感；英文别名供 AI/跨平台脚本生成，见 MCP bridge）
         private static readonly Regex AdvanceRx = new Regex("^(?:提前|advance)\\s*(\\d{1,2})\\s*",
@@ -152,7 +137,7 @@ namespace ChinaClock
                 // 审查 T10：完整校验月日组合——02-31/04-31 这类不存在的组合直接拒绝，
                 // 否则带提前量时 new DateTime 抛异常会中断整轮提醒扫描。
                 // 02-29 按约定接受（闰年生效，OccursOn 天然只在闰年命中）
-                if (m < 1 || m > 12 || d < 1 || d > DateTime.DaysInMonth(2000, m)) return null; // 2000 闰年：2 月上限 29
+                if (!AgendaLine.IsValidSolarDay(m, d)) return null;
                 it.SolarMonth = m; it.SolarDay = d;
             }
             else
@@ -172,7 +157,7 @@ namespace ChinaClock
                 }
             }
 
-            Match tm = TimeRx.Match(text);
+            Match tm = AgendaLine.TimePrefix.Match(text);
             if (tm.Success)
             {
                 it.Time = tm.Groups[1].Value;
@@ -597,7 +582,7 @@ namespace ChinaClock
                 AgendaItem item = ParseLine(date + "|" + row);
                 if (QuickEditTimePrefix.IsMatch(row))
                 {
-                    Match time = TimeRx.Match(row);
+                    Match time = AgendaLine.TimePrefix.Match(row);
                     DateTime clock;
                     bool extraTime = time.Success && time.Length == time.Groups[1].Length && time.Length < row.Length
                         && (char.IsDigit(row[time.Length]) || row[time.Length] == ':' || row[time.Length] == '：');
@@ -751,6 +736,14 @@ namespace ChinaClock
         // 2s 超时）；取锁后重读最新内容再合并——等待期间文件再变也按最新状态处理
         internal static string SaveManagerEdits(List<ManagerEdit> edits)
         {
+            if (edits != null)
+                foreach (ManagerEdit edit in edits)
+                {
+                    if (edit == null || edit.Item == null) continue;
+                    string line, error;
+                    if (!edit.Item.TryBuild(ParseLine, out line, out error)) return error;
+                }
+
             string binding;
             lock (CalendarSync.SelectionGate) { binding = CalendarSync.FeishuBinding; }
             List<string> peek;
@@ -880,18 +873,7 @@ namespace ChinaClock
         // 日期一律 InvariantCulture（审查 T13：默认文化如 th-TH 会把 2027 写成佛历 2570）
         internal static string BuildLine(AgendaItem it)
         {
-            string datePart;
-            if (it.Countdown) datePart = "倒数 " + ItDate(it.Date);
-            else if (it.Yearly)
-                datePart = (it.LunarMonth > 0 ? "农历 " : "每年 ")
-                    + (it.LunarMonth > 0 ? it.LunarMonth.ToString("00-", CultureInfo.InvariantCulture) + it.LunarDay.ToString("00", CultureInfo.InvariantCulture)
-                                         : it.SolarMonth.ToString("00-", CultureInfo.InvariantCulture) + it.SolarDay.ToString("00", CultureInfo.InvariantCulture));
-            else
-                datePart = it.EndDate > it.Date
-                    ? ItDate(it.Date) + " " + ItDate(it.EndDate)
-                    : ItDate(it.Date);
-            if (it.AdvanceDays > 0) datePart = "提前 " + it.AdvanceDays + " " + datePart;
-            return datePart + "|" + LineText(it);
+            return it.Build();
         }
 
         // yyyy-MM-dd（InvariantCulture，机器可读格式统一入口）

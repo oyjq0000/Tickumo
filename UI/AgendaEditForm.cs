@@ -246,8 +246,9 @@ namespace ChinaClock
         }
 
         // 从当前字段构建条目；不完整/非法时返回 null 并给出错误文案（保存前预览共用）
-        private AgendaItem TryBuild(out string err)
+        private AgendaItem TryBuild(out string line, out string err)
         {
+            line = null;
             err = null;
             if (_tbText == null) return null;
             string text = _tbText.Text.Trim();
@@ -292,21 +293,21 @@ namespace ChinaClock
             }
             it.Time = time;
             it.Text = text;
-            return it;
+            return it.TryBuild(AgendaStore.ParseLine, out line, out err) ? it : null;
         }
 
         private void UpdatePreview()
         {
             if (_preview == null) return;
-            string err;
-            AgendaItem it = TryBuild(out err);
-            _preview.Text = it != null ? "保存后将写入：" + AgendaStore.BuildLine(it) : err;
+            string line, err;
+            AgendaItem it = TryBuild(out line, out err);
+            _preview.Text = it != null ? "保存后将写入：" + line : err;
         }
 
         private void Save()
         {
-            string err;
-            AgendaItem it = TryBuild(out err);
+            string line, err;
+            AgendaItem it = TryBuild(out line, out err);
             if (it == null) { MessageBox.Show(err, Text); return; }
             Result = it;
             DialogResult = DialogResult.OK;

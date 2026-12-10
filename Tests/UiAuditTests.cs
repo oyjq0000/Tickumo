@@ -190,6 +190,16 @@ namespace ChinaClock
                     pacific.Day == 9 && first == new DateTime(2026, 12, 10)
                     && second == new DateTime(2026, 12, 11) && time.TimeOfDay == new TimeSpan(11, 20, 0), "");
             }
+
+            using (var form = new AgendaEditForm(AgendaStore.ParseLine("2027-01-10|例会"), china))
+            {
+                Read<TextBox>(form, "_tbText").Text = "10:00 发布版本";
+                Label preview = Read<Label>(form, "_preview");
+                bool warned = preview.Text.Contains("全天标题不能以时间开头");
+                Read<CheckBox>(form, "_cbTime").Checked = true;
+                check("编辑窗口预览提示全天标题冲突，明确设置时间后保留完整标题",
+                    warned && preview.Text.Contains("2027-01-10|11:20 10:00 发布版本"), preview.Text);
+            }
         }
 
         private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;

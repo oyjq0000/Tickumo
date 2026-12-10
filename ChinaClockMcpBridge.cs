@@ -221,26 +221,14 @@ internal static class Program
     //   内容开头可带时间：2026-11-05|15:00 例会
     internal static class AgendaCore
     {
-        private static readonly Regex TimeRx = new Regex("^(\\d{1,2}:\\d{2})\\s*", RegexOptions.Compiled);
         private static readonly Regex AdvanceRx = new Regex("^(?:提前|advance)\\s*(\\d{1,2})\\s*",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly ChineseLunisolarCalendar Lunar = new ChineseLunisolarCalendar();
 
-        public sealed class Item
+        public sealed class Item : AgendaLine
         {
-            public DateTime Date;
-            public int LunarMonth = -1, LunarDay = -1;
-            public int SolarMonth = -1, SolarDay = -1;
-            public string Text;
-            public string Time;                 // 行首 HH:mm 或 null
-            public bool Countdown;
-            public int AdvanceDays;             // 0=不提前
-            public DateTime EndDate;            // 跨天结束日；MinValue=单日
             public int Seq;                     // 文件顺序
             public string Raw;                  // agenda.txt 原始行（Trim 后）= ref
-
-            public bool Yearly { get { return LunarMonth > 0 || SolarMonth > 0; } }
-            public bool IsMultiDay { get { return EndDate > Date; } }
         }
 
         // 数据目录解析（环境变量 > 平台标准目录）。CHINA_CLOCK_DATA_DIR 供测试/便携/双端共享。
@@ -369,7 +357,7 @@ internal static class Program
                 else it.EndDate = DateTime.MinValue;
             }
 
-            Match tm = TimeRx.Match(text);
+            Match tm = AgendaLine.TimePrefix.Match(text);
             if (tm.Success)
             {
                 it.Time = tm.Groups[1].Value;
@@ -448,22 +436,10 @@ internal static class Program
 
         // ============================ 写侧（M2）============================
 
-        // 单条 → 规范行（镜像主程序 AgendaStore.BuildLine：倒数→每年(农历在前)→一次性；
-        // 月/日 00 补位；提前 N 前缀；时间前缀保持解析值）
+        // Main application and bridge use the same on-disk representation.
         public static string BuildLine(Item it)
         {
-            string datePart;
-            if (it.Countdown) datePart = "倒数 " + it.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            else if (it.Yearly)
-                datePart = (it.LunarMonth > 0 ? "农历 " : "每年 ")
-                    + (it.LunarMonth > 0 ? it.LunarMonth.ToString("00-") + it.LunarDay.ToString("00")
-                                         : it.SolarMonth.ToString("00-") + it.SolarDay.ToString("00"));
-            else
-                datePart = it.IsMultiDay
-                    ? it.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " " + it.EndDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
-                    : it.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            if (it.AdvanceDays > 0) datePart = "提前 " + it.AdvanceDays + " " + datePart;
-            return datePart + "|" + LineText(it);
+            return it.Build();
         }
 
         // 去重身份：语义相同即重复（别名/补位差异不算新日程）；AdvanceDays 参与身份
@@ -1187,7 +1163,8 @@ internal static class Program
             if (!EndDateArg(args, it, out e)) { err = true; return e; }
             if (it.Text == null || it.Text.Length == 0) { err = true; return "参数错误：text 不能为空。"; }
 
-            string line = AgendaCore.BuildLine(it);
+            string line;
+            if (!it.TryBuild(AgendaCore.ParseLine, out line, out e)) { err = true; return "参数错误：" + e; }
 
             // 读-改-写事务全程持锁（审查 R01）：此前读取在锁外，两个并发 add 各自
             // 基于同一旧版本追加再依次写入，后写覆盖先写（丢日程）
@@ -1299,7 +1276,8 @@ internal static class Program
                         + AgendaCore.ItDate(it.EndDate) + ")。请传 end_date=新结束日期保持跨天，或传 end_date=\"\" 明确改为单日。";
                 }
 
-                string newLine = AgendaCore.BuildLine(it);
+                string newLine;
+                if (!it.TryBuild(AgendaCore.ParseLine, out newLine, out e)) { err = true; return "参数错误：" + e; }
 
                 // 与“其他”条目的语义去重（自己除外）
                 string id = AgendaCore.Identity(it);

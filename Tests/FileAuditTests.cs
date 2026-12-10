@@ -20,6 +20,7 @@ namespace ChinaClock
                 CheckVerifiedBackups(dir, check);
                 CheckRestoreUsesAgendaLock(dir, check);
                 CheckQuickEditValidation(check);
+                CheckManagerWriteValidation(check);
                 CheckAnnualFeed(dir, check);
                 CheckCachePublication(check);
             }
@@ -64,6 +65,48 @@ namespace ChinaClock
             {
                 RestoreOptional(path, original);
                 AgendaStore.Reload();
+            }
+        }
+
+        private static void CheckManagerWriteValidation(Action<string, bool, string> check)
+        {
+            RequireIsolatedAgenda();
+            string path = AgendaStore.FilePath;
+            byte[] original = LocalDataFile.ReadOptional(path);
+            try
+            {
+                const string row = "2027-01-10|例会";
+                var day = new DateTime(2027, 1, 10);
+                bool rejected = true;
+                foreach (string title in new[] { "10:00", "10:00 发布版本" })
+                {
+                    File.WriteAllText(path, "# 注释\r\n" + row, Encoding.UTF8);
+                    byte[] before = File.ReadAllBytes(path);
+                    string err = AgendaStore.SaveManagerEdits(new List<AgendaStore.ManagerEdit>
+                    {
+                        new AgendaStore.ManagerEdit { Item = new AgendaItem { Date = day, Text = "同批其他日程" } },
+                        new AgendaStore.ManagerEdit { OrigLine = row, Item = new AgendaItem { Date = day, Text = title } }
+                    });
+                    rejected &= err != null && err.Contains("标题") && File.ReadAllBytes(path).SequenceEqual(before);
+                }
+                check("管理器拒绝会被读成时间的全天标题，整批文件字节不变", rejected, "");
+
+                File.WriteAllText(path, "# 注释\r\n" + row, Encoding.UTF8);
+                string error = AgendaStore.SaveManagerEdits(new List<AgendaStore.ManagerEdit>
+                {
+                    new AgendaStore.ManagerEdit { OrigLine = row, Item = new AgendaItem { Date = day, Time = "10:00", Text = "例会" } },
+                    new AgendaStore.ManagerEdit { Item = new AgendaItem { Date = day, Text = "1:1 沟通" } }
+                });
+                AgendaStore.Reload();
+                List<AgendaItem> saved = AgendaStore.AllItems();
+                check("管理器仍可保存显式提醒时间和可表示的冒号标题",
+                    error == null && saved.Count == 2 && saved[0].Date == day && saved[0].Time == "10:00"
+                    && saved[0].Text == "例会" && saved[1].Time == null && saved[1].Text == "1:1 沟通", error ?? "");
+            }
+            finally
+            {
+                RestoreOptional(path, original);
+                AgendaStore.RecordRestore();
             }
         }
 

@@ -215,6 +215,28 @@ $converted = -not $solar.isError -and -not $lunar.isError -and $onDisk.Count -eq
 $converted = $converted -and $onDisk -ccontains '倒数 2027-05-21|公历生日' -and $onDisk -ccontains '倒数 2027-09-15|农历生日'
 Check 'R08 公历与农历重复可以按明确日期转为倒数' $converted ($onDisk -join ';')
 
+$row = '2027-01-10|例会'
+$rejected = $true
+foreach ($title in @('10:00', '10:00 发布版本')) {
+  foreach ($entry in @(
+    @{ tool = 'agenda_add'; args = @{ date = '2027-01-11'; text = $title } },
+    @{ tool = 'agenda_update'; args = @{ ref = $row; text = $title } }
+  )) {
+    [IO.File]::WriteAllLines($agendaPath, [string[]]@('# Fixture', $row), [Text.Encoding]::UTF8)
+    $before = Get-AgendaBytes
+    $reply = Test-Tool $entry.tool $entry.args
+    $rejected = $rejected -and $reply.isError -and $reply.content[0].text.Contains('标题') -and (Get-AgendaBytes) -ceq $before
+  }
+}
+Check 'MCP 新增与修改拒绝会被解释为时间的全天标题，文件字节不变' $rejected ''
+
+[IO.File]::WriteAllLines($agendaPath, [string[]]@('# Fixture', $row), $reviewUtf8)
+$reply = Test-Tool 'agenda_update' @{ ref = $row; time = '10:00'; text = '例会' }
+$reloaded = Test-Tool 'agenda_update' @{ ref = '2027-01-10|10:00 例会'; dry_run = $true }
+$onDisk = [IO.File]::ReadAllLines($agendaPath)
+Check 'MCP 仍可写入并重新读取显式设置的 10:00 例会' `
+  (-not $reply.isError -and -not $reloaded.isError -and $onDisk.Count -eq 2 -and $onDisk[1] -ceq '2027-01-10|10:00 例会') ($onDisk -join ';')
+
 # ---- 6. EOF：关 stdin → 进程退出码 0 ----
 $p.StandardInput.Close()
 $p.WaitForExit(5000) | Out-Null
