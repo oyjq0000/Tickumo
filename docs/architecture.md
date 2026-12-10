@@ -36,3 +36,27 @@ CalDAV 通过 WebDAV 发现账号目录和日历，支持直接填日历地址�
 参考 Outlook CalDav Synchronizer 文档中的 iCloud 地址与发现流程。代码独立实现，仓库沿用 MIT。
 [RFC 4791](https://www.rfc-editor.org/rfc/rfc4791.html) · [RFC 5545](https://www.rfc-editor.org/rfc/rfc5545.html) ·
 [RFC 6764](https://www.rfc-editor.org/rfc/rfc6764.html) · [Outlook CalDav Synchronizer](https://github.com/aluxnimm/outlookcaldavsynchronizer)
+
+## 验证记录
+
+| 范围 | 结果 |
+|---|---|
+| Windows 构建与本地 CI 步骤 | 主程序 260 项、CalDAV 20 项、MCP Bridge 73 项、MCP stdio 回环 26 项通过。另通过主时区反射检查和 ZIP 文件及 SHA256 校验。 |
+| 原版数据升级 | 用 `2f42cfd` 生成设置、DPAPI 飞书凭据、含旧别名的日程和飞书映射状态。新版读取成功，三个文件的散列一致。 |
+| CalDAV 网络回归 | 回环 HTTP 覆盖认证失败、离线恢复、部分写入重试、重复同步、ETag 冲突、远端属性保留、误删保护、只读缓存和夏令时。 |
+| 实际 CalDAV 服务 | 本机 Radicale 3.9.3 通过认证、发现和日历创建。使用同步引擎验证导入、上载、重复实例展开、保留时长与附加属性的修改，以及删除后重复同步。 |
+| Win11 图形界面 | 在 26300、96 DPI 下检查深浅主题。通过 CalDAV 窗口测试失败认证后重新连接、创建和选择日历、保存加密凭据及立即同步。任务栏定位、置顶恢复及面板开关见性能记录。 |
+
+本地工作区执行了与 CI 一致的验证脚本和打包步骤，本次分支的 GitHub 托管工作流未运行。真实 iCloud、飞书、
+Nextcloud 与 Synology 账户，Win10 实机、多显示器和多 DPI、实际 Explorer 重启及虚拟桌面切换待验证。
+本次验证使用独立数据目录。正式 Release 未发布。
+
+## 已知限制与后续验证
+
+- 双向日历只管理本地行格式可表示且可安全更新的事件。服务端展开的复杂重复和受保护资源显示为「远端只读」。
+  订阅仅覆盖约过去两个月至未来一年。服务端未正确展开重复事件时保留最近一次成功缓存。
+- 多个远端事件可能映射成同一条本地日程。CalDAV 保留每个 UID；从本地删除这一条合并展示的行时不会批量删除对应远端事件。
+- 正式发布前，优先以专用 iCloud 日历验证移动设备对同一事件的编辑和删除，再验证 Nextcloud、Synology 及 Win10/11 实机矩阵。
+  UIA 复探和长期桌面恢复可继续用性能脚本采集数据。
+
+[Windows 性能记录与复测脚本用法](performance.md)

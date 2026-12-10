@@ -281,7 +281,7 @@ bridge 自带 73 项自测（别名解析/窗口展开/农历锚点/next 未开�
 「开机自启」注册的是**当前正在运行的那份 exe** 的完整路径（HKCU Run）：从 `%LocalAppData%\ChinaClock\` 副本运行时指向副本、
 从仓库目录运行时指向仓库 exe。因此直接重新编译仓库里的 exe **不会**让运行中的时钟更新，注册路径也不会跟着变；
 `update-deploy.ps1` **不会**改动自启动注册——若之前注册的是仓库/旧目录路径，部署后在设置里重新开关一次「开机自启」即可指向部署副本。
-每次编译后运行 `update-deploy.ps1`（右键 → 使用 PowerShell 运行，或 `powershell -ExecutionPolicy Bypass -File update-deploy.ps1`），
+先用 `scripts/build.ps1` 编译到默认输出目录，再运行 `update-deploy.ps1`（右键 → 使用 PowerShell 运行，或 `powershell -ExecutionPolicy Bypass -File update-deploy.ps1`），
 它会自动：校验新 exe → 停掉正在运行的时钟 → 覆盖副本（主程序 + MCP bridge）→ 重启；
 bridge 被运行中的 AI 宿主占用时会跳过并提示（关闭宿主后重跑即可），时钟重启不受影响。
 **MCP 接入配置请指向部署副本目录下的 `ChinaClockMcpBridge.exe`**，避免升级后 AI 桥接到旧版或失效路径。
