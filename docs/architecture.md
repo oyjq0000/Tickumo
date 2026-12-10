@@ -47,8 +47,10 @@ CalDAV 通过 WebDAV 发现账号目录和日历，支持直接填日历地址�
 | 实际 CalDAV 服务 | 本机 Radicale 3.9.3 通过认证、发现和日历创建。使用同步引擎验证导入、上载、重复实例展开、保留时长与附加属性的修改，以及删除后重复同步。 |
 | Win11 图形界面 | 在 26300、96 DPI 下检查深浅主题。通过 CalDAV 窗口测试失败认证后重新连接、创建和选择日历、保存加密凭据及立即同步。任务栏定位、置顶恢复及面板开关见性能记录。 |
 
-本地工作区执行了与 CI 一致的验证脚本和打包步骤，本次分支的 GitHub 托管工作流未运行。真实 iCloud、飞书、
-Nextcloud 与 Synology 账户，Win10 实机、多显示器和多 DPI、实际 Explorer 重启及虚拟桌面切换待验证。
+本地验证通过后，基线 `8c1ef0a` 的 GitHub 托管 CI 已通过。[基线 Windows CI](https://github.com/oyjq0000/Tickumo/actions/runs/48471771535)
+后续审核问题和回归结果见 [8c1ef0a 审核修复](audit-8c1ef0a.md)。
+
+真实 iCloud、飞书、Nextcloud 与 Synology 账户，Win10 实机、多显示器和多 DPI、实际 Explorer 重启及虚拟桌面切换待验证。
 本次验证使用独立数据目录。正式 Release 未发布。
 
 ## 已知限制与后续验证
