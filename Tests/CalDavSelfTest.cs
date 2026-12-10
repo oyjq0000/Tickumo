@@ -181,8 +181,10 @@ namespace ChinaClock
                 service.ClearEvents();
                 WriteAgenda(new string[0]);
 
+                TestWriterZone(service, client, calendar, report);
                 TestSubscription(service, client, calendar, report);
                 TestTimeZones(report);
+                TestFutureYearly(report);
                 service.VerifyHealthy();
             }
         }
@@ -199,6 +201,61 @@ namespace ChinaClock
                 && moved.Contains("DTEND;TZID=America/New_York:20260308T040000"));
         }
 
+        private static void TestWriterZone(DavFixture service, CalDavClient client, CalDavCalendar calendar, List<string> report)
+        {
+            string originalZone = Settings.MainTzId;
+            var zoneProfile = new CalDavProfile(service.Endpoint, Account, DpCred.Protect(Password),
+                service.Subscription, calendar.Url, "China Standard Time");
+            Settings.MainTzId = "UTC";
+            zoneProfile = CalDavSync.SaveProfile(zoneProfile);
+            const string pending = "2030-05-09|10:00 固定时区";
+            WriteAgenda(new[] { pending });
+            int writes = service.WriteCount;
+            var paused = CalDavSync.SyncNow(null);
+            Check(report, "更换主时区时双向暂停，独立订阅仍可刷新",
+                paused.Message.Contains("主时区已与绑定时区") && paused.Message.Contains("订阅已刷新")
+                && service.WriteCount == writes && AgendaEquals(pending) && !File.Exists(zoneProfile.StatePath));
+
+            Settings.MainTzId = "China Standard Time";
+            Settings.CalendarSyncPausedAfterRestore = true;
+            var afterRestore = CalDavSync.SyncNow(null);
+            Check(report, "恢复备份暂停标记阻止 CalDAV 写入，保留现有设置和日程",
+                afterRestore.Message.Contains(CalendarSync.RestorePaused) && service.WriteCount == writes
+                && Settings.CalDav.WriteUrl == calendar.Url && AgendaEquals(pending));
+
+            var stale = new CalDavProfile(zoneProfile.Endpoint, zoneProfile.Account, zoneProfile.PasswordEnc,
+                zoneProfile.SubscriptionUrl, zoneProfile.WriteUrl, zoneProfile.WriteZoneId);
+            var denied = CalDavSync.SyncNow(null, stale, true);
+            Check(report, "设置改变后旧窗口的确认不能解除恢复暂停", denied.Message.Contains("服务已更改")
+                && CalendarSync.WritesPaused && service.WriteCount == writes);
+            CalDavSync.SyncNow(null, zoneProfile, true);
+            var item = client.ReadAll(calendar.Url).Single();
+            Check(report, "恢复绑定时区并确认恢复后，上传时刻与刻豆提醒一致",
+                item.Body.Contains("DTSTART:20300509T020000Z") && AgendaEquals(pending) && !CalendarSync.WritesPaused
+                && service.WriteCount == writes + 1);
+            service.ClearEvents();
+            Settings.MainTzId = originalZone;
+            WriteAgenda(new string[0]);
+        }
+
+        private static void TestFutureYearly(List<string> report)
+        {
+            var now = new DateTime(2026, 12, 26, 0, 0, 0, DateTimeKind.Utc);
+            string yearly = CalendarBody("BEGIN:VEVENT", "UID:future@fixture", "DTSTAMP:20260101T000000Z",
+                "SUMMARY:未来开始", "DTSTART;VALUE=DATE:20301225", "RRULE:FREQ=YEARLY", "END:VEVENT");
+            string expanded = yearly.Replace("RRULE:FREQ=YEARLY", "RECURRENCE-ID;VALUE=DATE:20301225");
+            ICalendarEvent future = ICalendar.Parse(yearly, TimeZoneInfo.Utc, now);
+            Check(report, "未来开始的远端年度重复保持只读，可展示服务端展开的正确起始日",
+                future.Line.Length == 0 && !future.CanWrite
+                && ICalendar.ReadOccurrences(expanded, TimeZoneInfo.Utc).Single().Date == new DateTime(2030, 12, 25));
+
+            const string local = "每年 12-25|本地年历";
+            string body = ICalendar.Create("local@fixture", local, TimeZoneInfo.Utc, now);
+            Check(report, "刻豆的年度日程可从下一次发生日锚定，往返仍保持本地语义",
+                body != null && body.Contains("DTSTART;VALUE=DATE:20271225")
+                && ICalendar.Parse(body, TimeZoneInfo.Utc, now).Line == local);
+        }
+
         private static void TestSubscription(DavFixture service, CalDavClient client, CalDavCalendar calendar, List<string> report)
         {
             string secret = DpCred.Protect(Password);
@@ -213,10 +270,11 @@ namespace ChinaClock
 
             TimeZoneInfo zone = MainClock.Zone;
             int writes = service.WriteCount;
-            bool refreshed = CalDavSubscription.Refresh(client, subscription, zone);
+            service.ExpandedReportSeen = false;
+            CalDavSubscription.Refresh(client, subscription, zone);
             DateTime first = service.FirstOccurrence;
             Check(report, "只读订阅通过 REPORT expand 获取两次重复实例，全天跨天事件不写入本地日程",
-                refreshed && service.ExpandedReportSeen && CalDavSubscription.Has(first.AddDays(1))
+                service.ExpandedReportSeen && CalDavSubscription.Has(first.AddDays(1))
                 && CalDavSubscription.On(first.AddDays(7)).Single().Text == "每周订阅（订阅）"
                 && AgendaEquals() && service.WriteCount == writes);
             service.Offline = true;

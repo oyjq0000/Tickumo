@@ -18,6 +18,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle(ChinaClock.Brand.FullName)]
 [assembly: System.Reflection.AssemblyProduct(ChinaClock.Brand.FullName)]
 [assembly: System.Reflection.AssemblyDescription(ChinaClock.Brand.Description)]
+[assembly: System.Reflection.AssemblyMetadata("SolarTermData", ChinaClock.SolarTermDates.Attribution)]
 
 namespace ChinaClock
 {
@@ -36,6 +37,11 @@ namespace ChinaClock
         private static void Main(string[] args)
         {
             string[] a = args ?? new string[0];
+            if (Array.IndexOf(a, "--selftest") >= 0)
+            {
+                RunSelfTest();
+                return;
+            }
             if (Array.IndexOf(a, "--caldav-selftest") >= 0)
             {
                 CalDavSelfTest.Run();
@@ -44,16 +50,44 @@ namespace ChinaClock
             RunMain(a);
         }
 
-        // Keep config/data initialization outside the isolated CalDAV self-test.
+        private static void RunSelfTest()
+        {
+            const string key = "CHINA_CLOCK_DATA_DIR";
+            string old = Environment.GetEnvironmentVariable(key);
+            string directory = Path.Combine(Path.GetTempPath(), "tickumo-selftest-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                Environment.SetEnvironmentVariable(key, directory);
+                AgendaFileLock.IsolateSelfTest();
+                RunCoreTests(directory);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(key, old);
+                try { Directory.Delete(directory, true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void RunCoreTests(string directory)
+        {
+            if (!string.Equals(AgendaStore.DataDir, directory, StringComparison.OrdinalIgnoreCase))
+            {
+                File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "selftest-result.txt"),
+                    "[FAIL] 测试数据目录隔离失败。");
+                Environment.ExitCode = 1;
+                return;
+            }
+            SelfTest.Run();
+        }
+
+        // Keep config/data initialization outside both isolated self-test paths.
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void RunMain(string[] a)
         {
-            if (Array.IndexOf(a, "--selftest") >= 0)
-            {
-                AgendaFileLock.IsolateSelfTest();
-                SelfTest.Run();
-                return;
-            }
             if (Array.IndexOf(a, "--fetch-holidays") >= 0)
             {
                 // 测试入口：同步拉取 holiday-cn 并把结果写入 fetch-result.txt（winexe 无控制台）

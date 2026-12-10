@@ -32,7 +32,23 @@ namespace ChinaClock
         public static int ClickActionMiddle = 1;     // 时钟中键：0=无 1=设置 2=新建日程 3=日历面板
         public static int RemindAdvanceMinutes = 0;  // 日程到点提醒提前量（分钟，0=到点才提醒）
         public static bool HotkeyEnabled = true;     // 全局热键 Ctrl+Alt+C 开/关日历面板
-        public static int PanelX = -1, PanelY = -1;  // 日历面板记忆位置（-1=自动锚在时钟旁；拖动头部后记录）
+        public static int PanelX = -1, PanelY = -1;
+        private static bool? _panelPositionSaved;
+        internal static Point? PanelPosition
+        {
+            get
+            {
+                bool saved = _panelPositionSaved ?? (PanelX >= 0 && PanelY >= 0);
+                return saved ? new Point(PanelX, PanelY) : (Point?)null;
+            }
+            set
+            {
+                _panelPositionSaved = value.HasValue;
+                Point p = value ?? new Point(-1, -1);
+                PanelX = p.X;
+                PanelY = p.Y;
+            }
+        }
         // 飞书多端同步（B10）：App Secret 经 DPAPI 加密后存 FeishuSecretEnc（明文不落盘）
         public static bool FeishuEnabled = false;
         public static string FeishuAppId = "";
@@ -51,6 +67,7 @@ namespace ChinaClock
         // 界面判断是否提供修复按钮优先读它（FeishuSync.ParseErrorKind 还原）
         public static string FeishuLastErrorKind = "";
         internal static volatile CalDavProfile CalDav = CalDavProfile.Empty;
+        internal static volatile bool CalendarSyncPausedAfterRestore;
 
         // 数据目录与 AgendaStore 同源（CHINA_CLOCK_DATA_DIR 可整体指向独立目录，审查 T15）
         public static readonly string FilePath = Path.Combine(AgendaStore.DataDir, "settings.ini");
@@ -62,23 +79,36 @@ namespace ChinaClock
 
         private static void LoadCore()
         {
-            try
+            try { LoadLines(File.ReadAllLines(FilePath, LocalDataFile.Utf8)); }
+            catch (FileNotFoundException) { LoadMissingFile(); }
+            catch (DirectoryNotFoundException) { LoadMissingFile(); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (DecoderFallbackException) { }
+        }
+
+        private static void LoadMissingFile()
+        {
+            ResetPanelPosition();
+            CalDav = CalDavProfile.Empty;
+        }
+
+        internal static void LoadLines(IEnumerable<string> lines)
+        {
+            ResetPanelPosition();
+            CalendarSyncPausedAfterRestore = false;
+            var calDav = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (string raw in lines)
             {
-                if (!File.Exists(FilePath)) { CalDav = CalDavProfile.Empty; return; }
-                var calDav = new Dictionary<string, string>(StringComparer.Ordinal);
-                foreach (string raw in File.ReadAllLines(FilePath))
-                {
-                    int i = raw.IndexOf('=');
-                    if (i <= 0) continue;
-                    string key = raw.Substring(0, i).Trim(), value = raw.Substring(i + 1).Trim();
-                    if (key.StartsWith("CalDav", StringComparison.Ordinal)) calDav[key] = value;
-                    else ApplyLine(key, value);
-                }
-                CalDavProfile loaded = CalDavProfile.Load(calDav);
-                if (!CalDav.SameAs(loaded)) CalDav = loaded;
-                FinishLoad();
+                int i = raw.IndexOf('=');
+                if (i <= 0) continue;
+                string key = raw.Substring(0, i).Trim(), value = raw.Substring(i + 1).Trim();
+                if (key.StartsWith("CalDav", StringComparison.Ordinal)) calDav[key] = value;
+                else ApplyLine(key, value);
             }
-            catch { }
+            CalDavProfile loaded = CalDavProfile.Load(calDav);
+            if (!CalDav.SameAs(loaded)) CalDav = loaded;
+            FinishLoad();
         }
 
         // Z1：settings.ini 单行解析（Load 的循环体提出来，--selftest 可直接喂键值，
@@ -108,6 +138,10 @@ namespace ChinaClock
                 case "HotkeyEnabled": HotkeyEnabled = GetBool(v, HotkeyEnabled); break;
                 case "PanelX": PanelX = GetInt(v, PanelX); break;
                 case "PanelY": PanelY = GetInt(v, PanelY); break;
+                case "PanelPositionSaved":
+                    bool saved;
+                    if (bool.TryParse(v, out saved)) _panelPositionSaved = saved;
+                    break;
                 case "FeishuEnabled": FeishuEnabled = GetBool(v, FeishuEnabled); break;
                 case "FeishuAppId": FeishuAppId = v; break;
                 case "FeishuSecretEnc": FeishuSecretEnc = v; break;
@@ -118,6 +152,7 @@ namespace ChinaClock
                 case "FeishuLastError": FeishuLastError = v; break;      // F2
                 case "FeishuLastErrorAt": FeishuLastErrorAt = v; break;  // F2
                 case "FeishuLastErrorKind": FeishuLastErrorKind = v; break; // R3a
+                case "CalendarSyncPausedAfterRestore": CalendarSyncPausedAfterRestore = GetBool(v, CalendarSyncPausedAfterRestore); break;
             }
         }
 
@@ -126,6 +161,12 @@ namespace ChinaClock
         internal static void FinishLoad()
         {
             if (MainTzId == MainClock.LocalMarker) { MainTzFollowSystem = true; MainTzId = "China Standard Time"; }
+        }
+
+        internal static void ResetPanelPosition()
+        {
+            PanelX = PanelY = -1;
+            _panelPositionSaved = null; // 没有新标记时仍用旧版的非负坐标规则。
         }
 
         // 解密缓存：轮询频繁，避免每次都做 DPAPI 解密
@@ -174,6 +215,7 @@ namespace ChinaClock
                 lines.Add("HotkeyEnabled=" + HotkeyEnabled);
                 lines.Add("PanelX=" + PanelX);
                 lines.Add("PanelY=" + PanelY);
+                lines.Add("PanelPositionSaved=" + PanelPosition.HasValue);
                 lines.Add("FeishuEnabled=" + FeishuEnabled);
                 lines.Add("FeishuAppId=" + FeishuAppId);
                 lines.Add("FeishuSecretEnc=" + FeishuSecretEnc);
@@ -185,7 +227,8 @@ namespace ChinaClock
                 lines.Add("FeishuLastErrorAt=" + FeishuLastErrorAt);  // F2
                 lines.Add("FeishuLastErrorKind=" + FeishuLastErrorKind); // R3a：分类名持久化
                 CalDav.AddSettings(lines);
-                File.WriteAllLines(FilePath, lines.ToArray());
+                lines.Add("CalendarSyncPausedAfterRestore=" + CalendarSyncPausedAfterRestore);
+                LocalDataFile.Replace(FilePath, string.Join(Environment.NewLine, lines) + Environment.NewLine, LocalDataFile.ReadOptional(FilePath));
                 return true;
             }
             catch { return false; }
@@ -217,8 +260,7 @@ namespace ChinaClock
             ClickActionMiddle = 1;
             RemindAdvanceMinutes = 0;
             HotkeyEnabled = true;
-            PanelX = -1;
-            PanelY = -1;
+            ResetPanelPosition();
             Save();
         }
     }

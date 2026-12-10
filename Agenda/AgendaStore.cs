@@ -41,6 +41,7 @@ namespace ChinaClock
             c.LunarMonth = LunarMonth; c.LunarDay = LunarDay;
             c.SolarMonth = SolarMonth; c.SolarDay = SolarDay;
             c.Text = Text; c.Time = Time;
+            c.SourceLine = SourceLine;
             c.Countdown = Countdown;
             c.AdvanceDays = AdvanceDays; // 审查 T06：不复制会把"提前 3 天"的发生记录变成 0，提醒文本与去重键随之错误
             c.EndDate = EndDate;
@@ -50,7 +51,8 @@ namespace ChinaClock
 
     internal static class AgendaStore
     {
-        private static List<AgendaItem> _items;
+        private static readonly object CacheGate = new object();
+        private static volatile List<AgendaItem> _items;
         private static readonly Regex TimeRx = new Regex("^(\\d{1,2}:\\d{2})\\s*", RegexOptions.Compiled);
         // 提前 N 天前缀：中文 提前 / 英文 advance（大小写不敏感；英文别名供 AI/跨平台脚本生成，见 MCP bridge）
         private static readonly Regex AdvanceRx = new Regex("^(?:提前|advance)\\s*(\\d{1,2})\\s*",
@@ -95,18 +97,9 @@ namespace ChinaClock
             try
             {
                 if (File.Exists(FilePath)) return;
-                Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
-                File.WriteAllLines(FilePath, new[]
-                {
-                    "# 日程备忘（每行一条）：",
-                    "#   2026-11-05|提交周报        一次性日程",
-                    "#   每年 05-20|结婚纪念日      公历每年重复",
-                    "#   农历 08-15|妈妈生日        农历每年重复",
-                    "#   倒数 2027-06-07|高考       倒数日（卡片/清单显示倒计时，当天弹提醒）",
-                    "#   2026-01-01 2026-01-05|出差 跨天日程（区间内每天显示，可带时间提醒）",
-                    "#   提前 3 2027-06-07|高考     提前 3 天弹提醒（也可加在 倒数/每年 前面）",
-                    "# 内容开头可带时间：2026-11-05|15:00 例会 → 当天 15:00 弹提醒",
-                });
+                // Publish the header only if the file still does not exist.
+                // An MCP write can create it between our first check and the move.
+                LocalDataFile.Replace(FilePath, string.Join(Environment.NewLine, HeaderLines()) + Environment.NewLine, null);
             }
             catch { }
         }
@@ -184,47 +177,46 @@ namespace ChinaClock
 
         // 读取失败标记（审查 T02）：文件被占用/IO 错误 ≠ 没有日程。置位后所有查询
         // 返回空、所有写路径拒绝执行，避免把读失败当成"本地全删"去覆盖或同步
-        private static string _loadError;
-
-        // 无法解析的行（审查 S04）：远端手机端半输入/非法日期的内容，同步时原样保留
-        // 在文件里供用户查看与手工修复，但既不参与合并、也不参与删除推导
-        private static List<string> _extraLines = new List<string>();
+        private static volatile string _loadError;
 
         // 最近一次读取失败原因；null=读取正常。供管理器/同步展示可读错误
         public static string LoadError { get { return _loadError; } }
 
-        private static void EnsureLoaded()
+        public static void Reload()
         {
-            if (_items != null) return;
-            _items = new List<AgendaItem>();
-            try
-            {
-                EnsureFile();
-                int seq = 0;
-                _extraLines = new List<string>();
-                foreach (string raw in File.ReadAllLines(FilePath))
-                {
-                    AgendaItem it = ParseLine(raw);
-                    if (it != null) { it.Seq = seq++; it.SourceLine = raw.Trim(); _items.Add(it); }
-                    else
-                    {
-                        string t = raw.Trim();
-                        if (t.Length > 0 && !t.StartsWith("#")) _extraLines.Add(t); // 审查 S04：待修复行
-                    }
-                }
-                _loadError = null;
-            }
-            catch (Exception ex) { _items = null; _loadError = ex.Message; } // 保持未加载态，写路径据此拒绝
+            lock (CacheGate) _items = null;
         }
 
-        public static void Reload() { _items = null; }
-
-        // 读取失败时 _items 保持 null（审查 R02）：所有查询经此统一取条目，
-        // 失败返回空集而不是抛 NullReference/ArgumentNull 异常
+        // 构建完成后才发布快照。后台同步可使缓存失效，已取到快照的 UI 枚举仍然有效。
         private static List<AgendaItem> ItemsOrNull()
         {
-            EnsureLoaded();
-            return _items;
+            List<AgendaItem> cached = _items;
+            if (cached != null) return cached;
+            lock (CacheGate)
+            {
+                if (_items != null) return _items;
+                try
+                {
+                    EnsureFile();
+                    var items = new List<AgendaItem>();
+                    foreach (string raw in File.ReadAllLines(FilePath))
+                    {
+                        AgendaItem item = ParseLine(raw);
+                        if (item == null) continue;
+                        item.Seq = items.Count;
+                        item.SourceLine = raw.Trim();
+                        items.Add(item);
+                    }
+                    _loadError = null;
+                    _items = items;
+                    return items;
+                }
+                catch (Exception ex)
+                {
+                    _loadError = ex.Message;
+                    return null;
+                }
+            }
         }
 
         // 外部变更检测（MCP bridge / 手编辑器直改 agenda.txt）：提醒扫描（15s）前比对
@@ -317,9 +309,15 @@ namespace ChinaClock
         // 某天全部条目（含重复；倒数日在目标当天也产生一条提醒），供提醒
         public static List<AgendaItem> On(DateTime d)
         {
+            return ReadOccurrences(d) ?? new List<AgendaItem>();
+        }
+
+        // 提醒按日期缓存，读取失败需要与确实没有日程区分，以便后续重试。
+        internal static List<AgendaItem> ReadOccurrences(DateTime d)
+        {
             List<AgendaItem> items = ItemsOrNull();
+            if (items == null) return null;
             List<AgendaItem> list = new List<AgendaItem>();
-            if (items == null) return list;
             foreach (AgendaItem it in items)
                 if (it.Countdown ? it.Date == d.Date : OccursOn(it, d)) list.Add(it.Copy(d));
             return list;
@@ -343,10 +341,10 @@ namespace ChinaClock
         // 该条，不影响其余提醒
         public static List<AgendaItem> AdvanceDue(DateTime today)
         {
-            EnsureLoaded();
+            List<AgendaItem> items = ItemsOrNull();
             List<AgendaItem> list = new List<AgendaItem>();
-            if (_items == null) return list; // 读取失败：不扫描也不抛
-            foreach (AgendaItem it in _items)
+            if (items == null) return list;
+            foreach (AgendaItem it in items)
             {
                 if (it.AdvanceDays <= 0) continue;
                 try
@@ -541,27 +539,6 @@ namespace ChinaClock
             return set;
         }
 
-        // 全量替换有效日程（飞书同步引擎用，可能在后台线程调用）：
-        // 先本地构建完整列表再一次性换引用，避免与 UI 线程枚举 _items 竞态。
-        // 返回 false=读取失败（拒绝全量覆盖）或写盘失败（保留原文件）
-        public static bool ReplaceAll(List<string> lines)
-        {
-            EnsureLoaded();
-            if (_items == null) return false; // 读取失败（审查 T02）：不能拿空列表当新全集落盘
-            var built = new List<AgendaItem>();
-            var extra = new List<string>(); // 无法解析的行（审查 S04）：保留为待修复条目，不静默丢弃
-            int seq = 0;
-            foreach (string t in lines)
-            {
-                AgendaItem it = ParseLine(t);
-                if (it != null) { it.Seq = seq++; it.SourceLine = t; built.Add(it); }
-                else if (t != null && t.Trim().Length > 0 && !t.Trim().StartsWith("#")) extra.Add(t.Trim());
-            }
-            _items = built;
-            _extraLines = extra;
-            return WriteFile();
-        }
-
         internal static void VerifySyncSnapshot(string[] raw)
         {
             if (!File.ReadAllLines(FilePath).SequenceEqual(raw))
@@ -603,23 +580,6 @@ namespace ChinaClock
             try { s = Path.GetFullPath(s); } catch { }
             s = s.TrimEnd('\\', '/');
             return s.Length == 0 ? dir : s;
-        }
-
-        // 当前有效日程行（Trim 后、非注释、可解析、去重）——同步身份与上传来源。
-        // 返回 false=读取失败（审查 T02：调用方必须终止本轮同步，不得当作"本地为空"）
-        public static bool TryValidLines(out List<string> lines)
-        {
-            try
-            {
-                lines = FilterLines(File.ReadAllLines(FilePath));
-                return true;
-            }
-            catch (Exception ex)
-            {
-                lines = null;
-                _loadError = ex.Message;
-                return false;
-            }
         }
 
         // 纯函数（--selftest 覆盖）：原始行 → 有效日程行（保序、去重、剔注释与非法行）
@@ -796,33 +756,8 @@ namespace ChinaClock
             };
         }
 
-        // canonical 全量写盘：倒数 → 每年（农历在前） → 一次性（按日期）；表头注释重生成。
-        // 原子替换 + .bak 可恢复备份（审查 T01/T02）：先写同目录唯一临时文件，成功后
-        // File.Replace（保留 .bak）；Replace 不可用时回退 备份拷贝+覆盖。返回 false=未落盘。
-        // 仅同步 ReplaceAll 走本方法（行级保存走 SaveManagerEdits/Set 的事务）
-        private static bool WriteFile()
-        {
-            List<string> lines = HeaderLines();
-            foreach (AgendaItem it in _items) if (it.Countdown) lines.Add(BuildLine(it));
-            foreach (AgendaItem it in _items) if (it.Yearly) lines.Add(BuildLine(it));
-            List<AgendaItem> once = new List<AgendaItem>();
-            foreach (AgendaItem it in _items) if (!it.Yearly && !it.Countdown) once.Add(it);
-            once.Sort(delegate(AgendaItem a, AgendaItem b) { return a.Date.CompareTo(b.Date); });
-            // 跨天条目写成 "开始 结束|内容"、提前条目带 "提前 N " 前缀（BuildLine 与日程管理弹窗的保存预览共用）
-            foreach (AgendaItem it in once) lines.Add(BuildLine(it));
-            // 待修复行（审查 S04）：无法解析的内容原样保留在文件末尾，用户可见可改
-            foreach (string x in _extraLines) lines.Add(x);
-
-            bool acquired;
-            using (IDisposable lk = TryAcquireFileLock(out acquired))
-            {
-                if (!acquired) return false; // 拿不到锁按失败处理，保留原文件
-                return WriteLinesAtomic(lines);
-            }
-        }
-
-        // 原子写任意行集合（WriteFile 与管理器合并保存共用）：临时文件 + File.Replace +
-        // .bak 备份；Replace 不支持时回退备份拷贝+覆盖。失败时不触碰原文件
+        // 行级保存共用同目录临时文件、原子替换与 .bak 备份。
+        // 不支持 File.Replace 的文件系统沿用兼容拷贝。
         internal static bool WriteLinesAtomic(List<string> lines)
         {
             try

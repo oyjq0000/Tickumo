@@ -19,12 +19,13 @@ namespace ChinaClock
         public const string ScopeCalendar = "calendar:calendar";         // 查看、创建及更新日历与日程
         public const string ScopeContactId = "contact:user.id:readonly"; // 通过手机号或邮箱获取用户 ID
 
-        // C1：Windows 时区 Id → IANA 时区 Id（MainTzOptions 的 11 个候选全覆盖）。
+        // C1：Windows 时区 Id → IANA 时区 Id（含跟随系统时区）。
         // 事件的 timezone 字段影响客户端展示与 FREQ=YEARLY 重复锚定日；未知 Id
         // 回退 Asia/Shanghai（默认主时区）
         public static string IanaTz(string windowsId)
         {
-            switch (windowsId == null ? "" : windowsId.Trim())
+            windowsId = (windowsId ?? "").Trim();
+            switch (windowsId)
             {
                 case "China Standard Time": return "Asia/Shanghai";
                 case "UTC": return "Etc/UTC";
@@ -36,8 +37,11 @@ namespace ChinaClock
                 case "AUS Eastern Standard Time": return "Australia/Sydney";
                 case "SE Asia Standard Time": return "Asia/Bangkok";
                 case "Arabian Standard Time": return "Asia/Dubai";
-                case "Russia Time Zone 3": return "Europe/Moscow";
-                default: return "Asia/Shanghai";
+                case "Russian Standard Time": return "Europe/Moscow";
+                case "Russia Time Zone 3": return "Europe/Samara";
+                default:
+                    string mapped = ICalendarZones.IanaId(windowsId);
+                    return mapped == windowsId ? "Asia/Shanghai" : mapped;
             }
         }
 
@@ -91,6 +95,7 @@ namespace ChinaClock
                 {
                     status = (int)er.StatusCode;
                     LastStatus = status;
+                    using (er)
                     using (StreamReader sr = new StreamReader(er.GetResponseStream(), Encoding.UTF8)) LastError = sr.ReadToEnd();
                     LastBizCode = PeekBizCode(LastError);
                 }
@@ -109,7 +114,7 @@ namespace ChinaClock
                 Dictionary<string, object> d = Json.Obj(Json.Parse(respBody));
                 if (d == null) return 0;
                 double c = Json.Num(d, "code", 0);
-                return c > 0 ? (int)c : 0;
+                return c > 0 && c <= int.MaxValue && c == Math.Truncate(c) ? (int)c : 0;
             }
             catch { return 0; }
         }
@@ -250,17 +255,17 @@ namespace ChinaClock
             string tk = GetToken(false);
             if (tk == null) return null;
             int st;
-            string resp = HttpJson("https://open.feishu.cn/open-apis/calendar/v4/calendars/" + calId +
-                "/events?idempotency_key=" + Uri.EscapeDataString(idemKey), "POST", body, tk, out st);
+            string resp = HttpJson(EventCollection(calId) + "?idempotency_key=" + Uri.EscapeDataString(idemKey),
+                "POST", body, tk, out st);
             var d = Json.Obj(Json.Parse(resp));
             var data = d != null ? Json.Obj(Json.Val(d, "data")) : null;
             var ev = data != null ? Json.Obj(Json.Val(data, "event")) : null;
             string evId = ev != null ? Json.Str(ev, "event_id") : null;
-            if (string.IsNullOrEmpty(evId))
+            if (!CodeOk(d) || !ValidEventId(evId))
             {
                 LastError = Describe(d, "创建日程");
                 if (d != null && (int)Json.Num(d, "code", -1) == 0)
-                    LastError += "\n（响应结构与预期不符，原始内容：" + Truncate(resp, 200) + "）";
+                    LastError += "（响应缺少日程 ID）";
                 return null;
             }
             return evId;
@@ -272,70 +277,180 @@ namespace ChinaClock
             string tk = GetToken(false);
             if (tk == null) return false;
             int st;
-            string resp = HttpJson("https://open.feishu.cn/open-apis/calendar/v4/calendars/" + calId +
-                "/events/" + eventId, "PATCH", body, tk, out st);
+            string resp = HttpJson(EventResource(calId, eventId), "PATCH", body, tk, out st);
             if (CodeOk(Json.Obj(Json.Parse(resp)))) return true;
             LastError = Describe(Json.Obj(Json.Parse(resp)), "更新日程");
             return false;
         }
 
-        // 删除日程。目标已不存在（event/calendar 级 404 族）按成功处理——删除天然幂等，
-        // 重试与状态丢失重推都不会卡死
+        // 只把日程级的已删除响应视为幂等成功。日历级错误需要重新确认日历。
         public static bool EventDelete(string calId, string eventId)
         {
             string tk = GetToken(false);
             if (tk == null) return false;
             int st;
-            string resp = HttpJson("https://open.feishu.cn/open-apis/calendar/v4/calendars/" + calId +
-                "/events/" + eventId, "DELETE", null, tk, out st);
-            if (CodeOk(Json.Obj(Json.Parse(resp)))) return true;
-            int code = (int)Json.Num(Json.Obj(Json.Parse(resp)), "code", -1);
-            if (code == 193001 || code == 193003 || code == 191000 || code == 191003) return true;
-            LastError = Describe(Json.Obj(Json.Parse(resp)), "删除日程");
+            string resp = HttpJson(EventResource(calId, eventId), "DELETE", null, tk, out st);
+            var response = Json.Obj(Json.Parse(resp));
+            if (CodeOk(response) || IsEventGone(LastBizCode)) return true;
+            LastError = Describe(response, "删除日程");
             return false;
         }
 
-        // 全量拉取日历日程（固定大窗口 + 分页）。文档口径：不传时间窗口时"一次性返回、
-        // 不分页、受 page_size 截断"——截断被对账误读为批量删除会触发误删，因此固定
-        // 1970–2100 窗口强制走分页（重复游标/空游标/页数上限保护与旧 RecordsLoad 同构）
+        private static string EventCollection(string calId)
+        {
+            return "https://open.feishu.cn/open-apis/calendar/v4/calendars/" + Uri.EscapeDataString(calId) + "/events";
+        }
+
+        private static string EventResource(string calId, string eventId)
+        {
+            return EventCollection(calId) + "/" + Uri.EscapeDataString(eventId);
+        }
+
+        internal static string EventPageUrl(string calId, string token)
+        {
+            return EventCollection(calId) + "?page_size=500&anchor_time=1" +
+                (token == null ? "" : "&page_token=" + Uri.EscapeDataString(token));
+        }
+
+        internal static bool IsEventGone(int businessCode)
+        {
+            return businessCode == 193001 || businessCode == 193003;
+        }
+
+        // An absent list item can be outside the anchor's scope. Only this resource lookup
+        // can confirm its deletion. Calendar-level 404 and permission failures stop the round.
+        internal static bool TryGetEvent(string calId, string eventId, out Dictionary<string, object> evt)
+        {
+            evt = null;
+            string token = GetToken(false);
+            if (token == null) return false;
+            int status;
+            string response = HttpJson(EventResource(calId, eventId), "GET", null, token, out status);
+            var envelope = Json.Obj(Json.Parse(response));
+            if (!ReadEventLookup(envelope, LastBizCode, eventId, out evt))
+            {
+                LastError = Describe(envelope, "核对远端日程");
+                return false;
+            }
+            return true;
+        }
+
+        internal static bool ReadEventLookup(Dictionary<string, object> envelope, int businessCode, string eventId,
+            out Dictionary<string, object> evt)
+        {
+            evt = null;
+            if (IsEventGone(businessCode)) return true;
+            var found = Json.Obj(Json.Val(Json.Obj(Json.Val(envelope, "data")), "event"));
+            if (Json.Num(envelope, "code", -1) != 0 || Json.Str(found, "event_id") != eventId) return false;
+            evt = found;
+            return true;
+        }
+
+        internal static bool TryCheckNoInvitees(string calId, string eventId, out bool safe)
+        {
+            safe = false;
+            string token = GetToken(false);
+            if (token == null) return false;
+            int status;
+            string response = HttpJson(EventResource(calId, eventId) + "/attendees?page_size=10", "GET", null, token, out status);
+            var d = Json.Obj(Json.Parse(response));
+            if (ReadInviteeProtection(d, out safe, LastBizCode)) return true;
+            LastError = Describe(d, "核对日程参与人");
+            return false;
+        }
+
+        internal static bool ReadInviteeProtection(Dictionary<string, object> d, out bool safe, int businessCode = 0)
+        {
+            safe = false;
+            // Being unable to inspect this event's attendees protects that event.
+            // A resource GET still has to confirm that it exists and has not changed.
+            if (businessCode == 194001 || businessCode == 193002 || IsEventGone(businessCode)) return true;
+            var data = Json.Obj(Json.Val(d, "data"));
+            var attendees = Json.Arr(Json.Val(data, "items"));
+            object more = Json.Val(data, "has_more");
+            if (Json.Num(d, "code", -1) != 0 || attendees == null || !(more is bool)) return false;
+            // An additional page or missing organizer flag is sufficient to protect the event.
+            if ((bool)more || attendees.Count > 1) return true;
+            safe = attendees.Count == 0 || object.Equals(Json.Val(Json.Obj(attendees[0]), "is_organizer"), true);
+            return true;
+        }
+
+        // anchor_time enables paging. start_time/end_time return a capped one-shot list.
+        // https://open.feishu.cn/document/server-docs/calendar-v4/calendar-event/list
         public static bool EventsList(string calId, List<string> ids, List<Dictionary<string, object>> events)
         {
             ids.Clear();
             events.Clear();
             string tk = GetToken(false);
             if (tk == null) return false;
-            string pageToken = null;
-            var seenTokens = new HashSet<string>();
-            const int MaxPages = 100; // 500/页 × 100 = 5 万条封顶，防游标异常时的无限循环
-            int pages = 0;
-            while (true)
+            string problem;
+            bool complete = ReadEventPages(delegate(string pageToken)
             {
-                string url = "https://open.feishu.cn/open-apis/calendar/v4/calendars/" + calId +
-                    "/events?page_size=500&start_time=0&end_time=4102444800" +
-                    (pageToken != null ? "&page_token=" + Uri.EscapeDataString(pageToken) : "");
-                int st;
-                string resp = HttpJson(url, "GET", null, tk, out st);
-                var d = Json.Obj(Json.Parse(resp));
-                var data = d != null ? Json.Obj(Json.Val(d, "data")) : null;
-                if (!CodeOk(d) || data == null) { LastError = Describe(d, "读取日历日程"); return false; }
+                int status;
+                return HttpJson(EventPageUrl(calId, pageToken), "GET", null, tk, out status);
+            }, ids, events, out problem);
+            if (!complete) LastError = problem ?? Describe(null, "读取日历日程");
+            return complete;
+        }
+
+        internal static bool ReadEventPages(Func<string, string> fetch, List<string> ids,
+            List<Dictionary<string, object>> events, out string problem)
+        {
+            ids.Clear();
+            events.Clear();
+            problem = null;
+            string pageToken = null;
+            var seenTokens = new HashSet<string>(StringComparer.Ordinal);
+            var seenIds = new HashSet<string>(StringComparer.Ordinal);
+            var collectedIds = new List<string>();
+            var collectedEvents = new List<Dictionary<string, object>>();
+            const int MaxPages = 100;
+            for (int page = 0; page < MaxPages; page++)
+            {
+                string response = fetch(pageToken);
+                if (response == null) return false;
+                var d = Json.Obj(Json.Parse(response));
+                if (Json.Num(d, "code", -1) != 0) { problem = Describe(d, "读取日历日程"); return false; }
+                var data = Json.Obj(Json.Val(d, "data"));
                 List<object> items = Json.Arr(Json.Val(data, "items"));
-                if (items != null)
-                    foreach (object o in items)
+                object more = Json.Val(data, "has_more");
+                if (items == null || !(more is bool))
+                {
+                    problem = "飞书日历返回缺少日程列表或明确的分页状态，已暂停同步。";
+                    return false;
+                }
+                foreach (object o in items)
+                {
+                    var ev = Json.Obj(o);
+                    string eid = Json.Str(ev, "event_id");
+                    if (!ValidEventId(eid) || !seenIds.Add(eid))
                     {
-                        var ev = Json.Obj(o);
-                        if (ev == null) continue;
-                        string eid = Json.Str(ev, "event_id");
-                        if (string.IsNullOrEmpty(eid)) continue;
-                        ids.Add(eid);
-                        events.Add(ev);
+                        problem = "飞书日历返回无效或重复的日程 ID，已暂停同步。";
+                        return false;
                     }
-                if (!(Json.Val(data, "has_more") is bool) || !(bool)Json.Val(data, "has_more")) break;
+                    collectedIds.Add(eid);
+                    collectedEvents.Add(ev);
+                }
+                if (!(bool)more)
+                {
+                    ids.AddRange(collectedIds);
+                    events.AddRange(collectedEvents);
+                    return true;
+                }
                 pageToken = Json.Str(data, "page_token");
-                if (string.IsNullOrEmpty(pageToken)) { LastError = "日历分页返回空 page_token，已中止读取以防空转"; return false; }
-                if (!seenTokens.Add(pageToken)) { LastError = "日历分页游标重复，已中止读取"; return false; }
-                if (++pages >= MaxPages) { LastError = "日历日程超过 " + MaxPages + " 页，超出同步能力上限"; return false; }
+                if (string.IsNullOrWhiteSpace(pageToken) || pageToken.Length > 4096 || !seenTokens.Add(pageToken))
+                {
+                    problem = "飞书日历返回无效或重复的分页游标，已暂停同步。";
+                    return false;
+                }
             }
-            return true;
+            problem = "飞书日历分页超出 " + MaxPages + " 页，已暂停同步。";
+            return false;
+        }
+
+        private static bool ValidEventId(string id)
+        {
+            return !string.IsNullOrWhiteSpace(id) && id.Length <= 1024 && id.Trim() == id && id.IndexOfAny(new[] { '\r', '\n', '\t' }) < 0;
         }
 
         // 日历可读性探测（Connect 复用/Repair 检查）。失败原因在 LastError

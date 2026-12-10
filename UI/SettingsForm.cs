@@ -70,7 +70,8 @@ namespace ChinaClock
             new SettingsForm.TzItem("悉尼", "AUS Eastern Standard Time"),
             new SettingsForm.TzItem("曼谷", "SE Asia Standard Time"),
             new SettingsForm.TzItem("迪拜", "Arabian Standard Time"),
-            new SettingsForm.TzItem("莫斯科", "Russia Time Zone 3"),
+            new SettingsForm.TzItem("莫斯科", "Russian Standard Time"),
+            new SettingsForm.TzItem("萨马拉", "Russia Time Zone 3"),
         };
 
         private static readonly SettingsForm.TzItem[] TzOptions =
@@ -84,7 +85,8 @@ namespace ChinaClock
             new SettingsForm.TzItem("悉尼", "AUS Eastern Standard Time"),
             new SettingsForm.TzItem("曼谷", "SE Asia Standard Time"),
             new SettingsForm.TzItem("迪拜", "Arabian Standard Time"),
-            new SettingsForm.TzItem("莫斯科", "Russia Time Zone 3"),
+            new SettingsForm.TzItem("莫斯科", "Russian Standard Time"),
+            new SettingsForm.TzItem("萨马拉", "Russia Time Zone 3"),
         };
 
         private class TzItem
@@ -756,6 +758,8 @@ namespace ChinaClock
         // U5：设置页「飞书同步」行的状态摘要（与弹窗头部同一 DeriveState/StatusSummary）
         private string FeishuSyncStatusText()
         {
+            if (CalendarSync.WritesPaused && Settings.FeishuCalId.Length > 0)
+                return "备份恢复后已暂停 · 点击查看";
             return FeishuSync.StatusSummary(
                 FeishuSync.DeriveState(Settings.FeishuAppId.Length > 0 && Settings.FeishuSecretEnc.Length > 0,
                     Settings.FeishuCalId.Length > 0,
@@ -790,25 +794,48 @@ namespace ChinaClock
             };
 
             RoundButton imp = NewButton("导入配置…", Scale(116), false);
-            AddRow("导入配置", "从备份文件还原，导入后立即生效", imp, false);
+            AddRow("导入配置", "还原本地配置与日程，暂停日历双向同步", imp, false);
             imp.Click += delegate
             {
-                try
+                string path;
+                using (var dlg = new OpenFileDialog())
                 {
-                    OpenFileDialog dlg = new OpenFileDialog();
                     dlg.Filter = "配置备份 (*.txt)|*.txt";
-                    if (dlg.ShowDialog(this) == DialogResult.OK)
-                    {
-                        if (ConfigBundle.Import(dlg.FileName))
-                        {
-                            if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
-                            MessageBox.Show("导入成功，设置已应用。", Brand.DisplayName);
-                            Retheme(); // 重建当前页 + 重载主题（导入可能改了主题/强调色）
-                        }
-                        else MessageBox.Show("文件格式不符（缺少配置备份文件头或 settings 段）。", Brand.DisplayName);
-                    }
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                    path = dlg.FileName;
                 }
-                catch (Exception ex) { MessageBox.Show("导入失败：" + ex.Message, Brand.DisplayName); }
+                if (MessageBox.Show(this, "将用备份还原其中的本地文件，并暂停日历双向同步。恢复同步前，请先核对两端日程。恢复后会按同步规则合并，可能传播删除。", Brand.DisplayName,
+                    MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+                Enabled = false;
+                UseWaitCursor = true;
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                {
+                    string error = null;
+                    try { ConfigBundle.Import(path); }
+                    catch (FormatException ex) { error = "备份格式错误。\n" + ex.Message; }
+                    catch (Exception ex) { error = "备份读取或写入失败。\n" + ex.Message; }
+                    try
+                    {
+                        BeginInvoke((MethodInvoker)delegate
+                        {
+                            if (IsDisposed) return;
+                            Enabled = true;
+                            UseWaitCursor = false;
+                            if (error != null)
+                            {
+                                MessageBox.Show(this, error, Brand.DisplayName);
+                                return;
+                            }
+                            CalendarData.ReloadOverrides();
+                            AgendaStore.Reload();
+                            CalDavSync.Initialize();
+                            if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
+                            Retheme();
+                            MessageBox.Show(this, "本地备份已还原。日历双向同步已暂停，可在同步设置中恢复。", Brand.DisplayName);
+                        });
+                    }
+                    catch (InvalidOperationException) { }
+                });
             };
 
             RoundButton reset = NewButton("恢复默认设置", Scale(120), false);

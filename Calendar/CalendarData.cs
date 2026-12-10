@@ -2,13 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Text.RegularExpressions;
+using System.Text;
 
 namespace ChinaClock
 {
     // ============================ 历法数据 ============================
 
-    // 农历（.NET 内置 ChineseLunisolarCalendar，1901-2100）+ 节气（寿星公式，21 世纪）
+    // 农历（.NET 内置 ChineseLunisolarCalendar，1901-2100）+ 节气日期表
     // + 干支纪年/月/日 + 节日 + 法定假日 + holidays.txt 自定义 休/班
     internal static class CalendarData
     {
@@ -23,7 +23,7 @@ namespace ChinaClock
             "十一","十二","十三","十四","十五","十六","十七","十八","十九","二十",
             "廿一","廿二","廿三","廿四","廿五","廿六","廿七","廿八","廿九","三十" };
 
-        // 节气：按 小寒(1月)→冬至(12月) 顺序；day = floor(y*0.2422 + C) - floor(y/4)，y=年份%100
+        // 节气按小寒到冬至排序。常量公式仅为日期表范围外的旧调用保留。
         private static readonly string[] TermNames = {
             "小寒","大寒","立春","雨水","惊蛰","春分","清明","谷雨",
             "立夏","小满","芒种","夏至","小暑","大暑","立秋","处暑",
@@ -34,10 +34,11 @@ namespace ChinaClock
             7.646,23.042,8.318,23.438,7.438,22.36,7.18,21.94 };
         private static readonly int[] TermMonth = { 1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12 };
 
-        private static readonly Dictionary<string, DateTime> _termCache = new Dictionary<string, DateTime>();
         private static readonly Dictionary<int, DateTime> _cnyCache = new Dictionary<int, DateTime>();
         private static readonly Dictionary<int, DateTime[]> _termYearCache = new Dictionary<int, DateTime[]>();
-        private static Dictionary<DateTime, string> _overrides;
+        private static readonly object HolidayDataGate = new object();
+        private static Dictionary<DateTime, string> _overrides = new Dictionary<DateTime, string>();
+        private static bool _overridesLoaded;
         private static Dictionary<DateTime, string> _online; // holiday-cn 在线假日数据（B1）
 
         public sealed class DayInfo
@@ -53,16 +54,15 @@ namespace ChinaClock
 
         // DayInfo 日期缓存：Get 每次含多次农历换算，月历每帧逐格调用（滚动动画 60fps）必须缓存；
         // 覆盖数据/在线假日变更时由 ReloadOverrides/SetOnlineData 清空
-        private static Dictionary<DateTime, DayInfo> _diCache = new Dictionary<DateTime, DayInfo>();
-
-        private static void ClearDiCache()
-        {
-            if (_diCache != null) _diCache.Clear();
-        }
+        private static readonly Dictionary<DateTime, DayInfo> _diCache = new Dictionary<DateTime, DayInfo>();
 
         public static DayInfo Get(DateTime d)
         {
-            d = d.Date;
+            lock (HolidayDataGate) return GetCore(d.Date);
+        }
+
+        private static DayInfo GetCore(DateTime d)
+        {
             DayInfo cached;
             if (_diCache.TryGetValue(d, out cached)) return cached;
             DayInfo di = new DayInfo();
@@ -162,15 +162,15 @@ namespace ChinaClock
 
         public static DateTime TermDate(int year, string termName)
         {
-            string key = year + termName;
-            DateTime dt;
-            if (_termCache.TryGetValue(key, out dt)) return dt;
             int idx = Array.IndexOf(TermNames, termName);
-            int y = year % 100;
-            int day = (int)(y * 0.2422 + TermC[idx]) - y / 4;
-            dt = new DateTime(year, TermMonth[idx], day);
-            _termCache[key] = dt;
-            return dt;
+            if (idx < 0) throw new ArgumentException("未知节气。", "termName");
+            int day;
+            if (!SolarTermDates.TryGetDay(year, idx, out day))
+            {
+                int y = year % 100;
+                day = (int)(y * 0.2422 + TermC[idx]) - y / 4;
+            }
+            return new DateTime(year, TermMonth[idx], day);
         }
 
         private static string TermOfDay(DateTime d)
@@ -301,49 +301,21 @@ namespace ChinaClock
 
         public static void EnsureOverrideFile()
         {
-            try
-            {
-                if (File.Exists(OverrideFilePath)) return;
-                Directory.CreateDirectory(Path.GetDirectoryName(OverrideFilePath));
-                File.WriteAllText(OverrideFilePath,
-                    "# 节假日自定义配置（每年国务院公布调休安排后，在此补充即可）\r\n" +
-                    "# 内置规则已自动标注法定假日（元旦/春节/清明/五一/端午/中秋/国庆），无需在此重复。\r\n" +
-                    "# 格式：每行一条，以 休 或 班 开头，后跟日期，可带结束日期表示范围：\r\n" +
-                    "#   休 2026-10-01 2026-10-08\r\n" +
-                    "#   班 2026-09-27\r\n");
-            }
-            catch { }
+            HolidayOverrides.EnsureFile(OverrideFilePath);
         }
 
         private static void LoadOverrides()
         {
-            var dict = new Dictionary<DateTime, string>();
-            try
-            {
-                EnsureOverrideFile();
-                foreach (string raw in File.ReadAllLines(OverrideFilePath))
-                {
-                    string line = raw.Trim();
-                    if (line.Length == 0 || line.StartsWith("#")) continue;
-                    string[] parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-                    if (parts.Length < 2) continue;
-                    string tag = parts[0] == "班" ? "班" : (parts[0] == "休" ? "休" : null);
-                    if (tag == null) continue;
-                    DateTime start, end;
-                    if (!DateTime.TryParse(parts[1], out start)) continue;
-                    end = parts.Length >= 3 && DateTime.TryParse(parts[2], out end) ? end : start;
-                    if (end < start || (end - start).TotalDays > 60) continue;
-                    for (DateTime t = start.Date; t <= end.Date; t = t.AddDays(1))
-                        dict[t] = tag;
-                }
-            }
-            catch { }
-            _overrides = dict;
+            try { _overrides = HolidayOverrides.Read(OverrideFilePath).Days; }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (DecoderFallbackException) { }
+            _overridesLoaded = true;
         }
 
         private static string OverrideFor(DateTime d)
         {
-            if (_overrides == null) LoadOverrides();
+            if (!_overridesLoaded) LoadOverrides();
             string s;
             if (_overrides.TryGetValue(d.Date, out s)) return s;                    // 手动配置最高
             if (_online != null && _online.TryGetValue(d.Date, out s)) return s;    // 在线数据次之
@@ -354,9 +326,12 @@ namespace ChinaClock
         private static Dictionary<DateTime, string> _onlineNames;
         public static void SetOnlineData(Dictionary<DateTime, string> badges, Dictionary<DateTime, string> names)
         {
-            _online = badges;
-            _onlineNames = names;
-            ClearDiCache();
+            lock (HolidayDataGate)
+            {
+                _online = badges == null ? null : new Dictionary<DateTime, string>(badges);
+                _onlineNames = names == null ? null : new Dictionary<DateTime, string>(names);
+                _diCache.Clear();
+            }
         }
 
         // 某天农历（N3：农历生日判定用）。正月=1
@@ -621,7 +596,8 @@ namespace ChinaClock
         {
             if (badge == null) return null;
             string n;
-            if (_onlineNames != null && _onlineNames.TryGetValue(d.Date, out n) && !string.IsNullOrEmpty(n)) return n;
+            lock (HolidayDataGate)
+                if (_onlineNames != null && _onlineNames.TryGetValue(d.Date, out n) && !string.IsNullOrEmpty(n)) return n;
             if (festival != null) return festival;
             if (badge == "休")
             {
@@ -667,30 +643,39 @@ namespace ChinaClock
         // 解析 holiday-cn（NateScarlet/holiday-cn）年度 JSON：
         // {"days":[{"name":"元旦","date":"2027-01-01","isOffDay":true},...]}
         // 名称写入 names（N4 悬停提示用）
-        private static readonly Regex HolidayCnRx = new Regex(
-            "\"name\"\\s*:\\s*\"([^\"]*)\"\\s*,\\s*\"date\"\\s*:\\s*\"(\\d{4}-\\d{2}-\\d{2})\"\\s*,\\s*\"isOffDay\"\\s*:\\s*(true|false)",
-            RegexOptions.Compiled);
-
-        public static Dictionary<DateTime, string> ParseHolidayCn(string json, Dictionary<DateTime, string> names)
+        public static Dictionary<DateTime, string> ParseHolidayCn(string json, Dictionary<DateTime, string> names, int? expectedYear = null)
         {
             var dict = new Dictionary<DateTime, string>();
-            if (json == null) return dict;
-            foreach (Match m in HolidayCnRx.Matches(json))
+            var root = Json.Obj(Json.Parse(json));
+            var days = Json.Arr(Json.Val(root, "days"));
+            if (days == null || (expectedYear.HasValue && Json.Num(root, "year", 0) != expectedYear.Value)) return dict;
+            var parsedNames = new Dictionary<DateTime, string>();
+            foreach (object row in days)
             {
+                var item = Json.Obj(row);
+                string name = Json.Str(item, "name");
+                object off = Json.Val(item, "isOffDay");
                 DateTime d;
-                if (!DateTime.TryParseExact(m.Groups[2].Value, "yyyy-MM-dd",
-                        CultureInfo.InvariantCulture, DateTimeStyles.None, out d)) continue;
-                dict[d.Date] = m.Groups[3].Value == "true" ? "休" : "班";
-                if (names != null && !names.ContainsKey(d.Date)) names[d.Date] = m.Groups[1].Value;
+                if (name == null || !(off is bool) || !DateTime.TryParseExact(Json.Str(item, "date"), "yyyy-MM-dd",
+                        CultureInfo.InvariantCulture, DateTimeStyles.None, out d))
+                    return new Dictionary<DateTime, string>();
+                if (expectedYear.HasValue && d.Year != expectedYear.Value) continue;
+                dict[d.Date] = (bool)off ? "休" : "班";
+                parsedNames[d.Date] = name.Replace('\r', ' ').Replace('\n', ' ');
             }
+            if (names != null)
+                foreach (KeyValuePair<DateTime, string> name in parsedNames) names[name.Key] = name.Value;
             return dict;
         }
 
         // 面板每次打开时刷新一次配置文件
         public static void ReloadOverrides()
         {
-            _overrides = null;
-            ClearDiCache();
+            lock (HolidayDataGate)
+            {
+                _overridesLoaded = false;
+                _diCache.Clear();
+            }
         }
 
         private static int Mod(int a, int b)

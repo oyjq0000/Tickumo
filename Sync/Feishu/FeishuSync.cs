@@ -50,7 +50,7 @@ namespace ChinaClock
         public static readonly string CalStatePath = Path.Combine(AgendaStore.DataDir, "feishu-calendar-state.txt");
 
         private static DateTime _lastPoll = DateTime.MinValue;
-        private static bool _busy;
+        private static volatile bool _busy;
         private static DateTime _pushDue = DateTime.MinValue;   // 编辑后尽快推送
         private static DateTime _lastErrNotify = DateTime.MinValue; // 同一错误 30 分钟内只弹一次
         private static string _lastErrText = "";
@@ -68,7 +68,7 @@ namespace ChinaClock
 
         public static void MaybePoll(ClockForm clock)
         {
-            if (!Settings.FeishuEnabled) return;
+            if (!Settings.FeishuEnabled || CalendarSync.WritesPaused) return;
             if (Settings.FeishuAppId.Length == 0 || Settings.FeishuSecretEnc.Length == 0) return;
             if (Settings.FeishuCalId.Length == 0) return;
             if (_busy) return;
@@ -79,14 +79,16 @@ namespace ChinaClock
             _busy = true;
             _lastPoll = DateTime.Now;
             _pushDue = DateTime.MinValue;
-            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            if (!System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
                 bool changed = false, fatal = false;
-                string msg = SyncOnce(out changed, out fatal);
                 try
                 {
+                    string msg = SyncOnce(out changed, out fatal);
+                    if (CalendarSync.WritesPaused) return;
                     clock.BeginInvoke((MethodInvoker)delegate
                     {
+                        if (clock.IsDisposed || CalendarSync.WritesPaused) return;
                         if (changed && ApplyUi != null) { try { ApplyUi(); } catch { } }
                         if (Notify != null)
                         {
@@ -107,9 +109,9 @@ namespace ChinaClock
                         }
                     });
                 }
-                catch { }
-                _busy = false;
-            });
+                catch (InvalidOperationException) { } // Form closed before the UI dispatch.
+                finally { _busy = false; }
+            })) _busy = false;
         }
 
         // F6：通知形态判定（纯函数，--selftest 覆盖）——fatal 一律按失败通知处理，
@@ -173,162 +175,269 @@ namespace ChinaClock
         private static string SyncOnceInner(out bool changed, out bool fatal)
         {
             changed = false;
+            try { return SyncAgenda(ref changed, out fatal); }
+            catch (Exception ex)
+            {
+                return SetFatal(out fatal, "飞书同步未完成，可重试：" + ex.Message, FeishuErrorKind.Other);
+            }
+        }
+
+        private static string SyncAgenda(ref bool changed, out bool fatal)
+        {
             fatal = false;
-            if (CalendarSync.UseCalDavWriter)
+            if (CalendarSync.WritesPaused || CalendarSync.UseCalDavWriter)
             {
                 fatal = true;
-                return CalendarSync.CalDavActive;
+                return CalendarSync.WritesPaused ? CalendarSync.RestorePaused : CalendarSync.CalDavActive;
             }
-            if (Settings.FeishuCalId.Length == 0)
-            {
-                // F2：配置缺失也是 fatal，落持久化错误状态（分类显式 Other——此时没有
-                // 任何网络调用，LastStatus 是残留值，文本自动推断不可靠）
-                return SetFatal(out fatal, "尚未连接飞书日历，请先在 设置 → 飞书同步 中完成连接", FeishuErrorKind.Other);
-            }
-            string token = FeishuApi.GetToken(false);
-            if (token == null) return SetFatal(out fatal, FeishuApi.LastError);
+            string calId = Settings.FeishuCalId;
+            if (calId.Length == 0)
+                return SetFatal(out fatal, "尚未连接飞书日历，请先在设置中完成连接。", FeishuErrorKind.Other);
 
             TimeZoneInfo zone = MainClock.Zone;
-            DateTime today = MainClock.Now.Date;
+            DateTime today = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, zone).Date;
+            string[] raw = File.ReadAllLines(AgendaStore.FilePath);
+            var local = AgendaStore.CanonicalLines(AgendaStore.FilterLines(raw));
+            var revisions = new Dictionary<string, string>(StringComparer.Ordinal);
+            var owned = new HashSet<string>(StringComparer.Ordinal);
+            Dictionary<string, string> state = ReadCalState(CalStatePath, calId, revisions, owned);
 
-            // 1) 拉远端全量事件（固定大窗口 + 分页，规避"无窗口不分页截断"被误判为删除）
-            var rIds = new List<string>();
-            var rEvs = new List<Dictionary<string, object>>();
-            if (!FeishuApi.EventsList(Settings.FeishuCalId, rIds, rEvs))
+            RemoteSnapshot remote;
+            if (!TryReadRemote(calId, state, revisions, owned, zone, today, out remote))
             {
-                // R2 同款策略：先按原始错误（未装饰的 LastError + HTTP 状态/业务码）分类，
-                // 仅 CalendarMissing 才追加"日历可能被删除"提示——超时/权限等失败保持原文
-                FeishuErrorKind loadKind = ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode);
-                return SetFatal(out fatal, DecorateLoadError(FeishuApi.LastError, loadKind), loadKind);
+                FeishuErrorKind kind = ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode);
+                return SetFatal(out fatal, DecorateLoadError(FeishuApi.LastError, kind), kind);
+            }
+            CalendarReconciler.CalPlan plan = CalendarReconciler.Reconcile(local, remote.Rows, state);
+            if (plan.GuardTripped)
+            {
+                // A repeated partial list is not deletion evidence. Missing managed IDs
+                // have already been checked individually; compare both lists as a final guard.
+                RemoteSnapshot second;
+                if (!TryReadRemote(calId, state, revisions, owned, zone, today, out second))
+                    return SetFatal(out fatal, "远端读取复核失败：" + FeishuApi.LastError);
+                if (!EqualRevisions(remote, second))
+                    return SetFatal(out fatal, "两次读取日历结果不一致，已保留日程并等待重试。", FeishuErrorKind.Other);
             }
 
-            // 2) 反推规范形行（cancelled/无标题 → 当作不存在；复杂重复 → 空串占位）
-            var remote = new List<CalendarReconciler.RemoteEvent>();
-            for (int i = 0; i < rIds.Count; i++)
+            var patchTargets = new Dictionary<string, string>(StringComparer.Ordinal);
+            var touched = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < plan.PatchIds.Count; i++)
             {
-                string line = FeishuCalMap.EventToLine(rEvs[i], zone);
-                if (line == null) continue;
-                remote.Add(new CalendarReconciler.RemoteEvent { Id = rIds[i], Line = line });
+                string id = plan.PatchIds[i], target = plan.PatchLines[i];
+                string body = FeishuCalMap.LineToPatchBody(remote.Events[id], remote.Lines[id], target, zone, today);
+                if (body == null)
+                {
+                    KeepRemoteVersion(plan, remote, id);
+                    plan.CreateLines.Add(target);
+                }
+                else patchTargets.Add(id, target);
             }
 
-            // 3) 映射状态（日历对不上 → 作废重来，进入 ⑦ 采纳模式，防误删）
-            Dictionary<string, string> state = LoadCalState(Settings.FeishuCalId);
+            if (plan.DeleteIds.Count > 0 && HasInvalidRows(raw))
+                return SetFatal(out fatal, "本地日程存在无法解析的行，已暂停远端删除，请修正后重试。", FeishuErrorKind.Other);
 
-            // 4) 本地提交事务（审查 S02 同款）：远端请求在锁外，"读本地 → 对账 → 落盘"
-            // 在同一临界区内完成。临界区只含本地文件操作与纯函数，不含网络请求
-            CalendarReconciler.CalPlan plan;
-            int localTotal;
+            // Build all payloads first. DST-gap and otherwise unrepresentable rows stay local.
+            var createBodies = new Dictionary<string, string>(StringComparer.Ordinal);
+            int skipped = 0;
+            foreach (string line in plan.CreateLines)
+            {
+                string body = FeishuCalMap.LineToEventBody(line, zone, today);
+                if (body == null) { skipped++; continue; }
+                createBodies[line] = body;
+            }
+
+            if (createBodies.Count > 0 || patchTargets.Count > 0 || plan.DeleteIds.Count > 0)
+                AgendaStore.VerifySyncSnapshot(raw);
+            foreach (var entry in createBodies)
+            {
+                string id = FeishuApi.EventCreate(calId, entry.Value, FeishuApi.IdemKey(calId, entry.Key));
+                if (id == null) return SetFatal(out fatal, FeishuApi.LastError);
+                if (remote.Lines.ContainsKey(id) || plan.NewState.ContainsKey(id))
+                    return SetFatal(out fatal, "飞书返回已有日程 ID，已保留本地日程，等待重新对账。", FeishuErrorKind.Other);
+                plan.NewState[id] = entry.Key;
+                owned.Add(id);
+                touched.Add(id);
+                changed = true;
+            }
+            foreach (var entry in patchTargets)
+            {
+                string id = entry.Key;
+                Dictionary<string, object> fresh;
+                if (!FeishuApi.TryGetEvent(calId, id, out fresh)) return SetFatal(out fatal, FeishuApi.LastError);
+                if (fresh == null || FeishuCalMap.IsException(fresh) || FeishuCalMap.EventToLine(fresh, zone, today, state[id]) != remote.Lines[id])
+                    return SetFatal(out fatal, "远端日程已变化，已保留本地修改，稍后会重新对账。", FeishuErrorKind.Other);
+                string body = FeishuCalMap.LineToPatchBody(fresh, remote.Lines[id], entry.Value, zone, today);
+                if (body == null)
+                    return SetFatal(out fatal, "远端日程无法无损更新，已保留本地修改，稍后会重新对账。", FeishuErrorKind.Other);
+                if (!FeishuApi.EventPatch(calId, id, body)) return SetFatal(out fatal, FeishuApi.LastError);
+                touched.Add(entry.Key);
+                changed = true;
+            }
+            int deleted = 0, protectedDeletes = 0;
+            if (plan.DeleteIds.Count > 0)
             {
                 bool acquired;
-                using (IDisposable lk = AgendaStore.TryAcquireFileLock(out acquired))
+                using (IDisposable guard = AgendaStore.TryAcquireFileLock(out acquired))
                 {
-                    if (!acquired)
+                    if (!acquired) throw new IOException("本地日程正在使用，请稍后重试。");
+                    AgendaStore.VerifySyncSnapshot(raw);
+                    foreach (string id in plan.DeleteIds)
                     {
-                        return SetFatal(out fatal, "agenda.txt 正被其他写入方占用，本轮同步已跳过（稍后自动重试）。", FeishuErrorKind.Other);
-                    }
-                    List<string> localRaw;
-                    if (!AgendaStore.TryValidLines(out localRaw))
-                    {
-                        return SetFatal(out fatal, "读取本地日程失败，本轮同步已跳过：" + (AgendaStore.LoadError ?? "IO 错误"), FeishuErrorKind.Other);
-                    }
-                    List<string> local = AgendaStore.CanonicalLines(localRaw);
-                    plan = CalendarReconciler.Reconcile(local, remote, state);
-                    if (plan.GuardTripped)
-                    {
-                        // ⑩ 误删守卫：疑似事件列表被截断/日历被清空 → 复核一次远端读取。
-                        // 两次一致 = 真删除（用户在手机上清理了日程），放行执行；不一致 =
-                        // 列表异常，本轮拒绝。手机端批量清理只会多花一次读取，不会被卡死
-                        var cIds = new List<string>();
-                        var cEvs = new List<Dictionary<string, object>>();
-                        if (!FeishuApi.EventsList(Settings.FeishuCalId, cIds, cEvs))
+                        // Feishu has no conditional DELETE. Re-read this event and its
+                        // attendees immediately before the request, after all other writes.
+                        bool noInvitees;
+                        if (!FeishuApi.TryCheckNoInvitees(calId, id, out noInvitees)) return SetFatal(out fatal, FeishuApi.LastError);
+                        Dictionary<string, object> fresh;
+                        if (!FeishuApi.TryGetEvent(calId, id, out fresh)) return SetFatal(out fatal, FeishuApi.LastError);
+                        if (fresh == null || FeishuCalMap.IsCancelled(fresh)) continue;
+                        if (!noInvitees || !FeishuCalMap.CanDelete(fresh))
                         {
-                            FeishuErrorKind ck = ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode);
-                            return SetFatal(out fatal, "远端读取复核失败：" + FeishuApi.LastError, ck);
+                            KeepRemoteVersion(plan, remote, id);
+                            protectedDeletes++;
+                            continue;
                         }
-                        var second = new Dictionary<string, string>();
-                        for (int ci = 0; ci < cIds.Count; ci++)
-                        {
-                            string cl = FeishuCalMap.EventToLine(cEvs[ci], zone);
-                            if (cl == null) continue;
-                            second[cIds[ci]] = cl;
-                        }
-                        var first = new Dictionary<string, string>();
-                        foreach (CalendarReconciler.RemoteEvent rr in remote) first[rr.Id] = rr.Line;
-                        bool sameFetch = first.Count == second.Count;
-                        if (sameFetch)
-                            foreach (KeyValuePair<string, string> kv in first)
-                            {
-                                string sv2;
-                                if (!second.TryGetValue(kv.Key, out sv2) || sv2 != kv.Value) { sameFetch = false; break; }
-                            }
-                        if (!sameFetch)
-                            return SetFatal(out fatal, "两次读取日历结果不一致（疑似事件列表被截断或日历正在被修改），已拒绝本轮同步以防误删；稍后会自动重试。如确要清空日历，请在设置中断开后重新连接", FeishuErrorKind.Other);
-                        // 复核一致：按真实删除放行
-                    }
-                    localTotal = local.Count;
-                    if (plan.RemoveLocal.Count > 0 || plan.AddLocal.Count > 0)
-                    {
-                        var removed = new HashSet<string>(plan.RemoveLocal);
-                        var final = new List<string>();
-                        var seenFinal = new HashSet<string>();
-                        foreach (string s in local) if (!removed.Contains(s) && seenFinal.Add(s)) final.Add(s);
-                        foreach (string s in plan.AddLocal) if (seenFinal.Add(s)) final.Add(s);
-                        if (!AgendaStore.ReplaceAll(final))
-                        {
-                            return SetFatal(out fatal, "写入本地日程失败，本轮同步已跳过：" + (AgendaStore.LoadError ?? "IO 错误"), FeishuErrorKind.Other);
-                        }
+                        if (!FeishuCalMap.SameDeleteTarget(remote.Events[id], fresh))
+                            return SetFatal(out fatal, "远端日程或附加信息已变化，已暂停删除并等待重新对账。", FeishuErrorKind.Other);
+                        if (!FeishuApi.EventDelete(calId, id)) return SetFatal(out fatal, FeishuApi.LastError);
+                        deleted++;
                         changed = true;
                     }
                 }
             }
 
-            // 5) 远端操作：新建（幂等键防重）→ 更新 → 删除。任何失败 → fatal（映射状态
-            // 不落，下轮以实际远端重新对账收敛；幂等键保证重试不产生重复事件）
-            foreach (string line in plan.CreateLines)
+            if (touched.Count > 0 || plan.DeleteIds.Count > 0)
             {
-                string body = FeishuCalMap.LineToEventBody(line, zone, today);
-                if (body == null) continue; // 农历/不可表达行对账层已剔除，防御性跳过
-                string newId = FeishuApi.EventCreate(Settings.FeishuCalId, body, FeishuApi.IdemKey(Settings.FeishuCalId, line));
-                if (newId == null) return SetFatal(out fatal, FeishuApi.LastError);
-                plan.NewState[newId] = line;
-                changed = true;
-            }
-            for (int i = 0; i < plan.PatchIds.Count; i++)
-            {
-                string body = FeishuCalMap.LineToEventBody(plan.PatchLines[i], zone, today);
-                if (body == null) continue;
-                if (!FeishuApi.EventPatch(Settings.FeishuCalId, plan.PatchIds[i], body))
-                    return SetFatal(out fatal, FeishuApi.LastError);
-                changed = true;
-            }
-            foreach (string did in plan.DeleteIds)
-            {
-                if (!FeishuApi.EventDelete(Settings.FeishuCalId, did))
-                    return SetFatal(out fatal, FeishuApi.LastError);
-                changed = true;
+                RemoteSnapshot verified;
+                if (!TryReadRemote(calId, plan.NewState, revisions, owned, zone, today, out verified))
+                    return SetFatal(out fatal, "远端写入后复核失败：" + FeishuApi.LastError);
+                if (!MatchesPlan(plan, remote, verified, touched))
+                    return SetFatal(out fatal, "飞书回读与预期不一致，已保留本地日程，稍后会重新对账。", FeishuErrorKind.Other);
+                remote = verified;
             }
 
-            // 6) 映射状态落盘（C3：写失败不是灾难——下轮经 ⑦ 采纳重新对账，不产生重复事件）
-            if (!SaveCalState(plan.NewState, Settings.FeishuCalId))
-            {
-                return SetFatal(out fatal, "同步已应用，但映射状态写入失败——下轮同步将自动重新对账（值对账幂等，不会产生重复事件）。", FeishuErrorKind.Other);
-            }
+            // Reuse the raw snapshot transaction so comments and malformed/unrelated
+            // rows survive import, deletion and the user's concurrent file edits.
+            changed = AgendaStore.ApplySyncChanges(raw, plan.RemoveLocal, plan.AddLocal) || changed;
+            if (!WriteCalState(CalStatePath, plan.NewState, calId, remote.Revisions, owned))
+                return SetFatal(out fatal, "同步已应用，但映射状态写入失败，稍后会重新对账。", FeishuErrorKind.Other);
 
             Settings.FeishuLastSync = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
-            ClearErrorState(); // F2：成功即清空 FeishuLastError/At 与 LastErrorKind（Save 在下一行，写盘节奏不变）
+            ClearErrorState();
             Settings.Save();
             int managed = 0;
-            foreach (KeyValuePair<string, string> kv in plan.NewState) if (kv.Value.Length > 0) managed++;
-            string head = "已是最新，飞书日历 " + managed + " 条日程（本地 " + localTotal + "）";
-            if (plan.Imported > 0 || plan.Uploaded > 0 || plan.DeletedCount > 0 || plan.PatchIds.Count > 0)
+            foreach (var entry in plan.NewState) if (entry.Value.Length > 0) managed++;
+            string message = "已同步，飞书日历 " + managed + " 条日程（本地 " + local.Count + "）";
+            if (plan.Imported > 0) message += " · 拉取 " + plan.Imported;
+            if (createBodies.Count > 0) message += " · 上传 " + createBodies.Count;
+            if (patchTargets.Count > 0) message += " · 更新 " + patchTargets.Count;
+            if (deleted > 0) message += " · 删除 " + deleted;
+            if (protectedDeletes > 0) message += " · " + protectedDeletes + " 条远端日程因参与人或附加信息而保留";
+            if (skipped > 0) message += " · " + skipped + " 条日程无法无损上传，已保留在本地";
+            if (remote.LegacySpans > 0) message += " · " + remote.LegacySpans + " 条旧版跨天日程保留本地日期，请核对飞书时段";
+            return message;
+        }
+
+        private sealed class RemoteSnapshot
+        {
+            public readonly List<CalendarReconciler.RemoteEvent> Rows = new List<CalendarReconciler.RemoteEvent>();
+            public readonly Dictionary<string, string> Lines = new Dictionary<string, string>(StringComparer.Ordinal);
+            public readonly Dictionary<string, string> Revisions = new Dictionary<string, string>(StringComparer.Ordinal);
+            public readonly Dictionary<string, Dictionary<string, object>> Events = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
+            public int LegacySpans;
+        }
+
+        private static bool TryReadRemote(string calId, Dictionary<string, string> state, Dictionary<string, string> revisions,
+            HashSet<string> owned, TimeZoneInfo zone, DateTime today, out RemoteSnapshot snapshot)
+        {
+            snapshot = new RemoteSnapshot();
+            var ids = new List<string>();
+            var events = new List<Dictionary<string, object>>();
+            if (!FeishuApi.EventsList(calId, ids, events)) return false;
+            var listed = new HashSet<string>(ids, StringComparer.Ordinal);
+            for (int i = 0; i < ids.Count; i++)
             {
-                head = "已同步，飞书日历 " + managed + " 条日程";
-                if (plan.Imported > 0) head += " · 拉取 " + plan.Imported;
-                if (plan.Uploaded > 0) head += " · 上传 " + plan.Uploaded;
-                if (plan.PatchIds.Count > 0) head += " · 更新 " + plan.PatchIds.Count;
-                if (plan.DeletedCount > 0) head += " · 删除 " + plan.DeletedCount;
+                if (FeishuCalMap.HasOwnershipMarker(events[i], calId)) owned.Add(ids[i]);
+                AddRemote(snapshot, ids[i], events[i], true, state, revisions, owned, calId, zone, today);
             }
-            return head;
+            foreach (var entry in state)
+            {
+                if (entry.Value.Length == 0 || listed.Contains(entry.Key)) continue;
+                Dictionary<string, object> found;
+                if (!FeishuApi.TryGetEvent(calId, entry.Key, out found)) return false;
+                if (found != null) AddRemote(snapshot, entry.Key, found, false, state, revisions, owned, calId, zone, today);
+            }
+            return true;
+        }
+
+        private static void AddRemote(RemoteSnapshot snapshot, string id, Dictionary<string, object> ev, bool listed,
+            Dictionary<string, string> state, Dictionary<string, string> revisions, HashSet<string> owned, string calId, TimeZoneInfo zone, DateTime today)
+        {
+            if (FeishuCalMap.IsCancelled(ev)) return;
+            string prior, lastRevision;
+            state.TryGetValue(id, out prior);
+            revisions.TryGetValue(id, out lastRevision);
+            string line = FeishuCalMap.EventToLine(ev, zone, today, prior);
+            bool readable = line != null && listed;
+            string revision = FeishuCalMap.Revision(ev);
+            if ((lastRevision == null || lastRevision == revision) && FeishuCalMap.LikelyLegacyShortSpan(ev, prior, line))
+            {
+                line = prior;
+                readable = false;
+                snapshot.LegacySpans++;
+            }
+            line = line ?? prior ?? "";
+            snapshot.Lines.Add(id, line);
+            snapshot.Revisions.Add(id, revision);
+            snapshot.Events.Add(id, ev);
+            snapshot.Rows.Add(new CalendarReconciler.RemoteEvent {
+                Id = id, Line = line,
+                PreventUpdate = !readable || FeishuCalMap.IsException(ev),
+                PreventDelete = !readable || (!owned.Contains(id) && Json.Str(ev, "organizer_calendar_id") != calId)
+                    || lastRevision != revision || !FeishuCalMap.CanDelete(ev)
+            });
+        }
+
+        private static bool EqualRevisions(RemoteSnapshot first, RemoteSnapshot second)
+        {
+            if (first.Revisions.Count != second.Revisions.Count) return false;
+            foreach (var entry in first.Revisions)
+            {
+                string revision;
+                if (!second.Revisions.TryGetValue(entry.Key, out revision) || revision != entry.Value) return false;
+            }
+            return true;
+        }
+
+        private static bool MatchesPlan(CalendarReconciler.CalPlan plan, RemoteSnapshot first, RemoteSnapshot second, HashSet<string> touched)
+        {
+            if (plan.NewState.Count != second.Lines.Count) return false;
+            foreach (var entry in plan.NewState)
+            {
+                string line;
+                if (!second.Lines.TryGetValue(entry.Key, out line)) return false;
+                if (line != entry.Value && line != CalendarReconciler.WithoutMarker(entry.Value)) return false;
+                if (!touched.Contains(entry.Key) && first.Revisions[entry.Key] != second.Revisions[entry.Key]) return false;
+            }
+            return true;
+        }
+
+        private static void KeepRemoteVersion(CalendarReconciler.CalPlan plan, RemoteSnapshot remote, string id)
+        {
+            string original = remote.Lines[id];
+            plan.NewState[id] = original;
+            if (!plan.AddLocal.Contains(original)) plan.AddLocal.Add(original);
+        }
+
+        private static bool HasInvalidRows(IEnumerable<string> raw)
+        {
+            foreach (string row in raw)
+            {
+                string text = row.Trim();
+                if (text.Length > 0 && !text.StartsWith("#", StringComparison.Ordinal) && AgendaStore.ParseLine(text) == null)
+                    return true;
+            }
+            return false;
         }
 
         // ---------- F4：连接 / 修复 / 立即同步 / 断开（统一返回 FeishuOutcome） ----------
@@ -362,14 +471,15 @@ namespace ChinaClock
         {
             lock (CalendarSync.WriteGate)
             {
-                if (CalendarSync.UseCalDavWriter) return WriterUnavailable();
-                return ConnectInner(appId, secret, mobile, allowCreate);
+                if (CalendarSync.WritesPaused || CalendarSync.UseCalDavWriter) return WriterUnavailable();
+                try { return ConnectInner(appId, secret, mobile, allowCreate); }
+                catch (Exception ex) { return OutcomeFail(FeishuErrorKind.Other, "飞书连接未完成，可重试：" + ex.Message); }
             }
         }
 
         private static FeishuOutcome WriterUnavailable()
         {
-            return new FeishuOutcome { Message = CalendarSync.CalDavActive, Kind = FeishuErrorKind.Other };
+            return OutcomeFail(FeishuErrorKind.Other, CalendarSync.WritesPaused ? CalendarSync.RestorePaused : CalendarSync.CalDavActive);
         }
 
         private static FeishuOutcome ConnectInner(string appId, string secret, string mobile, bool allowCreate)
@@ -480,8 +590,9 @@ namespace ChinaClock
         {
             lock (CalendarSync.WriteGate)
             {
-                if (CalendarSync.UseCalDavWriter) return WriterUnavailable();
-                return RepairInner();
+                if (CalendarSync.WritesPaused || CalendarSync.UseCalDavWriter) return WriterUnavailable();
+                try { return RepairInner(); }
+                catch (Exception ex) { return RepairFail(FeishuErrorKind.Other, "飞书修复未完成，可重试：" + ex.Message); }
             }
         }
 
@@ -512,7 +623,7 @@ namespace ChinaClock
         {
             lock (CalendarSync.WriteGate)
             {
-                if (CalendarSync.UseCalDavWriter) return WriterUnavailable();
+                if (CalendarSync.WritesPaused || CalendarSync.UseCalDavWriter) return WriterUnavailable();
                 bool changed, fatal;
                 string msg = SyncOnceInner(out changed, out fatal);
                 if (fatal) return OutcomeFail(LastErrorKind, msg);
@@ -525,16 +636,20 @@ namespace ChinaClock
         // 重新填入凭据即可复用原日历）
         public static void Disconnect()
         {
-            Settings.FeishuEnabled = false;
-            Settings.FeishuAppId = "";
-            Settings.FeishuSecretEnc = "";
-            Settings.FeishuCalId = "";
-            Settings.FeishuLastSync = "";
-            ClearErrorState(); // F2：断开即清空 FeishuLastError/At
-            Settings.Save();
-            DeleteCalState(); // 映射状态作废——重连后值对账会重新采纳，不产生重复事件
-            _lastErrText = "";
-            _lastErrNotify = DateTime.MinValue;
+            lock (CalendarSync.WriteGate)
+            {
+                Settings.FeishuEnabled = false;
+                Settings.FeishuAppId = "";
+                Settings.FeishuSecretEnc = "";
+                Settings.FeishuCalId = "";
+                Settings.FeishuLastSync = "";
+                ClearErrorState();
+                Settings.Save();
+                FeishuApi.InvalidateToken();
+                DeleteCalState();
+                _lastErrText = "";
+                _lastErrNotify = DateTime.MinValue;
+            }
         }
 
         // ---------- U1/U2/U3：界面状态推导与文案（纯函数，--selftest 覆盖，无网络无副作用） ----------
@@ -730,76 +845,81 @@ namespace ChinaClock
 
         private const string CalStateMark = "# ChinaClock 飞书日历同步状态（勿手改）";
 
-        // 原子写（审查 S03 同款）：临时文件 + File.Replace，读者永远看到完整状态。
-        // 返回 false=写失败（必须可见——引擎据此报 fatal；值对账幂等，下轮经 ⑦ 采纳
-        // 重新对账即可恢复一致，不会产生重复事件或误删）
-        public static bool SaveCalState(Dictionary<string, string> state, string calId)
-        {
-            return SaveCalStateTo(CalStatePath, state, calId);
-        }
-
-        public static Dictionary<string, string> LoadCalState(string calId)
-        {
-            return LoadCalStateFrom(CalStatePath, calId);
-        }
-
-        // 显式路径变体（--selftest 用临时目录，不触碰真实数据目录）
+        // Keep the legacy cal= header and id<TAB>line records. Older builds ignore
+        // the revision headers ahead of the delimiter and can still read this file.
         public static bool SaveCalStateTo(string path, Dictionary<string, string> state, string calId)
         {
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(path));
-                List<string> outp = new List<string>();
-                outp.Add(CalStateMark);
-                outp.Add("cal=" + (calId ?? ""));
-                outp.Add("---");
-                foreach (KeyValuePair<string, string> kv in state) outp.Add(kv.Key + "\t" + kv.Value);
-                string tmp = path + ".tmp-" + Guid.NewGuid().ToString("N");
-                File.WriteAllLines(tmp, outp.ToArray());
-                try { File.Replace(tmp, path, null); }
-                catch (PlatformNotSupportedException) { File.Copy(tmp, path, true); File.Delete(tmp); }
-                catch (IOException) { File.Copy(tmp, path, true); File.Delete(tmp); }
-                return true;
-            }
-            catch { return false; }
+            return WriteCalState(path, state, calId, new Dictionary<string, string>(), new HashSet<string>());
         }
 
-        // cal≠状态记录的日历 → 作废返回空（换日历只增不删，防误删——与旧快照换表
-        // 同款防线）。行统一 CanonicalLine 迁移别名；""=不可管理占位原样保留
-        public static Dictionary<string, string> LoadCalStateFrom(string path, string calId)
+        private static bool WriteCalState(string path, Dictionary<string, string> state, string calId,
+            Dictionary<string, string> revisions, HashSet<string> owned)
         {
-            var empty = new Dictionary<string, string>();
             try
             {
-                if (!File.Exists(path)) return empty;
-                string[] raw = File.ReadAllLines(path);
-                if (raw.Length == 0 || !raw[0].StartsWith(CalStateMark)) return empty;
-                string cal = "";
-                bool body = false;
-                var dict = new Dictionary<string, string>();
-                for (int i = 1; i < raw.Length; i++)
+                var lines = new List<string> { CalStateMark, "cal=" + calId };
+                var order = new List<string>(state.Keys);
+                order.Sort(StringComparer.Ordinal);
+                foreach (string id in order)
                 {
-                    // 先按 \t 切分再 Trim 各段——不可管理占位行是 "id\t"（值为空串），
-                    // 整行 Trim 会剥掉尾部制表符导致条目被丢弃
-                    string t = raw[i].TrimEnd('\r');
-                    if (!body)
-                    {
-                        string th = t.Trim();
-                        if (th.StartsWith("cal=")) cal = th.Substring(4);
-                        else if (th == "---") body = true;
-                        continue;
-                    }
-                    int tab = t.IndexOf('\t');
-                    if (tab <= 0) continue;
-                    string id = t.Substring(0, tab).Trim();
-                    string line = t.Substring(tab + 1).Trim();
-                    if (id.Length == 0) continue;
-                    dict[id] = line.Length > 0 ? AgendaStore.CanonicalLine(line) : "";
+                    string revision;
+                    if (revisions.TryGetValue(id, out revision))
+                        lines.Add("rev=" + id + "\t" + revision + "\t" + (owned.Contains(id) ? "1" : "0"));
                 }
-                if (cal.Length > 0 && cal != calId) return empty;
-                return dict;
+                lines.Add("---");
+                foreach (string id in order) lines.Add(id + "\t" + state[id]);
+                CalendarSyncState.WriteAtomic(path, lines);
+                return true;
             }
-            catch { return empty; }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        public static Dictionary<string, string> LoadCalStateFrom(string path, string calId)
+        {
+            return ReadCalState(path, calId, new Dictionary<string, string>(), new HashSet<string>());
+        }
+
+        private static Dictionary<string, string> ReadCalState(string path, string calId,
+            Dictionary<string, string> revisions, HashSet<string> owned)
+        {
+            var entries = new Dictionary<string, string>(StringComparer.Ordinal);
+            string[] raw;
+            try { raw = File.ReadAllLines(path); }
+            catch (FileNotFoundException) { return entries; }
+            catch (DirectoryNotFoundException) { return entries; }
+            if (raw.Length < 3 || !raw[0].StartsWith(CalStateMark, StringComparison.Ordinal) || !raw[1].StartsWith("cal=", StringComparison.Ordinal))
+                throw InvalidCalState();
+            if (raw[1].Substring(4).Trim() != calId) return entries;
+            int delimiter = Array.IndexOf(raw, "---");
+            if (delimiter < 2) throw InvalidCalState();
+            for (int i = delimiter + 1; i < raw.Length; i++)
+            {
+                if (raw[i].Length == 0) continue;
+                int tab = raw[i].IndexOf('\t');
+                if (tab <= 0) throw InvalidCalState();
+                string id = raw[i].Substring(0, tab).Trim();
+                string line = raw[i].Substring(tab + 1).Trim();
+                if (id.Length == 0 || entries.ContainsKey(id) || (line.Length > 0 && AgendaStore.ParseLine(line) == null))
+                    throw InvalidCalState();
+                entries.Add(id, line.Length == 0 ? "" : AgendaStore.CanonicalLine(line));
+            }
+            for (int i = 2; i < delimiter; i++)
+            {
+                string row = raw[i];
+                if (!row.StartsWith("rev=", StringComparison.Ordinal)) continue;
+                string[] parts = row.Substring(4).Split('\t');
+                if (parts.Length != 3 || !entries.ContainsKey(parts[0]) || parts[1].Length != 64
+                    || (parts[2] != "0" && parts[2] != "1") || revisions.ContainsKey(parts[0])) throw InvalidCalState();
+                revisions.Add(parts[0], parts[1]);
+                if (parts[2] == "1") owned.Add(parts[0]);
+            }
+            return entries;
+        }
+
+        private static InvalidDataException InvalidCalState()
+        {
+            return new InvalidDataException("飞书映射状态无法读取，已暂停本轮同步，请备份并检查状态文件。");
         }
 
         public static void DeleteCalState()

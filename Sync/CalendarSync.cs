@@ -6,9 +6,25 @@ namespace ChinaClock
         internal static readonly object SelectionGate = new object();
         internal const string FeishuActive = "请先暂停飞书自动同步，再启用 CalDAV 双向同步。";
         internal const string CalDavActive = "请先在 CalDAV 设置中停用双向同步，再使用飞书同步。";
+        internal const string RestorePaused = "恢复备份后已暂停双向同步。请核对两端日程，再在同步设置中确认恢复。";
+        internal const string ResumePrompt = "恢复双向同步后，备份中的本地日程将按原规则与远端对账，可能产生更新或删除。请核对两端日程。";
+        internal static bool WritesPaused { get { return Settings.CalendarSyncPausedAfterRestore; } }
 
         // A hand-edited/imported INI that enables both falls back to Feishu.
         internal static bool UseCalDavWriter { get { return Settings.CalDav.Writes && !Settings.FeishuEnabled; } }
+
+        internal static bool ResumeAfterRestore()
+        {
+            lock (WriteGate)
+            lock (SelectionGate)
+            {
+                if (!WritesPaused) return true;
+                Settings.CalendarSyncPausedAfterRestore = false;
+                if (Settings.TrySave()) return true;
+                Settings.CalendarSyncPausedAfterRestore = true;
+                return false;
+            }
+        }
 
         internal static bool SetFeishuAutomatic(bool enabled)
         {

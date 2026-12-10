@@ -29,6 +29,7 @@ namespace ChinaClock
             { "Asia/Tokyo", "Tokyo Standard Time" }, { "Asia/Singapore", "Singapore Standard Time" },
             { "Asia/Bangkok", "SE Asia Standard Time" }, { "Asia/Dubai", "Arabian Standard Time" },
             { "Australia/Sydney", "AUS Eastern Standard Time" }, { "Europe/Moscow", "Russian Standard Time" },
+            { "Europe/Samara", "Russia Time Zone 3" },
             { "Europe/London", "GMT Standard Time" }, { "Europe/Berlin", "W. Europe Standard Time" },
             { "America/New_York", "Eastern Standard Time" }, { "US/Eastern", "Eastern Standard Time" },
             { "America/Los_Angeles", "Pacific Standard Time" }, { "US/Pacific", "Pacific Standard Time" },
@@ -70,8 +71,9 @@ namespace ChinaClock
             return IcuId(id, true) ?? (CommonZones.TryGetValue(id, out fallback) ? fallback : null);
         }
 
-        private static string IanaId(string windowsId)
+        internal static string IanaId(string windowsId)
         {
+            if (string.IsNullOrEmpty(windowsId)) return windowsId;
             string iana = IcuId(windowsId, false);
             if (iana != null) return iana;
             foreach (KeyValuePair<string, string> pair in CommonZones)

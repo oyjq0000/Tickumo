@@ -40,7 +40,8 @@ namespace ChinaClock
     internal static class CalendarSyncRound
     {
         public static string Run(ICalendarSyncAdapter adapter, string statePath, string binding, string approval,
-            out bool localChanged, out Dictionary<string, CalendarSyncEntry> current, string context = "")
+            out bool localChanged, out Dictionary<string, CalendarSyncEntry> current, string context = "",
+            Action requireWriteContext = null)
         {
             localChanged = false;
             current = null;
@@ -130,7 +131,11 @@ namespace ChinaClock
             if (writes.Count > 0 || plan.DeleteIds.Count > 0)
             {
                 AgendaStore.VerifySyncSnapshot(raw);
-                foreach (Action write in writes) write();
+                foreach (Action write in writes)
+                {
+                    if (requireWriteContext != null) requireWriteContext();
+                    write();
+                }
                 if (plan.DeleteIds.Count > 0)
                 {
                     bool held;
@@ -138,7 +143,11 @@ namespace ChinaClock
                     {
                         if (!held) throw new IOException("日程文件正在使用，请稍后重试。");
                         AgendaStore.VerifySyncSnapshot(raw);
-                        foreach (string id in plan.DeleteIds) adapter.Delete(id);
+                        foreach (string id in plan.DeleteIds)
+                        {
+                            if (requireWriteContext != null) requireWriteContext();
+                            adapter.Delete(id);
+                        }
                     }
                 }
                 var verified = adapter.Read();
@@ -153,6 +162,7 @@ namespace ChinaClock
             }
             else current = remote;
 
+            if (requireWriteContext != null) requireWriteContext();
             localChanged = AgendaStore.ApplySyncChanges(raw, plan.RemoveLocal, plan.AddLocal);
             CalendarSyncState.Write(statePath, binding, current, context);
             return "已同步，上载 " + uploaded + " 条，更新 " + (touched.Count - uploaded) + " 条，导入 "

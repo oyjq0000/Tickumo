@@ -18,7 +18,7 @@ namespace ChinaClock
         }
 
         // 对账计划。执行顺序（引擎职责）：CreateLines 远端新建（幂等键）→
-        // Patch 远端更新 → DeleteIds 远端删除；本地一次 ReplaceAll 提交
+        // Patch 远端更新 → DeleteIds 远端删除；本地一次差量提交
         // （local − RemoveLocal + AddLocal）；状态以 NewState+新建所得 id 落盘
         internal sealed class CalPlan
         {
@@ -38,13 +38,13 @@ namespace ChinaClock
         // 对账规则表（v1.5 决策，与旧表格方向「宁多勿丢」哲学一致）：
         //   ① 两端未改 → 同步（状态保持）
         //   ② 远端改+本地未改 → 本地采纳
-        //   ③ 本地"编辑"（同标题候选唯一）+远端未改 → 远端 PATCH（保住事件身份）
+        //   ③ 唯一、可关联的本地编辑 + 远端未改 → PATCH 保住事件身份
         //   ④ 双改 → 两版都保留（远端版导入本地；本地版经⑧新建为独立事件）
         //   ⑤ 单端删+对端未改 → 删除传播
         //   ⑥ 单端删+对端改 → 编辑胜过删除（改的一侧传播）
         //   ⑦ 远端新事件 → 导入本地；行已在本地则仅采纳（重装/重连自愈）
         //   ⑧ 本地新行 → 远端新建（农历/不可表达行除外）
-        //   ⑨ 远端同值重复事件 → 留 id 最小者，删余
+        //   ⑨ 同一展示行对应的多个远端 ID 均保留，任何编辑和删除不猜身份
         //   ⑩ 误删守卫：待删事件 > max(5, 远端一半) 且状态非空 → 拒绝本轮
         public static CalPlan Reconcile(List<string> local, List<RemoteEvent> remote,
             Dictionary<string, string> state, bool preserveRemoteIdentity = false)
@@ -84,13 +84,19 @@ namespace ChinaClock
             bool localHasNewRows = addedLocal.Count > 0;
             var removedTitles = new HashSet<string>(StringComparer.Ordinal);
             var ambiguousTitles = new HashSet<string>(StringComparer.Ordinal);
-            if (preserveRemoteIdentity && localHasNewRows && state != null)
+            int removedCount = 0;
+            if (localHasNewRows && state != null)
                 foreach (string row in state.Values)
                 {
                     if (localSet.Contains(row)) continue;
                     AgendaItem item = AgendaStore.ParseLine(row);
-                    if (item != null && !removedTitles.Add(item.Text)) ambiguousTitles.Add(item.Text);
+                    if (item == null) continue;
+                    removedCount++;
+                    if (!removedTitles.Add(item.Text)) ambiguousTitles.Add(item.Text);
                 }
+            // Feishu can narrowly patch just the title. Without a local ID, a title-only
+            // match requires a single removed/added pair with the exact same schedule.
+            bool allowRename = !preserveRemoteIdentity && removedCount == 1 && addedLocal.Count == 1;
 
             // ---- 第一遍：按状态走查（①–⑥）----
             if (state != null)
@@ -135,11 +141,9 @@ namespace ChinaClock
                         }
                         else
                         {
-                            // ③/⑤ 本地删除或编辑（sv ∉ L）：同标题候选唯一 → 判编辑 PATCH，
-                            // 否则判删除传播
-                            string c = FindEditCandidate(addedLocal, sv);
-                            bool ambiguous = preserveRemoteIdentity && (remoteIdsByLine[rv].Count > 1
-                                || (c != null && ambiguousTitles.Contains(AgendaStore.ParseLine(c).Text)));
+                            string c = FindEditCandidate(addedLocal, sv, allowRename);
+                            bool ambiguous = remoteIdsByLine[rv].Count > 1 || (c != null &&
+                                (remoteIdsByLine.ContainsKey(c) || ambiguousTitles.Contains(AgendaStore.ParseLine(sv).Text)));
                             if (c != null && !entry.RevisionChanged && !entry.PreventUpdate && !ambiguous)
                             {
                                 plan.PatchIds.Add(id);
@@ -147,8 +151,7 @@ namespace ChinaClock
                                 plan.NewState[id] = c;
                                 addedLocal.Remove(c);
                             }
-                            else if (!preserveRemoteIdentity ||
-                                (!entry.RevisionChanged && !entry.PreventDelete && !ambiguous && !localHasNewRows))
+                            else if (!entry.RevisionChanged && !entry.PreventDelete && !ambiguous && !localHasNewRows)
                             {
                                 plan.DeleteIds.Add(id); // ⑤ 本地已删 → 删除传播
                             }
@@ -203,32 +206,17 @@ namespace ChinaClock
                 }
 
             // ---- 第三遍：剩余本地新增（⑧ 新建上传）----
-            if (preserveRemoteIdentity)
-            {
-                // A partial successful write or two identical edits can leave a row
-                // both locally new and already present on the server.
-                var retained = new HashSet<string>(plan.NewState.Values, StringComparer.Ordinal);
-                addedLocal.ExceptWith(retained);
-                plan.RemoveLocal.RemoveAll(retained.Contains);
-            }
+            // An adopted row or a successful partial write is already present remotely.
+            var retained = new HashSet<string>(plan.NewState.Values, StringComparer.Ordinal);
+            addedLocal.ExceptWith(retained);
+            plan.RemoveLocal.RemoveAll(retained.Contains);
             foreach (string c in addedLocal)
             {
                 plan.CreateLines.Add(c);
                 plan.Uploaded++;
             }
 
-            // ---- ⑨ 同值重复事件：留 id 最小者（稳定），删余 ----
-            if (!preserveRemoteIdentity)
-            foreach (KeyValuePair<string, List<string>> kv in remoteIdsByLine)
-            {
-                List<string> ids = kv.Value;
-                if (ids.Count <= 1) continue;
-                ids.Sort(StringComparer.Ordinal);
-                for (int i = 1; i < ids.Count; i++)
-                    if (!plan.DeleteIds.Contains(ids[i])) plan.DeleteIds.Add(ids[i]);
-            }
-
-            // 待删 id 从状态里移除（⑤传播/⑨去重的出口）
+            // 待删 id 从状态里移除。
             foreach (string did in plan.DeleteIds) plan.NewState.Remove(did);
 
             // ---- ⑩ 误删守卫（疑似列表截断信号；引擎据此触发一次远端复核，见 SyncOnce）----
@@ -258,10 +246,7 @@ namespace ChinaClock
             return AgendaStore.BuildLine(c);
         }
 
-        // ③ 编辑判定（保守启发式）：新增候选里找"同标题"的行——改日期/时间而标题不变
-        // 是最常见编辑，判为编辑（PATCH 保住事件身份）；标题也变了 → 删除+新建（数据
-        // 不丢，只多一次事件重建）。候选唯一才判编辑，多个同标题候选不猜
-        internal static string FindEditCandidate(HashSet<string> addedLocal, string oldLine)
+        private static string FindEditCandidate(HashSet<string> addedLocal, string oldLine, bool allowRename)
         {
             AgendaItem oldIt = AgendaStore.ParseLine(oldLine);
             if (oldIt == null) return null;
@@ -270,11 +255,18 @@ namespace ChinaClock
             {
                 if (IsLunarLine(c)) continue;
                 AgendaItem it = AgendaStore.ParseLine(c);
-                if (it == null || it.Text != oldIt.Text) continue;
+                if (it == null || (it.Text != oldIt.Text && (!allowRename || !SameSchedule(oldIt, it)))) continue;
                 if (found != null) return null; // 多候选不猜
                 found = c;
             }
             return found;
+        }
+
+        internal static bool SameSchedule(AgendaItem left, AgendaItem right)
+        {
+            return left.Yearly == right.Yearly && left.Countdown == right.Countdown && left.AdvanceDays == right.AdvanceDays
+                && left.Time == right.Time && left.EndDate == right.EndDate
+                && (left.Yearly ? left.SolarMonth == right.SolarMonth && left.SolarDay == right.SolarDay : left.Date == right.Date);
         }
 
         // 农历行判定（永不进日历的行）

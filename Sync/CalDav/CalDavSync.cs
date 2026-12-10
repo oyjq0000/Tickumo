@@ -27,6 +27,8 @@ namespace ChinaClock
         {
             get
             {
+                string block = WriteBlock(Settings.CalDav);
+                if (block != null) return block;
                 if (_status.Length > 0) return _status;
                 if (Settings.CalDav.IsConfigured) return "已配置 CalDAV，等待同步";
                 return "订阅 iCloud 日历，或同步专用「刻豆」日历";
@@ -40,13 +42,13 @@ namespace ChinaClock
 
         internal static void PushSoon()
         {
-            if (CalendarSync.UseCalDavWriter) Interlocked.Exchange(ref _due, 1);
+            if (CalendarSync.UseCalDavWriter && !CalendarSync.WritesPaused) Interlocked.Exchange(ref _due, 1);
         }
 
         internal static void MaybePoll(ClockForm clock)
         {
             CalDavProfile profile = Settings.CalDav;
-            if (!profile.HasSubscription && !CalendarSync.UseCalDavWriter) return;
+            if (!profile.HasSubscription && (!profile.Writes || WriteBlock(profile) != null)) return;
             if (Volatile.Read(ref _running) != 0) return;
             if (Volatile.Read(ref _due) == 0 &&
                 DateTime.UtcNow.Ticks - Interlocked.Read(ref _lastPoll) < TimeSpan.FromMinutes(5).Ticks) return;
@@ -60,11 +62,11 @@ namespace ChinaClock
             });
         }
 
-        internal static CalDavRunResult SyncNow(string approval)
+        internal static CalDavRunResult SyncNow(string approval, CalDavProfile profile = null, bool resume = false)
         {
             if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
                 return new CalDavRunResult { Message = "后台同步正在运行，请稍后重试。" };
-            return Run(Settings.CalDav, approval);
+            return Run(profile ?? Settings.CalDav, approval, resume);
         }
 
         internal static CalDavProfile SaveProfile(CalDavProfile profile)
@@ -102,7 +104,25 @@ namespace ChinaClock
             return new CalDavClient(profile.Endpoint, profile.Account, secret);
         }
 
-        private static CalDavRunResult Run(CalDavProfile profile, string approval)
+        internal static string WriteBlock(CalDavProfile profile)
+        {
+            if (!profile.Writes) return null;
+            if (CalendarSync.WritesPaused) return CalendarSync.RestorePaused;
+            if (Settings.FeishuEnabled) return CalendarSync.FeishuActive;
+            if (!string.Equals(MainClock.Zone.Id, profile.WriteZoneId, StringComparison.OrdinalIgnoreCase))
+                return "主时区已与绑定时区（" + profile.WriteZoneId + "）不同。双向同步已暂停，请恢复原主时区后重试。";
+            return null;
+        }
+
+        private static void RequireWriteContext(CalDavProfile profile)
+        {
+            if (!ReferenceEquals(profile, Settings.CalDav))
+                throw new InvalidOperationException("连接已更改，请重新同步。");
+            string block = WriteBlock(profile);
+            if (block != null) throw new InvalidOperationException(block);
+        }
+
+        private static CalDavRunResult Run(CalDavProfile profile, string approval, bool resume = false)
         {
             var result = new CalDavRunResult();
             var messages = new List<string>();
@@ -119,13 +139,18 @@ namespace ChinaClock
                     {
                         lock (CalendarSync.WriteGate)
                         {
-                            if (!ReferenceEquals(profile, Settings.CalDav))
-                                throw new InvalidOperationException("连接已更改，请重新同步。");
-                            if (!CalendarSync.UseCalDavWriter) throw new InvalidOperationException(CalendarSync.FeishuActive);
+                            if (resume)
+                            {
+                                if (!ReferenceEquals(profile, Settings.CalDav) || !CalendarSync.UseCalDavWriter)
+                                    throw new InvalidOperationException("双向同步服务已更改，请核对配置后重试。");
+                                if (!CalendarSync.ResumeAfterRestore()) throw new IOException("无法保存恢复同步设置。");
+                            }
+                            RequireWriteContext(profile);
                             var zone = TimeZoneInfo.FindSystemTimeZoneById(profile.WriteZoneId);
                             string binding = profile.Binding(profile.WriteUrl);
                             messages.Add(CalendarSyncRound.Run(new CalDavAdapter(client, profile.WriteUrl, zone), profile.StatePath,
-                                binding, approval, out result.Changed, out synced, profile.WriteZoneId));
+                                binding, approval, out result.Changed, out synced, profile.WriteZoneId,
+                                delegate { RequireWriteContext(profile); }));
                         }
                     }
                     catch (CalendarDeleteGuardException ex)

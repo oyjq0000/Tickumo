@@ -3,8 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Net;
-using System.Text;
-using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace ChinaClock
 {
@@ -15,11 +14,36 @@ namespace ChinaClock
     // 连缓存都没有时退回内置规则。角标优先级：holidays.txt 手动 > 在线 > 内置。
     internal static class HolidayFeed
     {
-        public static Dictionary<DateTime, string> Data;  // null=尚未加载
-        public static DateTime? LastFetch;
+        private static readonly object FetchGate = new object();
+        private static readonly object PublicationGate = new object();
+        private static volatile Snapshot _snapshot;
         private static bool _fetching;
+        private static Action<bool> _onFetched;
+
+        // Published dictionaries are complete snapshots. Callers only read these values.
+        public static Dictionary<DateTime, string> Data
+        {
+            get { Snapshot snapshot = _snapshot; return snapshot == null ? null : snapshot.Badges; }
+        }
 
         public static readonly string CachePath = Path.Combine(AgendaStore.DataDir, "holidays-cache.txt");
+        private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
+
+        internal sealed class Snapshot
+        {
+            internal readonly Dictionary<DateTime, string> Badges = new Dictionary<DateTime, string>();
+            internal readonly Dictionary<DateTime, string> Names = new Dictionary<DateTime, string>();
+            internal readonly List<int> UpdatedYears = new List<int>();
+
+            internal void ReplaceYear(int year, Dictionary<DateTime, string> badges, Dictionary<DateTime, string> names)
+            {
+                foreach (DateTime date in new List<DateTime>(Badges.Keys))
+                    if (date.Year == year) { Badges.Remove(date); Names.Remove(date); }
+                foreach (KeyValuePair<DateTime, string> row in badges) Badges.Add(row.Key, row.Value);
+                foreach (KeyValuePair<DateTime, string> row in names) Names.Add(row.Key, row.Value);
+                UpdatedYears.Add(year);
+            }
+        }
 
         private static readonly string[] Mirrors =
         {
@@ -31,76 +55,139 @@ namespace ChinaClock
         // 启动时用缓存先行（离线也有角标）；缓存 v2 格式 "yyyy-MM-dd|休|节日名"
         public static void LoadCache()
         {
-            try
+            lock (PublicationGate)
             {
-                if (!File.Exists(CachePath)) return;
-                var dict = new Dictionary<DateTime, string>();
-                var names = new Dictionary<DateTime, string>();
-                foreach (string raw in File.ReadAllLines(CachePath))
+                try
                 {
-                    string line = raw.Trim();
-                    string[] parts = line.Split('|');
-                    if (parts.Length < 2) continue;
-                    DateTime d;
-                    if (!DateTime.TryParseExact(parts[0], "yyyy-MM-dd",
-                            CultureInfo.InvariantCulture, DateTimeStyles.None, out d)) continue;
-                    dict[d.Date] = parts[1] == "班" ? "班" : "休";
-                    if (parts.Length >= 3 && parts[2].Length > 0 && !names.ContainsKey(d.Date)) names[d.Date] = parts[2];
+                    Snapshot snapshot = ParseCache(LocalDataFile.ReadOptional(CachePath));
+                    if (snapshot.Badges.Count > 0) Publish(snapshot);
                 }
-                if (dict.Count > 0) { Data = dict; CalendarData.SetOnlineData(dict, names); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                catch (System.Text.DecoderFallbackException) { }
             }
-            catch { }
         }
 
         public static void FetchAsync(Action<bool> done)
         {
-            if (_fetching) return;
-            _fetching = true;
-            System.Threading.ThreadPool.QueueUserWorkItem(delegate
-            {
-                bool ok = false;
-                try { ok = FetchOnce(); } catch { }
-                _fetching = false;
-                if (done != null) done(ok);
-            });
+            if (BeginFetch(done)) ThreadPool.QueueUserWorkItem(delegate { CompleteFetch(); });
         }
 
-        public static bool FetchOnce()
+        private static bool BeginFetch(Action<bool> done)
+        {
+            lock (FetchGate)
+            {
+                _onFetched += done;
+                if (_fetching) return false;
+                _fetching = true;
+                return true;
+            }
+        }
+
+        private static bool CompleteFetch()
+        {
+            bool ok = false;
+            try { ok = FetchCore(); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (System.Text.DecoderFallbackException) { }
+            Action<bool> notify;
+            lock (FetchGate)
+            {
+                notify = _onFetched;
+                _onFetched = null;
+                _fetching = false;
+            }
+            if (notify != null)
+                foreach (Action<bool> callback in notify.GetInvocationList())
+                    try { callback(ok); } catch { }
+            return ok;
+        }
+
+        public static bool FetchOnce() { return BeginFetch(null) && CompleteFetch(); }
+
+        private static bool FetchCore()
         {
             try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | ServicePointManager.SecurityProtocol; }
             catch { }
-            int y = DateTime.Now.Year;
-            var merged = new Dictionary<DateTime, string>();
-            var mergedNames = new Dictionary<DateTime, string>();
-            foreach (int yy in new[] { y, y + 1 })
-                foreach (string tpl in Mirrors)
-                {
-                    string json = HttpGet(string.Format(tpl, yy), 8000);
-                    if (json == null) continue;
-                    var part = CalendarData.ParseHolidayCn(json, mergedNames);
-                    if (part.Count == 0) continue;
-                    foreach (KeyValuePair<DateTime, string> kv in part) merged[kv.Key] = kv.Value;
-                    break; // 该年成功即尝试下一年
-                }
-            if (merged.Count == 0) return false;
-
-            Data = merged;
-            CalendarData.SetOnlineData(merged, mergedNames);
-            LastFetch = DateTime.Now;
-            try
+            Snapshot snapshot = UpdateCache(CachePath, DateTime.Now.Year, DownloadCandidates, Publish);
+            if (snapshot == null) return false;
+            lock (CalendarSync.SelectionGate)
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(CachePath));
-                List<string> lines = new List<string>();
-                foreach (KeyValuePair<DateTime, string> kv in merged)
-                    lines.Add(kv.Key.ToString("yyyy-MM-dd") + "|" + kv.Value + "|" +
-                        (mergedNames.ContainsKey(kv.Key) ? mergedNames[kv.Key] : ""));
-                lines.Sort();
-                File.WriteAllLines(CachePath, lines.ToArray());
+                Settings.HolidaysFetchedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm", Invariant) + "（更新 "
+                    + string.Join("、", snapshot.UpdatedYears) + " 年）";
+                Settings.Save();
             }
-            catch { }
-            Settings.HolidaysFetchedAt = LastFetch.Value.ToString("yyyy-MM-dd HH:mm") + "（" + merged.Count + " 条）";
-            Settings.Save();
             return true;
+        }
+
+        private static IEnumerable<string> DownloadCandidates(int year)
+        {
+            foreach (string mirror in Mirrors)
+                yield return HttpGet(string.Format(Invariant, mirror, year), 8000);
+        }
+
+        // Network and parsing happen without a publication lock. The commit merges successful
+        // years into the latest readable cache and keeps all other years as they were.
+        internal static Snapshot UpdateCache(string path, int firstYear, Func<int, IEnumerable<string>> candidates,
+            Action<Snapshot> publish = null)
+        {
+            var downloads = new Dictionary<int, Snapshot>();
+            foreach (int year in new[] { firstYear, firstYear + 1 })
+                foreach (string candidate in candidates(year))
+                {
+                    var names = new Dictionary<DateTime, string>();
+                    Dictionary<DateTime, string> part = CalendarData.ParseHolidayCn(candidate, names, year);
+                    if (part.Count == 0) continue;
+                    var data = new Snapshot();
+                    data.ReplaceYear(year, part, names);
+                    downloads.Add(year, data);
+                    break;
+                }
+            if (downloads.Count == 0) return null;
+            lock (PublicationGate)
+            {
+                byte[] original = LocalDataFile.ReadOptional(path);
+                Snapshot merged = ParseCache(original);
+                foreach (KeyValuePair<int, Snapshot> year in downloads)
+                    merged.ReplaceYear(year.Key, year.Value.Badges, year.Value.Names);
+                var lines = new List<string>();
+                foreach (KeyValuePair<DateTime, string> row in merged.Badges)
+                {
+                    string name;
+                    merged.Names.TryGetValue(row.Key, out name);
+                    lines.Add(row.Key.ToString("yyyy-MM-dd", Invariant) + "|" + row.Value + "|" + name);
+                }
+                lines.Sort(StringComparer.Ordinal);
+                LocalDataFile.Replace(path, string.Join(Environment.NewLine, lines) + Environment.NewLine, original);
+                if (publish != null) publish(merged);
+                return merged;
+            }
+        }
+
+        private static Snapshot ParseCache(byte[] bytes)
+        {
+            var snapshot = new Snapshot();
+            using (var reader = new StringReader(LocalDataFile.ReadText(bytes)))
+            {
+                string raw;
+                while ((raw = reader.ReadLine()) != null)
+                {
+                    string[] fields = raw.Trim().Split(new[] { '|' }, 3);
+                    DateTime day;
+                    if (fields.Length < 2 || !DateTime.TryParseExact(fields[0], "yyyy-MM-dd", Invariant, DateTimeStyles.None, out day))
+                        continue;
+                    snapshot.Badges[day] = fields[1] == "班" ? "班" : "休";
+                    if (fields.Length == 3 && fields[2].Length > 0) snapshot.Names[day] = fields[2];
+                }
+            }
+            return snapshot;
+        }
+
+        private static void Publish(Snapshot snapshot)
+        {
+            CalendarData.SetOnlineData(snapshot.Badges, snapshot.Names);
+            _snapshot = snapshot;
         }
 
         private static string HttpGet(string url, int timeoutMs)

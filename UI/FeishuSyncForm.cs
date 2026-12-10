@@ -85,7 +85,7 @@ namespace ChinaClock
         private string Sig()
         {
             return _state + "|" + _more + "|" + Settings.FeishuLastSync + "|"
-                + Settings.FeishuLastError + "|" + Settings.FeishuEnabled + "|" + Settings.FeishuPollMinutes;
+                + Settings.FeishuLastError + "|" + Settings.FeishuEnabled + "|" + Settings.FeishuPollMinutes + "|" + CalendarSync.WritesPaused;
         }
 
         // 用户是否正在编辑凭据/手机号：任一文本框聚焦、App ID 与已保存不一致（改了一半）
@@ -125,7 +125,7 @@ namespace ChinaClock
             const int W = 520, padL = 22, padR = 22;
             int cw = W - padL - padR;
             bool hasCred = HasCred(), hasCal = HasCal();
-            _state = FeishuSync.DeriveState(hasCred, hasCal, Settings.FeishuEnabled, Settings.FeishuLastError);
+            _state = FeishuSync.DeriveState(hasCred, hasCal, Settings.FeishuEnabled && !CalendarSync.WritesPaused, Settings.FeishuLastError);
 
             int y = _state == FeishuUiState.Unconfigured || _state == FeishuUiState.ConnectFailed
                 ? BuildUnconfigured(W, padL, padR, cw, hasCal)
@@ -231,7 +231,7 @@ namespace ChinaClock
                 // GDI 链接字体不可靠时会渲染成方块（tofu）
                 title = "‖ 已连接 · 自动同步已暂停";
                 titleC = P.Sub;
-                sub = lastSync.Length > 0 ? "上次同步 " + lastSync : "尚未同步";
+                sub = CalendarSync.WritesPaused ? CalendarSync.RestorePaused : (lastSync.Length > 0 ? "上次同步 " + lastSync : "尚未同步");
             }
             else
             {
@@ -278,16 +278,7 @@ namespace ChinaClock
             else if (_state == FeishuUiState.Paused)
             {
                 // Paused 主按钮 = 开启自动同步（纯本地开关，即时生效）；[立即同步] 保留为次按钮
-                x = AddBtn("开启自动同步", 112, true, x, y, delegate
-                {
-                    if (!CalendarSync.SetFeishuAutomatic(true))
-                    {
-                        SetFeedback(CalendarSync.CalDavActive, -1);
-                        return;
-                    }
-                    SetFeedback("已开启自动同步", 1);
-                    BeginInvoke((MethodInvoker)delegate { if (!IsDisposed) Rebuild(); });
-                });
+                x = AddBtn("开启自动同步", 112, true, x, y, delegate { SetAutomatic(true); });
                 x = AddBtn("立即同步", 88, false, x, y, RunSyncNow);
             }
             else
@@ -346,20 +337,20 @@ namespace ChinaClock
             cb.ForeColor = P.Text;
             cb.BackColor = P.Back;
             cb.AutoSize = true;
-            cb.Checked = Settings.FeishuEnabled;
+            cb.Checked = Settings.FeishuEnabled && !CalendarSync.WritesPaused;
             cb.Enabled = hasCred && hasCal; // 未就绪时禁用（连接三态下恒为 true，防御性保留）
             cb.Location = new Point(Scale(padL), Scale(y + 2));
             cb.CheckedChanged += delegate
             {
-                if (_building) return;
-                if (!CalendarSync.SetFeishuAutomatic(cb.Checked))
+                if (_building || _busy) return;
+                bool enabled = cb.Checked;
+                if (enabled && CalendarSync.WritesPaused)
                 {
-                    SetFeedback(CalendarSync.CalDavActive, -1);
-                    BeginInvoke((MethodInvoker)delegate { if (!IsDisposed) Rebuild(); });
-                    return;
+                    _building = true;
+                    cb.Checked = false;
+                    _building = false;
                 }
-                SetFeedback(cb.Checked ? "已开启自动同步" : "已暂停自动同步", cb.Checked ? 1 : 0);
-                BeginInvoke((MethodInvoker)delegate { if (!IsDisposed) Rebuild(); }); // 状态卡片立即切换
+                SetAutomatic(enabled);
             };
             _ui.Add(cb);
             Controls.Add(cb);
@@ -429,10 +420,11 @@ namespace ChinaClock
                     // 断开清的是本机凭据/映射状态，云端日历与本地日程都不动
                     if (MessageBox.Show("断开飞书同步并清除已保存的凭据？\n本地日程文件不受影响；云端日历保留（重新填入凭据可复用）。",
                         Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                    FeishuSync.Disconnect();
-                    _more = false;
-                    SetFeedback("已断开。云端日历仍保留，随时可重新连接。", 0);
-                    Rebuild(); // 用户主动操作，允许立即重排
+                    RunAsync("正在断开…", delegate
+                    {
+                        FeishuSync.Disconnect();
+                        return new FeishuOutcome { Ok = true, Message = "已断开。云端日历仍保留，随时可重新连接。" };
+                    }, false, delegate { _more = false; });
                 };
                 _ui.Add(btnOff);
                 Controls.Add(btnOff);
@@ -533,6 +525,8 @@ namespace ChinaClock
         private void EnableActions(bool on)
         {
             foreach (RoundButton b in _actions) b.Enabled = on;
+            foreach (Control control in _ui)
+                if (control is CheckBox) control.Enabled = on && HasCred() && HasCal();
         }
 
         // ---------- 动作 ----------
@@ -547,41 +541,72 @@ namespace ChinaClock
             RunAsync("正在修复（重新授权日历 + 立即同步，不建新日历）…", delegate { return FeishuSync.Repair(); });
         }
 
+        private void SetAutomatic(bool enabled)
+        {
+            if (enabled && CalendarSync.WritesPaused)
+            {
+                RunAsync("正在恢复自动同步…", delegate
+                {
+                    bool ok = CalendarSync.SetFeishuAutomatic(true);
+                    return new FeishuOutcome { Ok = ok, Message = ok ? "已开启自动同步" : CalendarSync.CalDavActive };
+                });
+                return;
+            }
+            bool saved = CalendarSync.SetFeishuAutomatic(enabled);
+            SetFeedback(saved ? (enabled ? "已开启自动同步" : "已暂停自动同步") : CalendarSync.CalDavActive, saved ? 1 : 2);
+            BeginInvoke((MethodInvoker)delegate { if (!IsDisposed) Rebuild(); });
+        }
+
         // 网络操作统一入口：禁用操作按钮 → 线程池执行 → BeginInvoke 回 UI 写反馈。
         // 成功且内容有变化时调用 ApplyUi 刷新面板；随后重排反映最新状态
-        private void RunAsync(string doing, Func<FeishuOutcome> work)
+        private void RunAsync(string doing, Func<FeishuOutcome> work, bool resumeOnRestore = true, Action completed = null)
         {
             if (_busy) return;
+            bool resume = resumeOnRestore && CalendarSync.WritesPaused;
+            if (resume && CalendarSync.UseCalDavWriter) { SetFeedback(CalendarSync.CalDavActive, 2); return; }
+            if (resume && MessageBox.Show(this, CalendarSync.ResumePrompt, Text, MessageBoxButtons.OKCancel,
+                MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
             _busy = true;
             EnableActions(false);
             SetFeedback(doing, 0);
-            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            if (!System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
-                FeishuOutcome oc = work();
+                FeishuOutcome oc;
                 try
                 {
-                    BeginInvoke((MethodInvoker)delegate
-                    {
-                        if (IsDisposed) return;
-                        _busy = false;
-                        EnableActions(true);
-                        if (oc.Ok)
-                        {
-                            SetFeedback(oc.Message, 1);
-                            if (oc.Changed && FeishuSync.ApplyUi != null) { try { FeishuSync.ApplyUi(); } catch { } }
-                            if (_tbSecret != null) _tbSecret.Text = ""; // 连接成功后清掉明文输入
-                        }
-                        else
-                        {
-                            SetFeedback(oc.Message, 2);
-                        }
-                        // 重排只在用户没在输入时做；跳过时清空签名让 2s 刷新稍后补上
-                        if (!InputsDirty()) Rebuild();
-                        else _sig = "";
-                    });
+                    oc = RunFeishuWork(work, resume);
                 }
-                catch { }
-            });
+                catch (Exception ex) { oc = new FeishuOutcome { Message = "飞书操作未完成，可重试：" + ex.Message }; }
+                try { BeginInvoke((MethodInvoker)delegate { FinishAsync(oc, completed); }); }
+                catch (InvalidOperationException) { } // Window was closed while work was in flight.
+            })) FinishAsync(new FeishuOutcome { Message = "无法启动飞书操作，请稍后重试。" }, null);
+        }
+
+        private static FeishuOutcome RunFeishuWork(Func<FeishuOutcome> work, bool resume)
+        {
+            if (!resume) return work();
+            lock (CalendarSync.WriteGate)
+            {
+                if (CalendarSync.UseCalDavWriter) return new FeishuOutcome { Message = CalendarSync.CalDavActive };
+                if (!CalendarSync.ResumeAfterRestore()) return new FeishuOutcome { Message = "无法保存恢复同步设置，请稍后重试。" };
+                return work();
+            }
+        }
+
+        private void FinishAsync(FeishuOutcome outcome, Action completed)
+        {
+            if (IsDisposed || Disposing) return;
+            _busy = false;
+            EnableActions(true);
+            SetFeedback(outcome.Message, outcome.Ok ? 1 : 2);
+            if (outcome.Ok)
+            {
+                if (outcome.Changed && FeishuSync.ApplyUi != null) { try { FeishuSync.ApplyUi(); } catch { } }
+                if (_tbSecret != null) _tbSecret.Text = "";
+                if (completed != null) { completed(); Rebuild(); return; }
+            }
+            if (!InputsDirty()) Rebuild();
+            else _sig = "";
         }
 
         // U3：客户端侧的连接前校验。与 Connect 的服务端判定互补：

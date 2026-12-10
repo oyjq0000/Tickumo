@@ -26,13 +26,14 @@ namespace ChinaClock
         private const string HourWidth = "X-TICKUMO-HOUR-WIDTH";
         private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
 
-        internal static ICalendarEvent Parse(string body, TimeZoneInfo zone)
+        internal static ICalendarEvent Parse(string body, TimeZoneInfo zone, DateTime? utcNow = null)
         {
             var doc = new Document(body);
             Component evt = doc.Events[0];
             var result = new ICalendarEvent { Uid = doc.Uid };
             if (doc.Events.Count != 1 || evt.Has("RECURRENCE-ID")) return result;
-            AgendaItem item = Project(doc, evt, zone, true);
+            DateTime today = TimeZoneInfo.ConvertTimeFromUtc(utcNow ?? DateTime.UtcNow, zone).Date;
+            AgendaItem item = Project(doc, evt, zone, true, today);
             if (item == null) return result;
             string line = AgendaStore.BuildLine(item);
             AgendaItem check = AgendaStore.ParseLine(line);
@@ -82,7 +83,7 @@ namespace ChinaClock
                 if (item.Time != null && item.Time.Length == 4) Fold(body, HourWidth + ":1");
                 AddLines(body, "END:VEVENT", "END:VCALENDAR");
                 string result = body.ToString();
-                return Parse(result, zone).Line == AgendaStore.BuildLine(item) ? result : null;
+                return Parse(result, zone, utcNow).Line == AgendaStore.BuildLine(item) ? result : null;
             }
             catch (UnsupportedTimeException) { return null; }
             catch (ArgumentOutOfRangeException) { return null; }
@@ -96,7 +97,8 @@ namespace ChinaClock
             if (doc.Events.Count != 1 || evt.Has("RECURRENCE-ID", "ATTENDEE", "ORGANIZER")
                 || doc.Root.Has("METHOD") || item == null || item.LunarMonth > 0)
                 throw new InvalidOperationException("此 CalDAV 事件不支持从刻豆编辑。");
-            AgendaItem old = Project(doc, evt, zone, true);
+            DateTime today = TimeZoneInfo.ConvertTimeFromUtc(utcNow, zone).Date;
+            AgendaItem old = Project(doc, evt, zone, true, today);
             if (old == null) throw new InvalidOperationException("此 CalDAV 事件不支持从刻豆编辑。");
 
             var edit = new EventEdit(doc, evt);
@@ -117,12 +119,13 @@ namespace ChinaClock
             string result = edit.Write();
             // Moving a start can change the last displayed day when the source has a real duration.
             // If the requested row and duration cannot coexist, leave the source event untouched.
-            if (Parse(result, zone).Line != AgendaStore.BuildLine(item))
+            if (Parse(result, zone, utcNow).Line != AgendaStore.BuildLine(item))
                 throw new InvalidOperationException("日期或时间修改与远端事件的时长或时区不兼容。");
             return result;
         }
 
-        private static AgendaItem Project(Document doc, Component evt, TimeZoneInfo displayZone, bool allowAnnual)
+        private static AgendaItem Project(Document doc, Component evt, TimeZoneInfo displayZone, bool allowAnnual,
+            DateTime? today = null)
         {
             if (string.Equals(evt.Value("STATUS"), "CANCELLED", StringComparison.OrdinalIgnoreCase)) return null;
             string text = Unescape(evt.Value("SUMMARY") ?? "").Replace('\n', ' ').Replace('\r', ' ').Trim();
@@ -136,6 +139,11 @@ namespace ChinaClock
                 bool annual = rrule != null;
                 if (annual && (times.LastDay > times.DisplayStart.Date || !SimpleAnnual(rrule, times.Start.Wall)
                     || !times.CanProjectAnnual())) return null;
+                // A remote series that has not started keeps its start boundary
+                // in the read-only expansion. Tickumo's own annual rows have
+                // no start year; their authored DTSTART is a server anchor.
+                if (annual && today.HasValue && times.DisplayStart.Date > today.Value && evt.Value(Owner) != "1")
+                    return null;
                 bool countdown = evt.Value(Countdown) == "1";
                 if (countdown && (annual || times.LastDay > times.DisplayStart.Date)) return null;
                 int advance;

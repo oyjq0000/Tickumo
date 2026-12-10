@@ -231,7 +231,8 @@ namespace ChinaClock
                 ShowSaved(saved);
                 _approval = null;
                 if (CalDavSync.ApplyUi != null) CalDavSync.ApplyUi();
-                _feedback.Text = saved.Writes ? "已保存，双向同步时区：" + saved.WriteZoneId : "已保存 CalDAV 配置。";
+                _feedback.Text = CalDavSync.WriteBlock(saved)
+                    ?? (saved.Writes ? "已保存，双向同步时区：" + saved.WriteZoneId : "已保存 CalDAV 配置。");
             });
         }
 
@@ -247,7 +248,13 @@ namespace ChinaClock
             string approval = _approval;
             if (approval != null && MessageBox.Show(this, "确认应用上一轮提示的删除？请先核对两端日程。",
                 Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-            Run("正在同步…", delegate { return CalDavSync.SyncNow(approval); }, delegate(CalDavRunResult result)
+            bool resume = CalendarSync.UseCalDavWriter && CalendarSync.WritesPaused;
+            if (resume && MessageBox.Show(this, CalendarSync.ResumePrompt, "恢复双向同步",
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+            Run("正在同步…", delegate
+            {
+                return CalDavSync.SyncNow(approval, profile, resume);
+            }, delegate(CalDavRunResult result)
             {
                 _approval = result.GuardApproval;
                 _feedback.Text = result.Message;

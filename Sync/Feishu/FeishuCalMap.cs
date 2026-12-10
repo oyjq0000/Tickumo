@@ -1,265 +1,375 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 
 namespace ChinaClock
 {
-    // ============================ 飞书日历 ↔ 日程行映射 ============================
-
-    // 飞书日历事件与本地规范形日程行的双向映射。
-    // 全部纯函数：无网络、无落盘、不读 Settings（时区/今天由调用方传入）——
-    // --selftest 全覆盖。设计决策（v1.5）：
-    //   · 同步身份 = 规范形日程行（AgendaStore.CanonicalLine，与旧表格方向同源）
-    //   · 农历条目不进日历（飞书日历无农历重复；本地照常显示与提醒）
-    //   · 倒数/提前N 经事件描述里的「[刻豆]」标记无损往返；一次性/跨天/每年天然可还原
-    //   · 事件映射状态（eventId→行）只是加速与删除意图的载体——值对账本身幂等，
-    //     状态丢失会退化为"重新采纳"，不产生重复事件
     internal static class FeishuCalMap
     {
-        // 事件描述里的刻豆标记（倒数/提前N 的无损往返标识；用户在飞书端只改标题不受影响）
         public const string MarkTag = "[刻豆]";
         public const string MarkCountdown = "倒数";
         public const string MarkAdvance = "提前";
-
-        // C2（实现实测点）：飞书全天日程 end_time.date 的语义。false=含端（结束日
-        // 写当天本身，单日事件 start==end）；true=独占（写次日）。写入与回读共用
-        // 此开关，实测后如需翻转只改这一处
-        public const bool AllDayEndExclusive = false;
-
-        private static DateTime AllDayEndOut(DateTime lastDay)
+        private const string MarkAnnual = "每年";
+        private const string MarkHourWidth = "时宽1";
+        private const string MarkSync = "同步";
+        private static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
+        private static readonly Regex Marker = new Regex(
+            @"(?:^|\r?\n)\[刻豆\](?<countdown>倒数)?(?:提前(?<advance>[1-9][0-9]?))?(?<annual>每年)?(?<short>时宽1)?(?:同步)?(?=\r?\n|$)",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly HashSet<string> KnownEventFields = new HashSet<string>(StringComparer.Ordinal)
         {
-            return AllDayEndExclusive ? lastDay.AddDays(1) : lastDay;
+            "event_id", "organizer_calendar_id", "event_organizer", "app_link", "create_time", "source",
+            "summary", "description", "description_rich", "start_time", "end_time", "status", "need_notification",
+            "recurrence", "recurring_event_id", "is_exception", "visibility", "free_busy_status", "attendee_ability",
+            "color", "vchat", "location", "reminders", "attachments", "event_check_in", "schemas", "attendees", "has_more_attendee"
+        };
+
+        internal static bool IsCancelled(Dictionary<string, object> eventData)
+        {
+            return string.Equals(Json.Str(eventData, "status"), "cancelled", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static DateTime AllDayEndIn(DateTime remoteEnd)
+        // null means the fields do not identify a viewable event. The caller distinguishes
+        // a cancellation from an incomplete/private payload and keeps the latter's prior row.
+        // An empty result is a valid event outside the agenda model.
+        public static string EventToLine(Dictionary<string, object> ev, TimeZoneInfo zone, DateTime? today = null,
+            string priorLine = null)
         {
-            return AllDayEndExclusive ? remoteEnd.AddDays(-1) : remoteEnd;
-        }
-
-        // ---------- 事件 → 规范形行 ----------
-
-        // 解析事件对象（calendar/v4 events 列表项）→ 规范形日程行。返回值三种语义：
-        //   规范形行        → 正常参与对账
-        //   ""（空串）      → 不可管理（复杂重复规则无法用本地六种格式表达）：
-        //                     事件保留不动，仅占位进状态，永不导入也永不删除
-        //   null            → 当作不存在（cancelled / 无标题 / 时间不可解析），
-        //                     不导入也不跟踪
-        public static string EventToLine(Dictionary<string, object> ev, TimeZoneInfo zone)
-        {
-            if (Json.Str(ev, "status") == "cancelled") return null;
+            if (IsCancelled(ev)) return null;
             string title = (Json.Str(ev, "summary") ?? "").Trim();
-            if (title.Length == 0) return null;
-
-            var st = Json.Obj(Json.Val(ev, "start_time"));
-            if (st == null) return null;
-            var et = Json.Obj(Json.Val(ev, "end_time"));
-            string sDate = Json.Str(st, "date");
-            string eDate = et != null ? Json.Str(et, "date") : null;
-            DateTime day;
-            bool timed = false;
+            if (title.Length == 0 || title.IndexOfAny(new[] { '\r', '\n' }) >= 0) return null;
+            var start = Json.Obj(Json.Val(ev, "start_time"));
+            var end = Json.Obj(Json.Val(ev, "end_time"));
+            DateTime day, lastDay;
+            DateTime startUtc, endUtc;
+            bool timed;
             string time = null;
-            if (!string.IsNullOrEmpty(sDate))
+            if (TryDate(Json.Str(start, "date"), out day))
             {
-                if (!TryDate(sDate, out day)) return null;
+                // Feishu date-only events use an inclusive end date.
+                if (!TryDate(Json.Str(end, "date"), out lastDay) || lastDay < day) return null;
+                timed = false;
             }
             else
             {
-                // timestamp 官方口径是秒级字符串（"1602504000"）；兼容数字字面量
-                double ts = -1;
-                object tv = Json.Val(st, "timestamp");
-                if (tv is string)
-                {
-                    if (!double.TryParse((string)tv, NumberStyles.Float, CultureInfo.InvariantCulture, out ts)) ts = -1;
-                }
-                else ts = Json.Num(st, "timestamp", -1);
-                if (ts <= 0) return null;
-                DateTime utc = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(ts);
-                DateTime local;
-                try { local = TimeZoneInfo.ConvertTimeFromUtc(utc, zone); }
-                catch { return null; }
-                day = local.Date;
+                if (!TryReadUtc(start, out startUtc) || !TryReadUtc(end, out endUtc) || endUtc < startUtc) return null;
+                DateTime localStart = TimeZoneInfo.ConvertTimeFromUtc(startUtc, zone);
+                DateTime localEnd = TimeZoneInfo.ConvertTimeFromUtc(endUtc, zone);
+                day = localStart.Date;
+                lastDay = localEnd.Date;
+                if (localEnd.TimeOfDay == TimeSpan.Zero && lastDay > day) lastDay = lastDay.AddDays(-1);
                 timed = true;
-                time = local.ToString("HH:mm", CultureInfo.InvariantCulture);
+                time = localStart.ToString("HH:mm", Invariant);
             }
 
-            // 标记解析：仅认「[刻豆]」开头描述里的 倒数 / 提前N；用户清空描述时
-            // 由对账层的标记丢失保护兜底（不降级、不震荡）
-            string desc = Json.Str(ev, "description") ?? "";
-            bool marked = desc.IndexOf(MarkTag, StringComparison.Ordinal) >= 0;
-            bool cd = marked && desc.IndexOf(MarkCountdown, StringComparison.Ordinal) >= 0;
-            int adv = 0;
-            if (marked)
-            {
-                int ai = desc.IndexOf(MarkAdvance, StringComparison.Ordinal);
-                if (ai >= 0)
-                    for (int k = ai + MarkAdvance.Length; k < desc.Length && k <= ai + MarkAdvance.Length + 1; k++)
-                    {
-                        if (desc[k] < '0' || desc[k] > '9') break;
-                        adv = adv * 10 + (desc[k] - '0');
-                    }
-            }
+            Match mark = Marker.Match(Json.Str(ev, "description") ?? "");
+            bool countdown = mark.Groups["countdown"].Success;
+            int advance;
+            int.TryParse(mark.Groups["advance"].Value, NumberStyles.None, Invariant, out advance);
+            if (timed && mark.Groups["short"].Success && time[0] == '0') time = time.Substring(1);
+            string rule = (Json.Str(ev, "recurrence") ?? "").Trim();
+            bool yearly = rule.Length > 0;
+            if ((yearly && (!SimpleAnnual(rule) || lastDay > day || countdown)) || (countdown && lastDay > day)) return "";
+            if (yearly && timed && !string.Equals(ICalendarZones.WindowsId(Json.Str(start, "timezone")), zone.Id, StringComparison.OrdinalIgnoreCase))
+                return "";
 
-            // 重复规则：仅识别最简单的公历每年（FREQ=YEARLY[;INTERVAL=1]，无 COUNT/
-            // UNTIL/BY* 附加部件）；其余规则（每周/每工作日/自定义…）本地无表达 → 不可管理
-            string rec = (Json.Str(ev, "recurrence") ?? "").Trim();
-            bool yearly = false;
-            if (rec.Length > 0)
-            {
-                string rl = rec.ToUpperInvariant();
-                yearly = rl.Contains("FREQ=YEARLY") && rl.IndexOf("COUNT", StringComparison.Ordinal) < 0
-                    && rl.IndexOf("UNTIL", StringComparison.Ordinal) < 0
-                    && rl.IndexOf("BYDAY", StringComparison.Ordinal) < 0
-                    && rl.IndexOf("BYMONTHDAY", StringComparison.Ordinal) < 0
-                    && rl.IndexOf("BYSETPOS", StringComparison.Ordinal) < 0
-                    && rl.IndexOf("BYWEEKNO", StringComparison.Ordinal) < 0
-                    && rl.IndexOf("BYYEARDAY", StringComparison.Ordinal) < 0
-                    && ParseInterval(rl) <= 1;
-                if (!yearly) return "";
-            }
+            var item = new AgendaItem { Text = title, Time = time, Date = day, Countdown = countdown, AdvanceDays = advance };
+            if (yearly) { item.SolarMonth = day.Month; item.SolarDay = day.Day; }
+            else if (lastDay > day) item.EndDate = lastDay;
+            string line = AgendaStore.BuildLine(item);
+            AgendaItem projected = AgendaStore.ParseLine(line);
+            if (projected == null || projected.Text != item.Text || projected.Time != item.Time) return "";
 
-            // 跨天：全天且结束日（按写入侧同一含端语义换算）晚于开始日
-            DateTime end = DateTime.MinValue;
-            if (!timed && !string.IsNullOrEmpty(eDate))
-            {
-                DateTime e2;
-                if (TryDate(eDate, out e2)) end = AllDayEndIn(e2.Date);
-            }
-            bool multi = !timed && end > day;
-
-            // 组装 AgendaItem 并走 BuildLine → 与本地规范形完全同源（同一份解析/生成代码）
-            AgendaItem it = new AgendaItem();
-            it.Text = title;
-            if (timed) it.Time = time;
-            if (cd) { it.Countdown = true; it.Date = day; }
-            else if (yearly)
-            {
-                it.SolarMonth = day.Month; it.SolarDay = day.Day;
-                it.Date = day; // 发生日（运行时口径；BuildLine 的每年前缀只取月日）
-            }
-            else
-            {
-                it.Date = day;
-                if (multi) it.EndDate = end;
-            }
-            if (adv > 0) it.AdvanceDays = adv;
-            return AgendaStore.BuildLine(it);
+            // An imported future series would otherwise start firing before DTSTART.
+            // Keep previously linked local annual rows and newly created Tickumo series.
+            DateTime localToday = (today ?? TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, zone)).Date;
+            if (yearly && day > localToday && !mark.Groups["annual"].Success && line != priorLine) return "";
+            return line;
         }
 
-        // ---------- 规范形行 → 事件请求体 ----------
-
-        // 规范形行 → 创建/更新日程的请求体 JSON（整段 body，调用方直接 POST/PATCH）。
-        // 返回 null：农历条目（决策：跳过不同步）或解析失败——绝不往日历写垃圾。
-        // today（主时区的今天）供每年条目锚定"下一次发生日"（RRULE 需要具体开始日期）
         public static string LineToEventBody(string canonicalLine, TimeZoneInfo zone, DateTime today)
         {
-            AgendaItem it = AgendaStore.ParseLine(canonicalLine);
-            if (it == null) return null;
-            if (it.LunarMonth > 0) return null;
-
-            DateTime startDay = it.Date;
-            if (it.SolarMonth > 0)
+            AgendaItem item = AgendaStore.ParseLine(canonicalLine);
+            if (item == null || item.LunarMonth > 0) return null;
+            DateTime day = item.Yearly ? NextOccurrence(item.SolarMonth, item.SolarDay, today) : item.Date;
+            if (day == DateTime.MinValue) return null;
+            DateTime lastDay = item.EndDate > day ? item.EndDate : day;
+            var fields = new List<string> { "\"summary\":" + Json.Encode(item.Text), "\"need_notification\":false" };
+            string description = DescribeMarker(item);
+            fields.Add("\"description\":" + Json.Encode((description.Length > 0 ? description : MarkTag) + MarkSync));
+            if (item.Yearly) fields.Add("\"recurrence\":\"FREQ=YEARLY\"");
+            if (item.Time == null)
             {
-                startDay = NextOccurrence(it.SolarMonth, it.SolarDay, today);
-                if (startDay == DateTime.MinValue) return null;
-            }
-
-            var sb = new StringBuilder();
-            sb.Append("{\"summary\":").Append(Json.Encode(it.Text));
-            string desc = DescribeMarker(it);
-            if (desc.Length > 0) sb.Append(",\"description\":").Append(Json.Encode(desc));
-            sb.Append(",\"need_notification\":false");
-
-            // 时间：带时间（HH:mm）→ 秒级时间戳 + 主时区 IANA（本地无时长概念，
-            // 默认 1 小时——回读只取开始时间，时长丢弃）；全天 → date（RFC3339）
-            if (it.Time != null)
-            {
-                int hh, mm;
-                if (!TryHm(it.Time, out hh, out mm)) return null;
-                string iana = FeishuApi.IanaTz(zone.Id);
-                long startTs = ToUnix(startDay.AddHours(hh).AddMinutes(mm), zone);
-                sb.Append(",\"start_time\":{\"timestamp\":\"").Append(startTs)
-                  .Append("\",\"timezone\":\"").Append(iana).Append("\"}");
-                sb.Append(",\"end_time\":{\"timestamp\":\"").Append(startTs + 3600)
-                  .Append("\",\"timezone\":\"").Append(iana).Append("\"}");
+                if (lastDay <= Epoch.Date && !item.Yearly) return null;
+                AddDates(fields, day, lastDay);
             }
             else
             {
-                DateTime lastDay = it.EndDate > it.Date ? it.EndDate : startDay;
-                sb.Append(",\"start_time\":{\"date\":\"").Append(AgendaStore.ItDate(startDay)).Append("\"}");
-                sb.Append(",\"end_time\":{\"date\":\"").Append(AgendaStore.ItDate(AllDayEndOut(lastDay))).Append("\"}");
+                long from, boundary;
+                if (!TryStart(item, day, zone, 0, out from) || !TryEndOfDay(lastDay, zone, out boundary)) return null;
+                long until = lastDay > day ? boundary : Math.Min(from + 3600, boundary);
+                if (until <= from || until < 1) return null;
+                string iana = FeishuApi.IanaTz(zone.Id);
+                AddTimes(fields, from, until, iana, iana);
             }
-
-            // 公历每年 → FREQ=YEARLY（按开始日期的月日每年重复；农历行上面已拦截）
-            if (it.SolarMonth > 0) sb.Append(",\"recurrence\":\"FREQ=YEARLY\"");
-            sb.Append("}");
-            return sb.ToString();
+            string body = "{" + string.Join(",", fields) + "}";
+            return EventToLine(Json.Obj(Json.Parse(body)), zone, today) == AgendaStore.BuildLine(item) ? body : null;
         }
 
-        // 事件描述标记：倒数/提前N 需要无损往返；一次性/跨天/每年天然可还原，
-        // 不写标记（用户在飞书端看到的描述保持干净）
-        public static string DescribeMarker(AgendaItem it)
+        // Only fields with proven local edits are sent. Rich descriptions, attendee data,
+        // locations, reminders and the existing recurrence rule are kept on the server.
+        // Time conversions or marker changes that cannot be lossless remain separate versions.
+        // https://open.feishu.cn/document/server-docs/calendar-v4/calendar-event/patch
+        internal static string LineToPatchBody(Dictionary<string, object> source, string priorLine, string proposedLine,
+            TimeZoneInfo zone, DateTime today)
         {
-            if (it == null || (!it.Countdown && it.AdvanceDays <= 0)) return "";
-            var sb = new StringBuilder(MarkTag);
-            if (it.Countdown) sb.Append(MarkCountdown);
-            if (it.AdvanceDays > 0) sb.Append(MarkAdvance).Append(it.AdvanceDays.ToString(CultureInfo.InvariantCulture));
-            return sb.ToString();
+            AgendaItem previous = AgendaStore.ParseLine(priorLine);
+            AgendaItem next = AgendaStore.ParseLine(proposedLine);
+            if (previous == null || next == null || next.LunarMonth > 0 || previous.Yearly != next.Yearly
+                || DescribeMarker(previous) != DescribeMarker(next) || (previous.Time == null) != (next.Time == null))
+                return null;
+
+            var fields = new List<string>();
+            if (previous.Text != next.Text) fields.Add("\"summary\":" + Json.Encode(next.Text));
+            if (!CalendarReconciler.SameSchedule(previous, next))
+            {
+                if (previous.Yearly) return null;
+                if (previous.Time == null) AddDates(fields, next.Date, next.EndDate > next.Date ? next.EndDate : next.Date);
+                else
+                {
+                    var start = Json.Obj(Json.Val(source, "start_time"));
+                    var end = Json.Obj(Json.Val(source, "end_time"));
+                    DateTime oldStart, oldEnd;
+                    if (!TryReadUtc(start, out oldStart) || !TryReadUtc(end, out oldEnd) || oldEnd <= oldStart) return null;
+                    int second = TimeZoneInfo.ConvertTimeFromUtc(oldStart, zone).Second;
+                    long from;
+                    if (!TryStart(next, next.Date, zone, second, out from)) return null;
+                    long until = from + (long)(oldEnd - oldStart).TotalSeconds;
+                    if (until < 0) return null;
+                    AddTimes(fields, from, until, Json.Str(start, "timezone"), Json.Str(end, "timezone"));
+                }
+            }
+            if (fields.Count == 0) return null;
+            fields.Add("\"need_notification\":false");
+            string body = "{" + string.Join(",", fields) + "}";
+            var projected = new Dictionary<string, object>(source, StringComparer.Ordinal);
+            foreach (var field in Json.Obj(Json.Parse(body))) projected[field.Key] = field.Value;
+            string actual = EventToLine(projected, zone, today, priorLine);
+            // Older phone edits sometimes stripped only the Tickumo marker.
+            return actual == proposedLine || (actual != null && actual == CalendarReconciler.WithoutMarker(proposedLine)
+                && CalendarReconciler.WithoutMarker(priorLine) != priorLine) ? body : null;
         }
 
-        // 每年条目的下一次发生日（≥today；02-29 平年自动跳到下一个闰年，最多隔 8 年）
+        internal static string Revision(Dictionary<string, object> ev)
+        {
+            // app_link and API response ordering are presentation details, not revision evidence.
+            var parts = new List<string>();
+            AppendRevision(parts, ev, true);
+            return CalendarSyncState.Fingerprint(parts);
+        }
+
+        private static void AppendRevision(List<string> parts, object value, bool root = false)
+        {
+            var map = Json.Obj(value);
+            if (map != null)
+            {
+                parts.Add("{");
+                foreach (var field in map.OrderBy(p => p.Key, StringComparer.Ordinal))
+                {
+                    if (root && field.Key == "app_link") continue;
+                    parts.Add(field.Key);
+                    AppendRevision(parts, field.Value);
+                }
+                parts.Add("}");
+                return;
+            }
+            var array = Json.Arr(value);
+            if (array != null)
+            {
+                parts.Add("[");
+                foreach (object item in array) AppendRevision(parts, item);
+                parts.Add("]");
+                return;
+            }
+            parts.Add(value is string ? Json.Encode((string)value) : Convert.ToString(value, Invariant));
+        }
+
+        internal static bool CanDelete(Dictionary<string, object> ev)
+        {
+            // Deleting a recurring master can also remove independently edited
+            // instances. Their absence from an anchored list is not proof there are none.
+            if (IsException(ev) || HasValue(Json.Val(ev, "recurrence"))) return false;
+            string desc = (Json.Str(ev, "description") ?? "").Trim();
+            Match marker = Marker.Match(desc);
+            if (desc.Length > 0 && (!marker.Success || marker.Value.Length != desc.Length)) return false;
+            if (!DefaultText(ev, "status", "confirmed") || !DefaultText(ev, "visibility", "default")
+                || !DefaultText(ev, "free_busy_status", "busy") || !DefaultText(ev, "attendee_ability", "none")) return false;
+            object color = Json.Val(ev, "color");
+            if (color != null && !object.Equals(color, 0d) && !object.Equals(color, -1d)) return false;
+            var video = Json.Obj(Json.Val(ev, "vchat"));
+            if (!DefaultText(video, "vc_type", "no_meeting") || !DefaultText(video, "icon_type", "default")
+                || (video != null && video.Any(field => field.Key != "vc_type" && field.Key != "icon_type" && HasValue(field.Value)))) return false;
+            foreach (string key in new[] { "description_rich", "location", "reminders", "attachments", "event_check_in", "schemas" })
+                if (HasValue(Json.Val(ev, key))) return false;
+            var attendees = Json.Arr(Json.Val(ev, "attendees"));
+            if (object.Equals(Json.Val(ev, "has_more_attendee"), true)
+                || (attendees != null && (attendees.Count > 1 || attendees.Any(person => !object.Equals(Json.Val(Json.Obj(person), "is_organizer"), true)))))
+                return false;
+            return !ev.Any(field => !KnownEventFields.Contains(field.Key) && HasValue(field.Value));
+        }
+
+        internal static bool SameDeleteTarget(Dictionary<string, object> listed, Dictionary<string, object> fresh)
+        {
+            // A resource GET can include read-only fields that the list omits. Both
+            // shapes must pass CanDelete, and the identity and schedule must match.
+            var first = new List<string>();
+            var second = new List<string>();
+            foreach (string field in new[] { "event_id", "organizer_calendar_id", "summary", "description", "start_time", "end_time" })
+            {
+                AppendRevision(first, Json.Val(listed, field));
+                AppendRevision(second, Json.Val(fresh, field));
+            }
+            return first.SequenceEqual(second);
+        }
+
+        private static bool DefaultText(Dictionary<string, object> ev, string field, string expected)
+        {
+            object value = Json.Val(ev, field);
+            return !HasValue(value) || object.Equals(value, expected);
+        }
+
+        private static bool HasValue(object value)
+        {
+            if (value == null) return false;
+            var text = value as string;
+            if (text != null) return !string.IsNullOrWhiteSpace(text);
+            var array = Json.Arr(value);
+            if (array != null) return array.Count > 0;
+            var map = Json.Obj(value);
+            return map == null || map.Count > 0;
+        }
+
+        internal static bool HasOwnershipMarker(Dictionary<string, object> ev, string calendarId)
+        {
+            string description = (Json.Str(ev, "description") ?? "").Trim();
+            Match marker = Marker.Match(description);
+            return Json.Str(ev, "organizer_calendar_id") == calendarId && !IsException(ev)
+                && description.Length > MarkTag.Length && marker.Success && marker.Value == description;
+        }
+
+        internal static bool LikelyLegacyShortSpan(Dictionary<string, object> ev, string prior, string current)
+        {
+            AgendaItem old = AgendaStore.ParseLine(prior), observed = AgendaStore.ParseLine(current);
+            if (old == null || observed == null || !old.IsMultiDay || old.Time == null || observed.Time == null || observed.IsMultiDay
+                || old.Date != observed.Date || old.Time.TrimStart('0') != observed.Time.TrimStart('0') || old.Text != observed.Text) return false;
+            string desc = (Json.Str(ev, "description") ?? "").Trim();
+            Match marker = Marker.Match(desc);
+            if (marker.Success && marker.Value == desc && desc.EndsWith(MarkSync, StringComparison.Ordinal)) return false;
+            DateTime start, end;
+            return TryReadUtc(Json.Obj(Json.Val(ev, "start_time")), out start) && TryReadUtc(Json.Obj(Json.Val(ev, "end_time")), out end)
+                && end - start == TimeSpan.FromHours(1);
+        }
+
+        internal static bool IsException(Dictionary<string, object> ev)
+        {
+            return object.Equals(Json.Val(ev, "is_exception"), true) || !string.IsNullOrEmpty(Json.Str(ev, "recurring_event_id"));
+        }
+
+        public static string DescribeMarker(AgendaItem item)
+        {
+            if (item == null) return "";
+            var sb = new StringBuilder(MarkTag);
+            if (item.Countdown) sb.Append(MarkCountdown);
+            if (item.AdvanceDays > 0) sb.Append(MarkAdvance).Append(item.AdvanceDays.ToString(Invariant));
+            if (item.Yearly) sb.Append(MarkAnnual);
+            if (item.Time != null && item.Time.Length == 4) sb.Append(MarkHourWidth);
+            return sb.Length > MarkTag.Length ? sb.ToString() : "";
+        }
+
         public static DateTime NextOccurrence(int month, int day, DateTime today)
         {
-            for (int y = 0; y <= 8; y++)
+            DateTime occurrence;
+            return AgendaStore.TryNextSolarOccurrence(today.Date, month, day, out occurrence) ? occurrence : DateTime.MinValue;
+        }
+
+        private static bool SimpleAnnual(string rule)
+        {
+            if (rule.StartsWith("RRULE:", StringComparison.OrdinalIgnoreCase)) rule = rule.Substring("RRULE:".Length);
+            string[] parts = rule.ToUpperInvariant().Split(';');
+            return parts.Length == 1 ? parts[0] == "FREQ=YEARLY" :
+                parts.Length == 2 && parts.Contains("FREQ=YEARLY") && parts.Contains("INTERVAL=1");
+        }
+
+        private static void AddDates(List<string> fields, DateTime begin, DateTime end)
+        {
+            fields.Add("\"start_time\":{\"date\":" + Json.Encode(AgendaStore.ItDate(begin)) + "}");
+            fields.Add("\"end_time\":{\"date\":" + Json.Encode(AgendaStore.ItDate(end)) + "}");
+        }
+
+        private static void AddTimes(List<string> fields, long begin, long end, string startZone, string endZone)
+        {
+            fields.Add("\"start_time\":" + TimeValue(begin, startZone));
+            fields.Add("\"end_time\":" + TimeValue(end, endZone));
+        }
+
+        private static string TimeValue(long stamp, string zone)
+        {
+            return "{\"timestamp\":" + Json.Encode(stamp.ToString(Invariant))
+                + (string.IsNullOrEmpty(zone) ? "" : ",\"timezone\":" + Json.Encode(zone)) + "}";
+        }
+
+        private static bool TryDate(string text, out DateTime date)
+        {
+            return DateTime.TryParseExact(text, "yyyy-MM-dd", Invariant, DateTimeStyles.None, out date);
+        }
+
+        private static bool TryReadUtc(Dictionary<string, object> time, out DateTime utc)
+        {
+            utc = default(DateTime);
+            long stamp;
+            object raw = Json.Val(time, "timestamp");
+            if (!long.TryParse(Convert.ToString(raw, Invariant), NumberStyles.Integer, Invariant, out stamp)
+                || stamp < -62135596800L || stamp > 253402300799L) return false;
+            utc = Epoch.AddTicks(stamp * TimeSpan.TicksPerSecond);
+            return true;
+        }
+
+        private static bool TryStart(AgendaItem item, DateTime day, TimeZoneInfo zone, int second, out long stamp)
+        {
+            stamp = 0;
+            DateTime clock;
+            return DateTime.TryParseExact(item.Time, new[] { "H:mm", "HH:mm" }, Invariant, DateTimeStyles.None, out clock)
+                && TryUnix(day.Add(clock.TimeOfDay).AddSeconds(second), zone, out stamp);
+        }
+
+        private static bool TryEndOfDay(DateTime day, TimeZoneInfo zone, out long stamp)
+        {
+            // Midnight at the start of the following day is the exclusive end.
+            // In zones that skip midnight use the last representable time on the target day.
+            stamp = 0;
+            return (day < DateTime.MaxValue.Date && TryUnix(day.AddDays(1), zone, out stamp))
+                || TryUnix(day.AddHours(23).AddMinutes(59).AddSeconds(59), zone, out stamp);
+        }
+
+        internal static bool TryUnix(DateTime local, TimeZoneInfo zone, out long stamp)
+        {
+            stamp = 0;
+            DateTime wall = DateTime.SpecifyKind(local, DateTimeKind.Unspecified);
+            if (zone.IsInvalidTime(wall)) return false;
+            DateTime utc;
+            if (zone.IsAmbiguousTime(wall))
             {
-                try
-                {
-                    DateTime d = new DateTime(today.Year + y, month, day);
-                    if (d.Date >= today.Date) return d;
-                }
-                catch { } // 02-29 平年：DateTime 构造抛出 → 试下一年
+                TimeSpan[] choices = zone.GetAmbiguousTimeOffsets(wall);
+                TimeSpan first = choices[0] > choices[1] ? choices[0] : choices[1];
+                utc = wall - first; // earlier UTC instant on a repeated wall hour
             }
-            return DateTime.MinValue;
-        }
-
-        // ---------- 小工具（纯函数）----------
-
-        private static bool TryDate(string s, out DateTime d)
-        {
-            return DateTime.TryParseExact(s, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out d);
-        }
-
-        private static bool TryHm(string s, out int hh, out int mm)
-        {
-            hh = 0; mm = 0;
-            int i = (s ?? "").IndexOf(':');
-            if (i <= 0) return false;
-            return int.TryParse(s.Substring(0, i), NumberStyles.Integer, CultureInfo.InvariantCulture, out hh)
-                && int.TryParse(s.Substring(i + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out mm)
-                && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59;
-        }
-
-        // 本地墙上时间 → 秒级 Unix 时间戳（按指定时区；DST 由 TimeZoneInfo 处理）
-        public static long ToUnix(DateTime localDt, TimeZoneInfo zone)
-        {
-            DateTime utc = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(localDt, DateTimeKind.Unspecified), zone);
-            return (long)(utc - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
-        }
-
-        // RRULE 里的 INTERVAL=（缺省 1；解析不出按 1）
-        private static int ParseInterval(string rruleUpper)
-        {
-            const string key = "INTERVAL=";
-            int i = rruleUpper.IndexOf(key, StringComparison.Ordinal);
-            if (i < 0) return 1;
-            int v = 0; bool any = false;
-            for (int k = i + key.Length; k < rruleUpper.Length; k++)
-            {
-                if (rruleUpper[k] < '0' || rruleUpper[k] > '9') break;
-                v = v * 10 + (rruleUpper[k] - '0'); any = true;
-            }
-            return any ? v : 1;
+            else utc = TimeZoneInfo.ConvertTimeToUtc(wall, zone);
+            stamp = (utc.Ticks - Epoch.Ticks) / TimeSpan.TicksPerSecond;
+            return true;
         }
     }
 }

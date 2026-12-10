@@ -10,7 +10,7 @@ using System.Windows.Forms;
 
 namespace ChinaClock
 {
-    // 节假日配置条目（月历点选式编辑，展开为单日；写入时按日期排序）
+    // 节假日配置条目（月历点选式编辑，展开为单日）
     internal class HolidayOverrideEntry
     {
         public bool Work;       // true=班 false=休
@@ -18,22 +18,15 @@ namespace ChinaClock
     }
 
     // 节假日配置：月历点选式编辑——顶部选画笔（休/班/清除），点日历格即标记、同标再点取消；
-    // 下方为只读汇总（连续同标合并显示）。写盘沿用 OverrideFilePath 规范格式（逐日一行），
-    // ReloadOverrides 即时生效
+    // 下方为只读汇总（连续同标合并显示）。更改合入磁盘的最新版本后即时生效。
     internal sealed class HolidayOverrideForm : ThemedDialog
     {
-        private static readonly string Header =
-            "# 节假日自定义配置（每年国务院公布调休安排后，在此补充即可）\r\n" +
-            "# 内置规则已自动标注法定假日（元旦/春节/清明/五一/端午/中秋/国庆），无需在此重复。\r\n" +
-            "# 格式：每行一条，以 休 或 班 开头，后跟日期，可带结束日期表示范围：\r\n" +
-            "#   休 2026-10-01 2026-10-08\r\n" +
-            "#   班 2026-09-27\r\n";
-
         private Panel _top;             // ‹ 年月 › + 画笔 chips（自绘）
         private Panel _cal;             // 月历编辑区（自绘）
         private Panel _list;            // 只读汇总（连续同标合并显示）
         private List<HolidayOverrideEntry> _items = new List<HolidayOverrideEntry>();
-        private List<string> _extra = new List<string>();   // 无法解析的历史行（保存时附回末尾）
+        private HolidayOverrides.Snapshot _snapshot;
+        private string _loadError;
         private DateTime _viewMonth;    // 月历当前月（该月 1 号）
         private int _brush;             // 画笔：0=标休 1=标班 2=清除
         private int _hotCell = -1;      // 月历悬停格（0..41，-1 无）
@@ -54,41 +47,23 @@ namespace ChinaClock
         {
             try
             {
-                CalendarData.EnsureOverrideFile();
-                foreach (string raw in File.ReadAllLines(CalendarData.OverrideFilePath))
-                {
-                    string line = raw.Trim();
-                    if (line.Length == 0 || line.StartsWith("#")) continue;
-                    HolidayOverrideEntry en = ParseEntry(line);
-                    if (en != null)
-                    {
-                        // 区间展开为逐日（点选编辑的最小粒度是「天」；写盘时逐日一行）
-                        for (DateTime d = en.Start; d <= en.End; d = d.AddDays(1))
-                            _items.Add(new HolidayOverrideEntry { Work = en.Work, Start = d.Date, End = d.Date });
-                    }
-                    else _extra.Add(line);
-                }
+                ShowSnapshot(HolidayOverrides.Read(CalendarData.OverrideFilePath));
+                _loadError = null;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                _snapshot = null;
+                _items.Clear();
+                _loadError = ex.Message;
+            }
         }
 
-        // 与 CalendarData.LoadOverrides 同规则：休/班 + 起始 [结束]（范围 ≤ 60 天）
-        private static HolidayOverrideEntry ParseEntry(string line)
+        private void ShowSnapshot(HolidayOverrides.Snapshot snapshot)
         {
-            string[] parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length < 2) return null;
-            bool work = parts[0] == "班";
-            bool rest = parts[0] == "休";
-            if (!work && !rest) return null;
-            DateTime start, end;
-            if (!DateTime.TryParse(parts[1], out start)) return null;
-            end = parts.Length >= 3 && DateTime.TryParse(parts[2], out end) ? end : start;
-            if (end < start || (end - start).TotalDays > 60) return null;
-            HolidayOverrideEntry en = new HolidayOverrideEntry();
-            en.Work = work;
-            en.Start = start.Date;
-            en.End = end.Date;
-            return en;
+            _snapshot = snapshot;
+            _items.Clear();
+            foreach (KeyValuePair<DateTime, string> day in snapshot.Days)
+                _items.Add(new HolidayOverrideEntry { Work = day.Value == "班", Start = day.Key, End = day.Key });
         }
 
         private HolidayOverrideEntry EntryAt(DateTime d)
@@ -134,10 +109,10 @@ namespace ChinaClock
             txt.Location = new Point(Scale(16), by);
             txt.Click += delegate
             {
-                CalendarData.EnsureOverrideFile();
                 try
                 {
-                    Process.Start("notepad.exe", CalendarData.OverrideFilePath);
+                    CalendarData.EnsureOverrideFile();
+                    Process.Start("notepad.exe", "\"" + CalendarData.OverrideFilePath + "\"");
                     Close(); // 文本改动不在本窗跟踪，关闭后重新打开即见最新
                 }
                 catch (Exception ex) { MessageBox.Show("打开文本失败：" + ex.Message, Text); }
@@ -305,25 +280,20 @@ namespace ChinaClock
         // 画笔应用：点格标休/班，同标再点一次取消，「清除」擦除
         private void ApplyBrush(DateTime d)
         {
-            HolidayOverrideEntry en = EntryAt(d);
-            if (_brush == 2)
+            if (_snapshot == null) return;
+            string chosen = _brush == 0 ? "休" : _brush == 1 ? "班" : null;
+            string desired = chosen == _snapshot.Badge(d) ? null : chosen;
+            try
             {
-                if (en == null) return;
-                _items.Remove(en);
+                HolidayOverrides.Snapshot latest;
+                bool applied = HolidayOverrides.TrySet(CalendarData.OverrideFilePath, _snapshot, d, desired, out latest);
+                ShowSnapshot(latest);
+                CalendarData.ReloadOverrides();
+                RebuildList();
+                _cal.Invalidate();
+                if (!applied) MessageBox.Show(this, "此日期已被其他程序修改。请核对当前标记后再编辑。", Text);
             }
-            else if (en == null)
-            {
-                _items.Add(new HolidayOverrideEntry { Work = _brush == 1, Start = d, End = d });
-            }
-            else if (en.Work == (_brush == 1))
-            {
-                _items.Remove(en);
-            }
-            else
-            {
-                en.Work = _brush == 1;
-            }
-            Persist();
+            catch (Exception ex) { MessageBox.Show(this, "无法保存节假日配置。\n" + ex.Message, Text); }
         }
 
         // ---------- 只读汇总（连续同标合并显示） ----------
@@ -338,6 +308,17 @@ namespace ChinaClock
             _list.BackColor = P.Back;
             Controls.Add(_list);
             _list.BringToFront();
+            if (_loadError != null)
+            {
+                Label error = new Label { Text = "无法读取节假日配置。请处理错误后重试。\n" + _loadError, Font = _fSub, ForeColor = P.Red };
+                error.SetBounds(Scale(16), Scale(8), _list.ClientSize.Width - Scale(32), Scale(54));
+                _list.Controls.Add(error);
+                RoundButton retry = NewBtn("重试读取", 96, false);
+                retry.Location = new Point(Scale(16), Scale(68));
+                retry.Click += delegate { LoadFile(); RebuildList(); _cal.Invalidate(); };
+                _list.Controls.Add(retry);
+                return;
+            }
             _items.Sort(delegate(HolidayOverrideEntry a, HolidayOverrideEntry b) { return a.Start.CompareTo(b.Start); });
             Color rowLine = P.Dark ? Color.FromArgb(60, 60, 60) : Color.FromArgb(224, 224, 224);
             int y = Scale(6);
@@ -393,27 +374,5 @@ namespace ChinaClock
             _list.Controls.Add(tail);
         }
 
-        // 写盘（逐日一行，按日期排序）+ 即时重载日历
-        private void Persist()
-        {
-            try
-            {
-                _items.Sort(delegate(HolidayOverrideEntry a, HolidayOverrideEntry b) { return a.Start.CompareTo(b.Start); });
-                Directory.CreateDirectory(Path.GetDirectoryName(CalendarData.OverrideFilePath));
-                List<string> lines = new List<string>(Header.Split(new[] { "\r\n" }, StringSplitOptions.None));
-                foreach (HolidayOverrideEntry en in _items)
-                    lines.Add((en.Work ? "班 " : "休 ") + en.Start.ToString("yyyy-MM-dd"));
-                if (_extra.Count > 0) lines.AddRange(_extra); // 解析失败的历史行原样保留
-                File.WriteAllLines(CalendarData.OverrideFilePath, lines.ToArray());
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("保存失败：" + ex.Message, Text);
-                return;
-            }
-            CalendarData.ReloadOverrides();
-            RebuildList();
-            if (_cal != null) _cal.Invalidate();
-        }
     }
 }

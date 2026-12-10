@@ -48,6 +48,17 @@ namespace ChinaClock
             Check(lines, ref fails, "节气 冬至 2026 = 12-22",
                 CalendarData.TermDate(2026, "冬至") == new DateTime(2026, 12, 22),
                 CalendarData.TermDate(2026, "冬至").ToString("yyyy-MM-dd"));
+            // Dates printed in the HKO Gregorian-Lunar calendars for these years.
+            Check(lines, ref fails, "天文台历表 2026 雨水 02-18",
+                CalendarData.TermDate(2026, "雨水") == new DateTime(2026, 2, 18), "");
+            Check(lines, ref fails, "天文台历表 2028 闰年小寒与立春和雨水",
+                CalendarData.TermDate(2028, "小寒") == new DateTime(2028, 1, 6)
+                && CalendarData.TermDate(2028, "立春") == new DateTime(2028, 2, 4)
+                && CalendarData.TermDate(2028, "雨水") == new DateTime(2028, 2, 19), "");
+            Check(lines, ref fails, "天文台历表 节气日期表世纪边界",
+                CalendarData.TermDate(1901, "小寒") == new DateTime(1901, 1, 6)
+                && CalendarData.TermDate(2100, "小寒") == new DateTime(2100, 1, 5)
+                && CalendarData.TermDate(2100, "冬至") == new DateTime(2100, 12, 22), "");
 
             Check(lines, ref fails, "春节 2026 = 02-17",
                 CalendarData.LunarDate(2026, 1, 1) == new DateTime(2026, 2, 17),
@@ -467,7 +478,8 @@ namespace ChinaClock
                 && FeishuApi.IanaTz("AUS Eastern Standard Time") == "Australia/Sydney"
                 && FeishuApi.IanaTz("SE Asia Standard Time") == "Asia/Bangkok"
                 && FeishuApi.IanaTz("Arabian Standard Time") == "Asia/Dubai"
-                && FeishuApi.IanaTz("Russia Time Zone 3") == "Europe/Moscow"
+                && FeishuApi.IanaTz("Russian Standard Time") == "Europe/Moscow"
+                && FeishuApi.IanaTz("Russia Time Zone 3") == "Europe/Samara"
                 && FeishuApi.IanaTz("Not A Zone") == "Asia/Shanghai"
                 && FeishuApi.IanaTz(null) == "Asia/Shanghai", "");
 
@@ -480,7 +492,7 @@ namespace ChinaClock
                 bodyD1 != null && Json.Str(bodyD1, "summary") == "出差"
                 && b1st != null && Json.Str(b1st, "date") == "2026-01-05"
                 && b1et != null && Json.Str(b1et, "date") == "2026-01-05"
-                && Json.Str(bodyD1, "recurrence") == null && Json.Str(bodyD1, "description") == null,
+                && Json.Str(bodyD1, "recurrence") == null && Json.Str(bodyD1, "description") == "[刻豆]同步",
                 bodyD1 == null ? "(null)" : Json.Str(b1et, "date"));
             var bodyD2 = Json.Obj(Json.Parse(FeishuCalMap.LineToEventBody("2026-01-05|15:00 例会", tzCn, today0)));
             var b2st = bodyD2 != null ? Json.Obj(Json.Val(bodyD2, "start_time")) : null;
@@ -511,9 +523,9 @@ namespace ChinaClock
             var bodyD6 = Json.Obj(Json.Parse(FeishuCalMap.LineToEventBody("提前 3 2027-06-07|高考", tzCn, today0)));
             var bodyD6b = Json.Obj(Json.Parse(FeishuCalMap.LineToEventBody("提前 3 倒数 2027-06-07|高考", tzCn, today0)));
             Check(lines, ref fails, "C2 行→事件 倒数/提前写标记（含叠加）",
-                bodyD5 != null && Json.Str(bodyD5, "description") == "[刻豆]倒数"
-                && bodyD6 != null && Json.Str(bodyD6, "description") == "[刻豆]提前3"
-                && bodyD6b != null && Json.Str(bodyD6b, "description") == "[刻豆]倒数提前3",
+                bodyD5 != null && Json.Str(bodyD5, "description") == "[刻豆]倒数同步"
+                && bodyD6 != null && Json.Str(bodyD6, "description") == "[刻豆]提前3同步"
+                && bodyD6b != null && Json.Str(bodyD6b, "description") == "[刻豆]倒数提前3同步",
                 (bodyD5 == null ? "(null)" : Json.Str(bodyD5, "description")) + "/" +
                 (bodyD6 == null ? "(null)" : Json.Str(bodyD6, "description")) + "/" +
                 (bodyD6b == null ? "(null)" : Json.Str(bodyD6b, "description")));
@@ -533,12 +545,13 @@ namespace ChinaClock
                 "{\"event_id\":\"e\",\"status\":\"confirmed\",\"summary\":\"出差\"," +
                 "\"start_time\":{\"date\":\"2026-01-01\"},\"end_time\":{\"date\":\"2026-01-05\"}}"));
             string evTs = expectTs.ToString(CultureInfo.InvariantCulture);
+            string endTs = (expectTs + 3600).ToString(CultureInfo.InvariantCulture);
             Dictionary<string, object> evC = Json.Obj(Json.Parse(
                 "{\"event_id\":\"e\",\"status\":\"confirmed\",\"summary\":\"例会\"," +
-                "\"start_time\":{\"timestamp\":\"" + evTs + "\",\"timezone\":\"Asia/Shanghai\"}}"));
+                "\"start_time\":{\"timestamp\":\"" + evTs + "\",\"timezone\":\"Asia/Shanghai\"},\"end_time\":{\"timestamp\":\"" + endTs + "\"}}"));
             Dictionary<string, object> evD = Json.Obj(Json.Parse(
                 "{\"event_id\":\"e\",\"status\":\"confirmed\",\"summary\":\"例会\"," +
-                "\"start_time\":{\"timestamp\":\"" + evTs + "\",\"timezone\":\"Asia/Shanghai\"}}"));
+                "\"start_time\":{\"timestamp\":\"" + evTs + "\",\"timezone\":\"Asia/Shanghai\"},\"end_time\":{\"timestamp\":\"" + endTs + "\"}}"));
             Check(lines, ref fails, "C2 事件→行 全天/跨天/带时间按主时区换算",
                 evA != null && FeishuCalMap.EventToLine(evA, tzCn) == "2026-01-05|出差"
                 && evB != null && FeishuCalMap.EventToLine(evB, tzCn) == "2026-01-01 2026-01-05|出差"
@@ -568,7 +581,7 @@ namespace ChinaClock
                 "{\"event_id\":\"e\",\"status\":\"confirmed\",\"summary\":\"\"," +
                 "\"start_time\":{\"date\":\"2026-01-05\"},\"end_time\":{\"date\":\"2026-01-05\"}}"));
             Check(lines, ref fails, "C2 事件→行 每年/复杂RRULE不可管理/cancelled/空标题",
-                evE != null && FeishuCalMap.EventToLine(evE, tzCn) == "每年 05-20|纪念"
+                evE != null && FeishuCalMap.EventToLine(evE, tzCn, new DateTime(2026, 5, 20)) == "每年 05-20|纪念"
                 && evE2 != null && FeishuCalMap.EventToLine(evE2, tzCn) == ""
                 && evE3 != null && FeishuCalMap.EventToLine(evE3, tzCn) == ""
                 && evE4 != null && FeishuCalMap.EventToLine(evE4, tzCn) == null
@@ -659,14 +672,14 @@ namespace ChinaClock
             Check(lines, ref fails, "C2 对账③ 同标题判编辑=PATCH",
                 r3.PatchIds.Contains("e1") && r3.PatchLines.Contains("2026-12-05|A")
                 && r3.CreateLines.Count == 0 && r3.NewState["e1"] == "2026-12-05|A", "");
-            // ③' 本地改标题+远端未改 → 删除+新建（宁多勿丢，事件重建）
+            // ③' 唯一同日程时间的改名 → 只更新原远端事件的标题。
             CalendarReconciler.CalPlan r3b = CalendarReconciler.Reconcile(
                 new List<string> { "2026-12-01|A2" },
                 mkRemote(new[] { "e1\t2026-12-01|A" }),
                 mkState(new[] { new[] { "e1", "2026-12-01|A" } }));
-            Check(lines, ref fails, "C2 对账③' 改标题=删旧建新",
-                r3b.DeleteIds.Contains("e1") && r3b.CreateLines.Contains("2026-12-01|A2")
-                && !r3b.NewState.ContainsKey("e1"), "");
+            Check(lines, ref fails, "C2 对账③' 唯一同时间改标题保留原事件 ID",
+                r3b.PatchIds.Count == 1 && r3b.PatchIds[0] == "e1" && r3b.PatchLines[0] == "2026-12-01|A2"
+                && r3b.CreateLines.Count == 0 && r3b.DeleteIds.Count == 0 && r3b.NewState["e1"] == "2026-12-01|A2", "");
             // ⑤ 远端删+本地未改 → 删除传播；本地已编辑 → 编辑胜过删除（PATCH 版本见⑥）
             CalendarReconciler.CalPlan r5 = CalendarReconciler.Reconcile(
                 new List<string> { "2026-12-01|A" },
@@ -700,7 +713,8 @@ namespace ChinaClock
             Check(lines, ref fails, "C2 对账⑦ 远端导入/重装采纳不重复",
                 r7.AddLocal.Contains("2026-12-01|手机新增") && r7.Imported == 1
                 && r7.NewState["e9"] == "2026-12-01|手机新增"
-                && r7b.AddLocal.Count == 0 && r7b.Imported == 0 && r7b.NewState["e9"] == "2026-12-01|手机新增", "");
+                && r7b.AddLocal.Count == 0 && r7b.Imported == 0 && r7b.NewState["e9"] == "2026-12-01|手机新增"
+                && r7b.CreateLines.Count == 0 && r7b.DeleteIds.Count == 0 && r7b.PatchIds.Count == 0, "");
             // ⑧ 本地新行 → 新建；农历行永不进日历
             CalendarReconciler.CalPlan r8 = CalendarReconciler.Reconcile(
                 new List<string> { "2026-12-01|新建", "农历 08-15|妈妈生日" },
@@ -708,14 +722,14 @@ namespace ChinaClock
                 new Dictionary<string, string>());
             Check(lines, ref fails, "C2 对账⑧ 本地新建+农历跳过",
                 r8.CreateLines.Contains("2026-12-01|新建") && r8.CreateLines.Count == 1 && r8.Uploaded == 1, "");
-            // ⑨ 远端同值重复 → 留 id 最小者删余
+            // ⑨ 同一展示行不证明远端条目重复，维持两个独立 ID。
             CalendarReconciler.CalPlan r9 = CalendarReconciler.Reconcile(
                 new List<string> { "2026-12-01|重复" },
                 mkRemote(new[] { "e2\t2026-12-01|重复", "e1\t2026-12-01|重复" }),
                 new Dictionary<string, string>());
-            Check(lines, ref fails, "C2 对账⑨ 同值重复留一删余",
-                r9.DeleteIds.Contains("e2") && !r9.DeleteIds.Contains("e1")
-                && r9.NewState.ContainsKey("e1") && !r9.NewState.ContainsKey("e2"), "");
+            Check(lines, ref fails, "C2 对账⑨ 同展示值保留两个 ID",
+                r9.DeleteIds.Count == 0 && r9.CreateLines.Count == 0
+                && r9.NewState.ContainsKey("e1") && r9.NewState.ContainsKey("e2"), "");
             // 不可管理事件：占位保留、永不导入也永不删除
             CalendarReconciler.CalPlan rU = CalendarReconciler.Reconcile(
                 new List<string> { },
@@ -742,6 +756,7 @@ namespace ChinaClock
                 new List<string> { }, mkRemote(new string[] { }), stG); // 本地也空：两端一致，放行
             Check(lines, ref fails, "C2 对账⑩ 误删守卫 远端空/批量删拒行/两端空放行",
                 rGa.GuardTripped && rGb.GuardTripped && !rGc.GuardTripped, "");
+            FeishuAuditTests.Run((label, passed, details) => Check(lines, ref fails, label, passed, details));
             // 幂等键：长度合规、稳定、区分输入
             string ik1 = FeishuApi.IdemKey("cal1", "2026-12-01|A");
             Check(lines, ref fails, "C1 幂等键 长度32-128/稳定/区分输入",
@@ -1234,6 +1249,12 @@ namespace ChinaClock
                     testIcon.Width + "x" + testIcon.Height);
 
             lines.Add("");
+            Action<string, bool, string> report = delegate(string name, bool passed, string detail)
+            {
+                Check(lines, ref fails, name, passed, detail);
+            };
+            FileAuditTests.Run(report);
+
             lines.Add(fails == 0 ? "RESULT: ALL PASS (" + lines.Count + " checks)" : "RESULT: " + fails + " FAILURES");
             string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "selftest-result.txt");
             File.WriteAllText(path, string.Join("\r\n", lines.ToArray()));
