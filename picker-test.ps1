@@ -1,4 +1,4 @@
-# 年月选择器交互测试：启动面板 → 点底部年月标签 → 选月视图 → 点头部 → 选年视图 → 选年 → 选月
+﻿# 年月选择器交互测试：启动面板 → 点底部年月标签 → 选月视图 → 点头部 → 选年视图 → 选年 → 选月
 # 用法：powershell -File picker-test.ps1   （测试结束后新实例保持运行）
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'

@@ -1,4 +1,4 @@
-# Measure overlay window rect of running TaskbarChinaClock + native clock element rect. ASCII only.
+﻿# Measure overlay window rect of running TaskbarChinaClock + native clock element rect. ASCII only.
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @"
 using System;

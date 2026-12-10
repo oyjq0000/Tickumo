@@ -1,4 +1,4 @@
-# Probe clock rects on this machine: Win32 TrayClockWClass vs UIA time-named elements. ASCII only.
+﻿# Probe clock rects on this machine: Win32 TrayClockWClass vs UIA time-named elements. ASCII only.
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @"
 using System;

@@ -1,4 +1,4 @@
-# 截取屏幕右下角区域，用于验证小组件显示效果
+﻿# 截取屏幕右下角区域，用于验证小组件显示效果
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class DpiAw { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }'
 [DpiAw]::SetProcessDPIAware() | Out-Null
