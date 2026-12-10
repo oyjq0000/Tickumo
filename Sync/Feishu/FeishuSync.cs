@@ -380,7 +380,7 @@ namespace ChinaClock
             string line = FeishuCalMap.EventToLine(ev, zone, today, prior);
             bool readable = line != null && listed;
             string revision = FeishuCalMap.Revision(ev);
-            if ((lastRevision == null || lastRevision == revision) && FeishuCalMap.LikelyLegacyShortSpan(ev, prior, line))
+            if (FeishuCalMap.LikelyLegacyShortSpan(ev, prior, line))
             {
                 line = prior;
                 readable = false;
