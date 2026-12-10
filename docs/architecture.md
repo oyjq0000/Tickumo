@@ -10,7 +10,7 @@
 | `Sync/` | 通用对账、同步协调、飞书及 CalDAV 适配 |
 | `UI/` | 日历面板、设置与各业务弹窗 |
 | `Taskbar/`、`Interop/` | 覆盖窗、定位和绘制，Windows API 与 DPAPI |
-| `Shared/`、`Tests/` | 主程序和 Bridge 共用的 JSON、日程锁，以及主程序自测 |
+| `Shared/`、`Tests/` | 主程序和 Bridge 共用的 JSON、日程锁及日程行写入校验，以及主程序自测 |
 
 构建使用 Windows 内置 C# 编译器。主程序、MCP Bridge 各自编译，共用源码编进两个可执行文件。
 安装、启动和数据目录沿用 `ChinaClock`，旧设置键、日程格式、飞书映射文件和 MCP 标识沿用原格式。
