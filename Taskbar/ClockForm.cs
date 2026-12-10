@@ -606,7 +606,16 @@ namespace ChinaClock
             if (vertical) maxW = _trayRect.Width - 6;
             else if (!TaskbarLayout.Win10StyleTaskbar)
                 maxW = Math.Max(60, (_trayRect.Right - 2) - (r.Left - 4));
-            else maxW = int.MaxValue;
+            else
+            {
+                // Win10 水平：右侧是操作中心按钮、不能像 Win11 那样向右扩盖铃带，可用宽度
+                // 就只有原生钟槽位本身（+10 与下方 w 的下限 r.Width+10 一致，下限不被卡）。
+                // 此前 int.MaxValue 让排版阶梯永远命中 Inline@1.0，秒+星期行右锚后向左扩
+                // 60-70px，盖掉输入指示器旁的应用图标（实测 19045 zh-CN：1725-1840
+                // 槽位被扩到约 1660-1844）。限宽后 Inline 放不下自动降级 Stacked/NoWeek
+                // （星期仍在悬停提示与日历面板），覆盖窗最左只到原生钟左缘附近，不压托盘图标。
+                maxW = Math.Max(60, r.Width + 10);
+            }
 
             // F1：窄栏宽度自适应——放不下的行隐藏（时间行必须保留），仍超宽则缩字号。
             // 缩字号/藏行的宽度阈值留白必须与下方 w 的 +16 完全一致：FitTarget 左移钳制的
@@ -1297,14 +1306,16 @@ namespace ChinaClock
             int total = 0;
             foreach (Line ln in ls) total += TextRenderer.MeasureText(ln.Text, ln.Font).Height + 1;
             if (ls.Count > 0) total -= 1;
-            int padX = 7;
             int y = Math.Max(1, (ClientSize.Height - total) / 2);
             foreach (Line ln in ls)
             {
                 Size sz = TextRenderer.MeasureText(ln.Text, ln.Font);
+                // 每行水平居中：与原生钟一致（原生 "17:26"/日期在槽位内居中）。此前左对齐
+                // +7px，窄槽位限宽（Win10）后窗口比文字宽 ~35px，右侧整块留白、离操作中心
+                // 很远而左边贴着托盘图标，观感左紧右松；居中后两侧对称紧凑。
                 TextRenderer.DrawText(g, ln.Text, ln.Font,
-                    new Rectangle(padX, y, ClientSize.Width - padX - 2, sz.Height), ln.Color,
-                    TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.SingleLine);
+                    new Rectangle(0, y, ClientSize.Width, sz.Height), ln.Color,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.SingleLine);
                 y += sz.Height + 1;
             }
 
