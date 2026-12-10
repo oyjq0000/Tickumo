@@ -620,14 +620,14 @@ namespace ChinaClock
                 if (pairs != null) foreach (string[] p in pairs) sd[p[0]] = p[1];
                 return sd;
             };
-            Func<string[], List<FeishuCalMap.RemoteEvent>> mkRemote = delegate(string[] idLines)
+            Func<string[], List<CalendarReconciler.RemoteEvent>> mkRemote = delegate(string[] idLines)
             {
-                var l = new List<FeishuCalMap.RemoteEvent>();
+                var l = new List<CalendarReconciler.RemoteEvent>();
                 if (idLines != null)
                     foreach (string s in idLines)
                     {
                         int ti = s.IndexOf('\t');
-                        FeishuCalMap.RemoteEvent r = new FeishuCalMap.RemoteEvent();
+                        CalendarReconciler.RemoteEvent r = new CalendarReconciler.RemoteEvent();
                         r.Id = s.Substring(0, ti);
                         r.Line = s.Substring(ti + 1);
                         l.Add(r);
@@ -635,7 +635,7 @@ namespace ChinaClock
                 return l;
             };
             // ① 同步：两端未改 → 零操作
-            FeishuCalMap.CalPlan r1 = FeishuCalMap.Reconcile(
+            CalendarReconciler.CalPlan r1 = CalendarReconciler.Reconcile(
                 new List<string> { "2026-12-01|A" },
                 mkRemote(new[] { "e1\t2026-12-01|A" }),
                 mkState(new[] { new[] { "e1", "2026-12-01|A" } }));
@@ -644,7 +644,7 @@ namespace ChinaClock
                 && r1.AddLocal.Count == 0 && r1.PatchIds.Count == 0
                 && r1.NewState["e1"] == "2026-12-01|A", "");
             // ② 远端改+本地未改 → 本地采纳
-            FeishuCalMap.CalPlan r2 = FeishuCalMap.Reconcile(
+            CalendarReconciler.CalPlan r2 = CalendarReconciler.Reconcile(
                 new List<string> { "2026-12-01|A" },
                 mkRemote(new[] { "e1\t2026-12-02|B" }),
                 mkState(new[] { new[] { "e1", "2026-12-01|A" } }));
@@ -652,7 +652,7 @@ namespace ChinaClock
                 r2.RemoveLocal.Contains("2026-12-01|A") && r2.AddLocal.Contains("2026-12-02|B")
                 && r2.NewState["e1"] == "2026-12-02|B", "");
             // ③ 本地改（同标题）+远端未改 → PATCH 保事件身份
-            FeishuCalMap.CalPlan r3 = FeishuCalMap.Reconcile(
+            CalendarReconciler.CalPlan r3 = CalendarReconciler.Reconcile(
                 new List<string> { "2026-12-05|A" },
                 mkRemote(new[] { "e1\t2026-12-01|A" }),
                 mkState(new[] { new[] { "e1", "2026-12-01|A" } }));
@@ -660,7 +660,7 @@ namespace ChinaClock
                 r3.PatchIds.Contains("e1") && r3.PatchLines.Contains("2026-12-05|A")
                 && r3.CreateLines.Count == 0 && r3.NewState["e1"] == "2026-12-05|A", "");
             // ③' 本地改标题+远端未改 → 删除+新建（宁多勿丢，事件重建）
-            FeishuCalMap.CalPlan r3b = FeishuCalMap.Reconcile(
+            CalendarReconciler.CalPlan r3b = CalendarReconciler.Reconcile(
                 new List<string> { "2026-12-01|A2" },
                 mkRemote(new[] { "e1\t2026-12-01|A" }),
                 mkState(new[] { new[] { "e1", "2026-12-01|A" } }));
@@ -668,11 +668,11 @@ namespace ChinaClock
                 r3b.DeleteIds.Contains("e1") && r3b.CreateLines.Contains("2026-12-01|A2")
                 && !r3b.NewState.ContainsKey("e1"), "");
             // ⑤ 远端删+本地未改 → 删除传播；本地已编辑 → 编辑胜过删除（PATCH 版本见⑥）
-            FeishuCalMap.CalPlan r5 = FeishuCalMap.Reconcile(
+            CalendarReconciler.CalPlan r5 = CalendarReconciler.Reconcile(
                 new List<string> { "2026-12-01|A" },
                 mkRemote(new string[] { }),
                 mkState(new[] { new[] { "e1", "2026-12-01|A" } }));
-            FeishuCalMap.CalPlan r5b = FeishuCalMap.Reconcile(
+            CalendarReconciler.CalPlan r5b = CalendarReconciler.Reconcile(
                 new List<string> { "2026-12-05|A" },
                 mkRemote(new string[] { }),
                 mkState(new[] { new[] { "e1", "2026-12-01|A" } }));
@@ -681,7 +681,7 @@ namespace ChinaClock
                 && r5b.RemoveLocal.Count == 0 && r5b.CreateLines.Contains("2026-12-05|A")
                 && !r5b.GuardTripped, "");
             // ④ 双改 → 两版都保留（远端版导入；本地版新建）
-            FeishuCalMap.CalPlan r4 = FeishuCalMap.Reconcile(
+            CalendarReconciler.CalPlan r4 = CalendarReconciler.Reconcile(
                 new List<string> { "2026-12-01|本地版" },
                 mkRemote(new[] { "e1\t2026-12-01|远端版" }),
                 mkState(new[] { new[] { "e1", "2026-12-01|A" } }));
@@ -689,11 +689,11 @@ namespace ChinaClock
                 r4.AddLocal.Contains("2026-12-01|远端版") && r4.CreateLines.Contains("2026-12-01|本地版")
                 && r4.NewState["e1"] == "2026-12-01|远端版", "");
             // ⑦ 远端新事件 → 导入；行已在本地 → 仅采纳（重装自愈）
-            FeishuCalMap.CalPlan r7 = FeishuCalMap.Reconcile(
+            CalendarReconciler.CalPlan r7 = CalendarReconciler.Reconcile(
                 new List<string> { },
                 mkRemote(new[] { "e9\t2026-12-01|手机新增" }),
                 new Dictionary<string, string>());
-            FeishuCalMap.CalPlan r7b = FeishuCalMap.Reconcile(
+            CalendarReconciler.CalPlan r7b = CalendarReconciler.Reconcile(
                 new List<string> { "2026-12-01|手机新增" },
                 mkRemote(new[] { "e9\t2026-12-01|手机新增" }),
                 new Dictionary<string, string>());
@@ -702,14 +702,14 @@ namespace ChinaClock
                 && r7.NewState["e9"] == "2026-12-01|手机新增"
                 && r7b.AddLocal.Count == 0 && r7b.Imported == 0 && r7b.NewState["e9"] == "2026-12-01|手机新增", "");
             // ⑧ 本地新行 → 新建；农历行永不进日历
-            FeishuCalMap.CalPlan r8 = FeishuCalMap.Reconcile(
+            CalendarReconciler.CalPlan r8 = CalendarReconciler.Reconcile(
                 new List<string> { "2026-12-01|新建", "农历 08-15|妈妈生日" },
                 mkRemote(new string[] { }),
                 new Dictionary<string, string>());
             Check(lines, ref fails, "C2 对账⑧ 本地新建+农历跳过",
                 r8.CreateLines.Contains("2026-12-01|新建") && r8.CreateLines.Count == 1 && r8.Uploaded == 1, "");
             // ⑨ 远端同值重复 → 留 id 最小者删余
-            FeishuCalMap.CalPlan r9 = FeishuCalMap.Reconcile(
+            CalendarReconciler.CalPlan r9 = CalendarReconciler.Reconcile(
                 new List<string> { "2026-12-01|重复" },
                 mkRemote(new[] { "e2\t2026-12-01|重复", "e1\t2026-12-01|重复" }),
                 new Dictionary<string, string>());
@@ -717,14 +717,14 @@ namespace ChinaClock
                 r9.DeleteIds.Contains("e2") && !r9.DeleteIds.Contains("e1")
                 && r9.NewState.ContainsKey("e1") && !r9.NewState.ContainsKey("e2"), "");
             // 不可管理事件：占位保留、永不导入也永不删除
-            FeishuCalMap.CalPlan rU = FeishuCalMap.Reconcile(
+            CalendarReconciler.CalPlan rU = CalendarReconciler.Reconcile(
                 new List<string> { },
                 mkRemote(new[] { "e1\t" }),
                 new Dictionary<string, string>());
             Check(lines, ref fails, "C2 对账 不可管理=占位零操作",
                 rU.AddLocal.Count == 0 && rU.DeleteIds.Count == 0 && rU.NewState["e1"] == "", "");
             // 标记丢失保护：远端描述被清空（反推=无标记行）→ 视为未改，保留本地富格式
-            FeishuCalMap.CalPlan rM = FeishuCalMap.Reconcile(
+            CalendarReconciler.CalPlan rM = CalendarReconciler.Reconcile(
                 new List<string> { "倒数 2027-06-07|高考" },
                 mkRemote(new[] { "e1\t2027-06-07|高考" }),
                 mkState(new[] { new[] { "e1", "倒数 2027-06-07|高考" } }));
@@ -735,10 +735,10 @@ namespace ChinaClock
             var stG = new Dictionary<string, string>();
             for (int gi = 0; gi < 10; gi++) stG["e" + gi] = "2026-12-0" + (gi + 1) + "|条目" + gi;
             var localG = new List<string>(stG.Values);
-            FeishuCalMap.CalPlan rGa = FeishuCalMap.Reconcile(localG, mkRemote(new string[] { }), stG);
-            FeishuCalMap.CalPlan rGb = FeishuCalMap.Reconcile(
+            CalendarReconciler.CalPlan rGa = CalendarReconciler.Reconcile(localG, mkRemote(new string[] { }), stG);
+            CalendarReconciler.CalPlan rGb = CalendarReconciler.Reconcile(
                 localG, mkRemote(new[] { "e0\t2026-12-01|条目0" }), stG);
-            FeishuCalMap.CalPlan rGc = FeishuCalMap.Reconcile(
+            CalendarReconciler.CalPlan rGc = CalendarReconciler.Reconcile(
                 new List<string> { }, mkRemote(new string[] { }), stG); // 本地也空：两端一致，放行
             Check(lines, ref fails, "C2 对账⑩ 误删守卫 远端空/批量删拒行/两端空放行",
                 rGa.GuardTripped && rGb.GuardTripped && !rGc.GuardTripped, "");
@@ -1023,9 +1023,9 @@ namespace ChinaClock
                 var stS3 = new Dictionary<string, string>();
                 stS3["e1"] = "2026-12-01|A"; stS3["e2"] = "2026-12-02|B";
                 var localS3 = new List<string> { "2026-12-01|A", "2026-12-02|B" };
-                FeishuCalMap.CalPlan pS3a = FeishuCalMap.Reconcile(localS3, new List<FeishuCalMap.RemoteEvent>(), stS3);
-                FeishuCalMap.CalPlan pS3b = FeishuCalMap.Reconcile(
-                    new List<string>(), pS3a == null ? new List<FeishuCalMap.RemoteEvent>() : new List<FeishuCalMap.RemoteEvent>(), pS3a.NewState);
+                CalendarReconciler.CalPlan pS3a = CalendarReconciler.Reconcile(localS3, new List<CalendarReconciler.RemoteEvent>(), stS3);
+                CalendarReconciler.CalPlan pS3b = CalendarReconciler.Reconcile(
+                    new List<string>(), pS3a == null ? new List<CalendarReconciler.RemoteEvent>() : new List<CalendarReconciler.RemoteEvent>(), pS3a.NewState);
                 Check(lines, ref fails, "S03 值对账 删除传播+下一轮零操作(状态收敛)",
                     pS3a.RemoveLocal.Contains("2026-12-01|A") && pS3a.RemoveLocal.Contains("2026-12-02|B")
                     && pS3a.NewState.Count == 0 && pS3b.CreateLines.Count == 0 && pS3b.RemoveLocal.Count == 0,
@@ -1074,10 +1074,10 @@ namespace ChinaClock
             {
                 var revSt = new Dictionary<string, string>();
                 revSt["e1"] = "每年 05-20|A";
-                FeishuCalMap.CalPlan revP1 = FeishuCalMap.Reconcile(
-                    new List<string> { "每年 05-20|A" }, new List<FeishuCalMap.RemoteEvent>(), revSt);
-                FeishuCalMap.CalPlan revP2 = FeishuCalMap.Reconcile(
-                    new List<string>(), new List<FeishuCalMap.RemoteEvent>(), revP1.NewState);
+                CalendarReconciler.CalPlan revP1 = CalendarReconciler.Reconcile(
+                    new List<string> { "每年 05-20|A" }, new List<CalendarReconciler.RemoteEvent>(), revSt);
+                CalendarReconciler.CalPlan revP2 = CalendarReconciler.Reconcile(
+                    new List<string>(), new List<CalendarReconciler.RemoteEvent>(), revP1.NewState);
                 Check(lines, ref fails, "同步身份 远端删除两轮不复活(值对账)",
                     revP1.RemoveLocal.Contains("每年 05-20|A") && revP1.NewState.Count == 0
                     && revP2.CreateLines.Count == 0 && revP2.RemoveLocal.Count == 0 && !revP2.GuardTripped,

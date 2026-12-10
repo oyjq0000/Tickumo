@@ -200,12 +200,12 @@ namespace ChinaClock
             }
 
             // 2) 反推规范形行（cancelled/无标题 → 当作不存在；复杂重复 → 空串占位）
-            var remote = new List<FeishuCalMap.RemoteEvent>();
+            var remote = new List<CalendarReconciler.RemoteEvent>();
             for (int i = 0; i < rIds.Count; i++)
             {
                 string line = FeishuCalMap.EventToLine(rEvs[i], zone);
                 if (line == null) continue;
-                remote.Add(new FeishuCalMap.RemoteEvent { Id = rIds[i], Line = line });
+                remote.Add(new CalendarReconciler.RemoteEvent { Id = rIds[i], Line = line });
             }
 
             // 3) 映射状态（日历对不上 → 作废重来，进入 ⑦ 采纳模式，防误删）
@@ -213,7 +213,7 @@ namespace ChinaClock
 
             // 4) 本地提交事务（审查 S02 同款）：远端请求在锁外，"读本地 → 对账 → 落盘"
             // 在同一临界区内完成。临界区只含本地文件操作与纯函数，不含网络请求
-            FeishuCalMap.CalPlan plan;
+            CalendarReconciler.CalPlan plan;
             int localTotal;
             {
                 bool acquired;
@@ -229,7 +229,7 @@ namespace ChinaClock
                         return SetFatal(out fatal, "读取本地日程失败，本轮同步已跳过：" + (AgendaStore.LoadError ?? "IO 错误"), FeishuErrorKind.Other);
                     }
                     List<string> local = AgendaStore.CanonicalLines(localRaw);
-                    plan = FeishuCalMap.Reconcile(local, remote, state);
+                    plan = CalendarReconciler.Reconcile(local, remote, state);
                     if (plan.GuardTripped)
                     {
                         // ⑩ 误删守卫：疑似事件列表被截断/日历被清空 → 复核一次远端读取。
@@ -250,7 +250,7 @@ namespace ChinaClock
                             second[cIds[ci]] = cl;
                         }
                         var first = new Dictionary<string, string>();
-                        foreach (FeishuCalMap.RemoteEvent rr in remote) first[rr.Id] = rr.Line;
+                        foreach (CalendarReconciler.RemoteEvent rr in remote) first[rr.Id] = rr.Line;
                         bool sameFetch = first.Count == second.Count;
                         if (sameFetch)
                             foreach (KeyValuePair<string, string> kv in first)
