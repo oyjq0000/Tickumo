@@ -11,16 +11,23 @@ namespace ChinaClock
 
     internal sealed partial class ClockForm
     {
-        private const int HWND_TOPMOST = -1;
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         private const int SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOACTIVATE = 0x10, SWP_ASYNCWINDOWPOS = 0x4000, SWP_FRAMECHANGED = 0x20;
         private const int EVENT_SYSTEM_FOREGROUND = 0x0003; // 前台窗口切换
         private const int EVENT_OBJECT_REORDER = 0x8004;    // 窗口 Z 序变化
         private const int WINEVENT_OUTOFCONTEXT = 0x0;
+        private const int GW_HWNDPREV = 3, GWL_EXSTYLE = -20, WS_EX_TOPMOST = 0x8;
+        private const int SW_SHOWNOACTIVATE = 4, DWMWA_CLOAKED = 14;
 
         [DllImport("user32.dll")] private static extern IntPtr FindWindow(string cls, string title);
         [DllImport("user32.dll")] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out RECT r);
-        [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, int after, int x, int y, int cx, int cy, int flags);
+        [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h, int relation);
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr h, int index);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr h, int command);
+        [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h, int attribute, out int value, int size);
+        [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, int flags);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
         [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr h);  // C6：Win32 真实禁用位（Control.Enabled 是内部缓存位，感知不到外部 EnableWindow(false)）
         [DllImport("user32.dll")] private static extern bool EnableWindow(IntPtr h, bool enable); // C6：配合上面做被误禁后的自愈

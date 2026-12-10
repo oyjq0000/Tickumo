@@ -231,16 +231,17 @@ namespace ChinaClock
         // LastWriteTime，变了才重读——文件为中心的接入协议（见 README「MCP 接入」）不需要
         // 常驻 IPC；内部写入也会触发一次无害的即时重读
         private static DateTime _lastSeenWrite = DateTime.MinValue;
-        public static void CheckExternalChange()
+        public static bool CheckExternalChange()
         {
             try
             {
                 DateTime w = File.GetLastWriteTimeUtc(FilePath);
-                if (w == _lastSeenWrite) return;
+                if (w == _lastSeenWrite) return false;
                 _lastSeenWrite = w;
                 Reload();
+                return true;
             }
-            catch { }
+            catch { return false; }
         }
 
         // 某条日程是否发生在 d（农历条目不匹配闰月；倒数日不是日程，走 On/Upcoming 单独路径）。

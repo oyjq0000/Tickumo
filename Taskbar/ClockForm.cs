@@ -8,6 +8,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Windows.Automation;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -39,18 +40,20 @@ namespace ChinaClock
         private readonly System.Windows.Forms.Timer _uiTimer = new System.Windows.Forms.Timer();  // 秒级刷新文字
         private readonly System.Windows.Forms.Timer _fitTimer = new System.Windows.Forms.Timer(); // 定期重新定位/保持置顶
         private readonly System.Windows.Forms.Timer _bgTimer = new System.Windows.Forms.Timer();  // 低频任务栏底色采样
-        // 保层不用 WinForms 定时器：WM_TIMER 是低优先级消息，点击任务栏的激活事件风暴中
-        // 会被饿死。改用后台线程心跳（ElevenClock 同款策略）：每 100ms 把窗口显示出来
-        // （无论被什么原因隐藏）并声明置顶。
+        // 任务栏激活时 WM_TIMER 可能延迟。后台检查真实窗口状态，只在需要修复时唤醒 UI。
         private volatile bool _keepTopRunning;
+        private IntPtr _keepTopHwnd;
+        private int _topmostRepairPending;
 
         private Rectangle _nativeRect;   // 系统时钟区域（物理像素）
         private Rectangle _trayRect;     // 任务栏区域
         private Rectangle _notifyRect;   // 托盘通知区（TrayNotifyWnd）区域：Win11 水平停靠时用作覆盖窗右缘锚点（取不到=空，走旧逻辑）
         private DockEdge _dock = DockEdge.Bottom; // 任务栏停靠边（F1，随 EnsureTrayRect 刷新）
         private Color _bg = SystemColors.Control;
+        private int _backgroundSamplePending;
         private bool _lightTaskbar = true;
-        private string _timeText = "", _dateText = "", _tzText = "", _lastStamp = "";
+        private string _timeText = "", _dateText = "", _tzText = "";
+        private long _lastStamp = -1, _lastTipMinute = -1;
         private string _timeCore = "", _weekText = ""; // C1：纯时间 / 星期（"  星期X"）。Inline 形态仍拼成 _timeText；Stacked/NoWeek 分行绘制
         private bool _hideDate, _hideTz; // 侧边窄栏放不下的行（F1 宽度自适应；本机时间不上任务栏，见 F2）
         private float _fontScale = 1f, _fontScaleCache = -1f;       // 窄栏时间行缩字号
@@ -59,6 +62,7 @@ namespace ChinaClock
         private Font _f1, _f2, _f3;
         private ToolTip _tip;            // A2：悬停显示 农历/节日/倒计时
         private string _lastTipText = "";
+        private CalendarData.DayInfo _tipDayInfo;
         private TimeZoneInfo _tz2;       // A3：第二时区
         private string _tz2Id = "";
         private int _fontH = -1;
@@ -126,14 +130,13 @@ namespace ChinaClock
             };
             BuildMenu();
             _tip = new ToolTip { InitialDelay = 400, ReshowDelay = 1000, ShowAlways = true };
-            UpdateTime();
+            UpdateTime(DateTime.UtcNow);
             _msgTaskbarCreated = RegisterWindowMessage("TaskbarCreated");
 
             // N1：托盘图标（提醒气泡、点击气泡打开面板、右键复用主菜单）
             WireTrayIcon();
 
-            _uiTimer.Interval = 200;
-            _uiTimer.Tick += delegate { UpdateTime(); };
+            _uiTimer.Tick += delegate { RefreshClock(); };
             _fitTimer.Interval = 4000;
             _fitTimer.Tick += delegate
             {
@@ -142,10 +145,54 @@ namespace ChinaClock
                 if (!TaskbarLayout.PretendDock.HasValue) ReprobeAsync(false); // 失败自动重试/定期刷新
             };
             _bgTimer.Interval = 15000;
-            _bgTimer.Tick += delegate { SampleBackgroundAsync(); MaybeDailyFetch(); AgendaStore.CheckExternalChange(); CheckReminders(); CalendarSync.MaybePoll(this); };
+            _bgTimer.Tick += delegate
+            {
+                SampleBackgroundAsync();
+                MaybeDailyFetch();
+                if (AgendaStore.CheckExternalChange() && _panel != null && !_panel.IsDisposed)
+                    _panel.RefreshAgenda();
+                CheckReminders();
+                CalendarSync.MaybePoll(this);
+            };
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Interlocked.Exchange(ref _keepTopHwnd, Handle);
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            Interlocked.Exchange(ref _keepTopHwnd, IntPtr.Zero);
+            Interlocked.Exchange(ref _topmostRepairPending, 0);
+            base.OnHandleDestroyed(e);
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (_keepTopRunning) RefreshClock();
+        }
+
+        private void RefreshClock()
+        {
+            _uiTimer.Stop();
+            if (!Visible || !IsHandleCreated || !IsWindowVisible(Handle)) return;
+            DateTime utc = DateTime.UtcNow;
+            UpdateTime(utc);
+            // 自定义格式可能含秒；系统短格式只有确知不含秒时才用分钟节拍。
+            bool seconds = Settings.ShowSeconds || !string.IsNullOrEmpty(Settings.CustomTimeFormat)
+                || CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern.IndexOf('s') >= 0;
+            long period = seconds ? TimeSpan.TicksPerSecond : TimeSpan.TicksPerMinute;
+            // 以刚绘制的时刻为准。若渲染或消息循环已经跨界，下一拍立即补上。
+            long next = utc.Ticks - utc.Ticks % period + period;
+            long untilNext = (next - DateTime.UtcNow.Ticks) / TimeSpan.TicksPerMillisecond;
+            _uiTimer.Interval = (int)Math.Max(20, Math.Min(untilNext, period / TimeSpan.TicksPerMillisecond));
+            _uiTimer.Start();
+        }
 
         // explorer 重启时系统广播 TaskbarCreated：旧托盘图标随之消失且 NotifyIcon
         // 不会自动恢复，必须重建（此前无监听，重启 explorer 后托盘图标永久丢失）。
@@ -167,7 +214,15 @@ namespace ChinaClock
             }
             if (_msgTaskbarCreated != 0 && m.Msg == (int)_msgTaskbarCreated) RecreateTrayIcon();
             else if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HotkeyId) SmartPanelToggle(); // C6：弹窗组开着优先拉回
-            else if (m.Msg == WM_TIMECHANGE || m.Msg == WM_SETTINGCHANGE) PollSystemZoneFromUi(); // Z2
+            else if (m.Msg == WM_TIMECHANGE || m.Msg == WM_SETTINGCHANGE)
+            {
+                PollSystemZoneFromUi(); // Z2
+                if (m.Msg == WM_TIMECHANGE && _keepTopRunning && Visible)
+                {
+                    _lastStamp = _lastTipMinute = -1;
+                    RefreshClock();
+                }
+            }
             base.WndProc(ref m);
         }
 
@@ -233,10 +288,9 @@ namespace ChinaClock
             // 先按几何估算立即定位显示（Empty 不入库，仅兜底展示）；实测矩形稍后在
             // 后台线程补一次微调，失败时 fitTimer 周期重试，成功后每 5 分钟刷新
             FitToNativeClock(Rectangle.Empty);
-            _uiTimer.Start();
             _fitTimer.Start();
             _bgTimer.Start();
-            SampleBackgroundAsync();
+            ApplyBackground(ThemeBaseColor());
             HolidayFeed.LoadCache(); // 离线先用缓存
             MaybeDailyFetch();
 
@@ -252,8 +306,7 @@ namespace ChinaClock
             _hookReorder = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, IntPtr.Zero, _hookProc, 0, 0, WINEVENT_OUTOFCONTEXT);
             ReapplyHotkey(); // A6：全局热键 Ctrl+Alt+C（设置可关，冲突时静默失败）
 
-            // 保层线程（ElevenClock 同款策略）：每 100ms 把窗口 show 出来（防任何原因
-            // 导致的隐藏）并声明置顶。后台线程调度、UI 线程执行，不受消息风暴影响。
+            // 保留 100ms 恢复节拍。UI 上只执行实际的可见性和置顶修复。
             _keepTopRunning = true;
             System.Threading.Thread t = new System.Threading.Thread(KeepTopLoop);
             t.IsBackground = true;
@@ -264,18 +317,31 @@ namespace ChinaClock
         {
             while (_keepTopRunning)
             {
-                System.Threading.Thread.Sleep(100);
+                Thread.Sleep(100);
+                if (!_keepTopRunning || Interlocked.CompareExchange(ref _topmostRepairPending, 0, 0) != 0) continue;
+                IntPtr hwnd = Interlocked.CompareExchange(ref _keepTopHwnd, IntPtr.Zero, IntPtr.Zero);
+                if (hwnd == IntPtr.Zero || (IsWindowVisible(hwnd) && IsWindowEnabled(hwnd) && !NeedsTopmostRepair(hwnd))) continue;
+                Interlocked.Exchange(ref _topmostRepairPending, 1);
                 try
                 {
-                    if (!IsHandleCreated) continue;
                     BeginInvoke((MethodInvoker)delegate
                     {
-                        if (IsDisposed || Disposing || !IsHandleCreated) return;
-                        if (!Visible) Show(); // 无论被什么原因隐藏，100ms 内拉回显示
-                        AssertTopmost();
+                        try
+                        {
+                            if (!_keepTopRunning || IsDisposed || Disposing || !IsHandleCreated) return;
+                            if (!Visible) Show();
+                            if (!IsWindowEnabled(Handle)) EnableWindow(Handle, true);
+                            if (!IsWindowVisible(Handle))
+                            {
+                                ShowWindow(Handle, SW_SHOWNOACTIVATE);
+                                RefreshClock();
+                            }
+                            AssertTopmost();
+                        }
+                        finally { Interlocked.Exchange(ref _topmostRepairPending, 0); }
                     });
                 }
-                catch { }
+                catch (InvalidOperationException) { Interlocked.Exchange(ref _topmostRepairPending, 0); }
             }
         }
 
@@ -288,16 +354,38 @@ namespace ChinaClock
 
         private void AssertTopmost()
         {
-            if (!IsHandleCreated) return;
-            // 必须无条件 SetWindowPos：WS_EX_TOPMOST 只是样式位，窗口被任务栏在置顶
-            // 层内部压到下面时该位仍为 1，按位判断会永远跳过回顶（实测覆盖层被埋、
-            // 原生钟露出）。100ms 轮询的职责就是抢回置顶层内的 Z 序
+            if (!IsHandleCreated || !NeedsTopmostRepair(Handle)) return;
             SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+
+        private static bool NeedsTopmostRepair(IntPtr hwnd)
+        {
+            // WS_EX_TOPMOST 仍可能被放到同层任务栏后。沿实际 Z 序查找与时钟重叠的可见窗口。
+            if ((GetWindowLong(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) return true;
+            IntPtr above = GetWindow(hwnd, GW_HWNDPREV);
+            if (above == IntPtr.Zero) return false;
+            RECT clock;
+            if (!GetWindowRect(hwnd, out clock)) return true;
+            for (int count = 0; above != IntPtr.Zero; count++, above = GetWindow(above, GW_HWNDPREV))
+            {
+                // 枚举期间 Z 序可能变化；无法确认时仍走原来的置顶操作。
+                if (count == 64 || above == hwnd) return true;
+                if (!IsWindowVisible(above)) continue;
+                RECT other;
+                if (!GetWindowRect(above, out other)) continue;
+                if (other.Left >= clock.Right || other.Right <= clock.Left
+                    || other.Top >= clock.Bottom || other.Bottom <= clock.Top) continue;
+                int cloaked;
+                if (DwmGetWindowAttribute(above, DWMWA_CLOAKED, out cloaked, sizeof(int)) != 0 || cloaked == 0)
+                    return true;
+            }
+            return false;
         }
 
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            RefreshClock();
             if (_openPanel) TogglePanel();
             if (_openSettingsPage >= 0) ShowSettings(_openSettingsPage); // Z5：--settings:N 直开指定页
             if (_openAgendaDemo)
@@ -752,7 +840,14 @@ namespace ChinaClock
                     if (!pr.Rect.IsEmpty && IsHandleCreated)
                     {
                         ProbeResult captured = pr;
-                        BeginInvoke((MethodInvoker)delegate { ApplyProbeResult(captured); });
+                        try
+                        {
+                            BeginInvoke((MethodInvoker)delegate
+                            {
+                                if (!Disposing && !IsDisposed) ApplyProbeResult(captured);
+                            });
+                        }
+                        catch (InvalidOperationException) { } // 窗口已关闭或正在重建句柄
                     }
                 }
                 finally { System.Threading.Interlocked.Exchange(ref _probeInFlight, 0); }
@@ -916,6 +1011,7 @@ namespace ChinaClock
         // 注意：绝不能在 UI 线程逐点 GetPixel，会卡住界面。
         private void SampleBackgroundAsync()
         {
+            if (!Visible || !IsHandleCreated || _backgroundSamplePending != 0) return;
             IntPtr tray = FindWindow("Shell_TrayWnd", null);
             if (tray == IntPtr.Zero) return;
             RECT tr;
@@ -928,88 +1024,97 @@ namespace ChinaClock
             // 任务栏自动隐藏收起后坐标已移出屏幕，采样会抓到无关窗口（如深色终端），直接跳过
             Rectangle screen = Screen.PrimaryScreen.Bounds;
             if (tr.Top >= screen.Bottom || tr.Bottom <= screen.Top || tr.Left >= screen.Right || tr.Right <= screen.Left) return;
-            bool vis = IsHandleCreated && Visible;
-            int wl = vis ? Bounds.Left : 0, wrt = vis ? Bounds.Right : 0;
-            int wt = vis ? Bounds.Top : 0, wb = vis ? Bounds.Bottom : 0;
-
-            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            Rectangle clock = Bounds;
+            Interlocked.Exchange(ref _backgroundSamplePending, 1);
+            if (!ThreadPool.QueueUserWorkItem(delegate
             {
-                Action<Color> apply = delegate(Color c)
+                try
                 {
+                    Color color = SampleBackground(tr, trShort, vertical, screen, clock);
                     if (IsHandleCreated)
-                        BeginInvoke((MethodInvoker)delegate { ApplyBackground(c); });
-                };
+                        BeginInvoke((MethodInvoker)delegate
+                        {
+                            if (!IsDisposed && !Disposing && Visible) ApplyBackground(color);
+                        });
+                }
+                catch (InvalidOperationException) { } // 窗口已关闭或正在重建句柄
+                finally { Interlocked.Exchange(ref _backgroundSamplePending, 0); }
+            }))
+                Interlocked.Exchange(ref _backgroundSamplePending, 0);
+        }
 
-                Color col;
-                if (!vertical)
+        private static Color SampleBackground(RECT tr, int trShort, bool vertical, Rectangle screen, Rectangle clock)
+        {
+            int wl = clock.Left, wrt = clock.Right, wt = clock.Top, wb = clock.Bottom;
+            Color col;
+            if (!vertical)
+            {
+                // 水平停靠（顶/底）：贴上/下边缘横条 + 沿中线从时钟往左横扫（原逻辑）
+                int off = Math.Max(5, Math.Min(10, trShort / 8)); // 贴边 5~10px：避开顶/底边框线与图标带
+                int yb = tr.Bottom - off, yt = tr.Top + off, ym = tr.Top + (tr.Bottom - tr.Top) / 2;
+                int[][] xsNear =
                 {
-                    // 水平停靠（顶/底）：贴上/下边缘横条 + 沿中线从时钟往左横扫（原逻辑）
-                    int off = Math.Max(5, Math.Min(10, trShort / 8)); // 贴边 5~10px：避开顶/底边框线与图标带
-                    int yb = tr.Bottom - off, yt = tr.Top + off, ym = tr.Top + (tr.Bottom - tr.Top) / 2;
-                    int[][] xsNear =
+                    new[] { wl - 90, wl - 6 },       // 本窗口左侧附近（Mica 横向渐变时这里最接近）
+                    new[] { wl - 180, wl - 90 },     // 稍远一点的左侧
+                    new[] { wrt + 4, tr.Right - 8 }, // 右侧缝隙（避开最右"显示桌面"细条）
+                };
+                // 1) 上/下贴边细条（永远没有图标，最可靠）
+                foreach (int y in new[] { yb, yt })
+                {
+                    if (y <= screen.Top || y >= screen.Bottom) continue;
+                    foreach (int[] s in xsNear)
                     {
-                        new[] { wl - 90, wl - 6 },       // 本窗口左侧附近（Mica 横向渐变时这里最接近）
-                        new[] { wl - 180, wl - 90 },     // 稍远一点的左侧
-                        new[] { wrt + 4, tr.Right - 8 }, // 右侧缝隙（避开最右"显示桌面"细条）
-                    };
-                    // 1) 上/下贴边细条（永远没有图标，最可靠）
-                    foreach (int y in new[] { yb, yt })
-                    {
-                        if (y <= screen.Top || y >= screen.Bottom) continue;
-                        foreach (int[] s in xsNear)
-                        {
-                            int x0 = Math.Max(tr.Left + 2, s[0]);
-                            int x1 = Math.Min(tr.Right - 8, s[1]);
-                            if (x1 - x0 + 1 < 30) continue;
-                            if (TrySampleStrip(x0, y, x1 - x0 + 1, 1, out col)) { apply(col); return; }
-                        }
-                    }
-                    // 2) 垂直中线从时钟往左按 48px 步进扫描（同一水平线的 Mica 色最一致；
-                    //    有图标/按钮的条极差巨大自动跳过，扫到第一个均匀条为止）
-                    if (ym > screen.Top && ym < screen.Bottom)
-                    {
-                        for (int x1 = Math.Min(wl - 6, tr.Right - 8); x1 > tr.Left + 60; x1 -= 48)
-                        {
-                            int x0 = Math.Max(tr.Left + 2, x1 - 48);
-                            if (TrySampleStrip(x0, ym, x1 - x0 + 1, 1, out col)) { apply(col); return; }
-                        }
+                        int x0 = Math.Max(tr.Left + 2, s[0]);
+                        int x1 = Math.Min(tr.Right - 8, s[1]);
+                        if (x1 - x0 + 1 < 30) continue;
+                        if (TrySampleStrip(x0, y, x1 - x0 + 1, 1, out col)) return col;
                     }
                 }
-                else
+                // 2) 垂直中线从时钟往左按 48px 步进扫描（同一水平线的 Mica 色最一致；
+                //    有图标/按钮的条极差巨大自动跳过，扫到第一个均匀条为止）
+                if (ym > screen.Top && ym < screen.Bottom)
                 {
-                    // 垂直停靠（左/右，F1）：贴左/右边缘竖条 + 沿水平中线从时钟往上竖扫，
-                    // 与水平逻辑轴对称——图标带都在截面的中部，贴边条永远没有图标
-                    int off = Math.Max(5, Math.Min(10, trShort / 8));
-                    int xr = tr.Right - off, xl = tr.Left + off, xm = tr.Left + (tr.Right - tr.Left) / 2;
-                    int[][] ysNear =
+                    for (int x1 = Math.Min(wl - 6, tr.Right - 8); x1 > tr.Left + 60; x1 -= 48)
                     {
-                        new[] { wt - 90, wt - 6 },       // 本窗口上方附近（Mica 纵向渐变时这里最接近）
-                        new[] { wt - 180, wt - 90 },     // 稍远一点的上方
-                        new[] { wb + 4, tr.Bottom - 8 }, // 下方缝隙
-                    };
-                    foreach (int x in new[] { xl, xr })
-                    {
-                        if (x <= screen.Left || x >= screen.Right) continue;
-                        foreach (int[] s in ysNear)
-                        {
-                            int y0 = Math.Max(tr.Top + 2, s[0]);
-                            int y1 = Math.Min(tr.Bottom - 8, s[1]);
-                            if (y1 - y0 + 1 < 30) continue;
-                            if (TrySampleStrip(x, y0, 1, y1 - y0 + 1, out col)) { apply(col); return; }
-                        }
-                    }
-                    if (xm > screen.Left && xm < screen.Right)
-                    {
-                        for (int y1 = Math.Min(wt - 6, tr.Bottom - 8); y1 > tr.Top + 60; y1 -= 48)
-                        {
-                            int y0 = Math.Max(tr.Top + 2, y1 - 48);
-                            if (TrySampleStrip(xm, y0, 1, y1 - y0 + 1, out col)) { apply(col); return; }
-                        }
+                        int x0 = Math.Max(tr.Left + 2, x1 - 48);
+                        if (TrySampleStrip(x0, ym, x1 - x0 + 1, 1, out col)) return col;
                     }
                 }
-                // 3) 采样全部失败（如截屏被策略阻挡）时按系统主题取标准任务栏色
-                apply(ThemeBaseColor());
-            });
+            }
+            else
+            {
+                // 垂直停靠（左/右，F1）：贴左/右边缘竖条 + 沿水平中线从时钟往上竖扫，
+                // 与水平逻辑轴对称——图标带都在截面的中部，贴边条永远没有图标
+                int off = Math.Max(5, Math.Min(10, trShort / 8));
+                int xr = tr.Right - off, xl = tr.Left + off, xm = tr.Left + (tr.Right - tr.Left) / 2;
+                int[][] ysNear =
+                {
+                    new[] { wt - 90, wt - 6 },       // 本窗口上方附近（Mica 纵向渐变时这里最接近）
+                    new[] { wt - 180, wt - 90 },     // 稍远一点的上方
+                    new[] { wb + 4, tr.Bottom - 8 }, // 下方缝隙
+                };
+                foreach (int x in new[] { xl, xr })
+                {
+                    if (x <= screen.Left || x >= screen.Right) continue;
+                    foreach (int[] s in ysNear)
+                    {
+                        int y0 = Math.Max(tr.Top + 2, s[0]);
+                        int y1 = Math.Min(tr.Bottom - 8, s[1]);
+                        if (y1 - y0 + 1 < 30) continue;
+                        if (TrySampleStrip(x, y0, 1, y1 - y0 + 1, out col)) return col;
+                    }
+                }
+                if (xm > screen.Left && xm < screen.Right)
+                {
+                    for (int y1 = Math.Min(wt - 6, tr.Bottom - 8); y1 > tr.Top + 60; y1 -= 48)
+                    {
+                        int y0 = Math.Max(tr.Top + 2, y1 - 48);
+                        if (TrySampleStrip(xm, y0, 1, y1 - y0 + 1, out col)) return col;
+                    }
+                }
+            }
+            // 3) 采样全部失败（如截屏被策略阻挡）时按系统主题取标准任务栏色
+            return ThemeBaseColor();
         }
 
         // 读注册表系统主题（SystemUsesLightTheme），返回对应的任务栏标准底色（采样失败时兜底）
@@ -1083,10 +1188,10 @@ namespace ChinaClock
 
         // ---- 时间文字 ----
 
-        private void UpdateTime()
+        private void UpdateTime(DateTime utc)
         {
-            DateTime now = MainClock.Now; // F3：任务栏时钟显示主时区时间
-            string stamp = now.ToString("yyyyMMddHHmmss");
+            DateTime now = TimeZoneInfo.ConvertTimeFromUtc(utc, MainClock.Zone);
+            long stamp = now.Ticks / TimeSpan.TicksPerSecond;
             if (stamp == _lastStamp) return;
             _lastStamp = stamp;
 
@@ -1108,18 +1213,22 @@ namespace ChinaClock
             // C1：拆分“纯时间”与“星期”两段文本——Inline 形态（默认）仍拼接为 _timeText
             // （测量与绘制行为不变，BuildTipText 也不受影响）；Stacked/NoWeek 形态
             // （C3/C4）用 _timeCore/_weekText 各自成行绘制。
-            _timeCore = t;
-            _weekText = Settings.ShowWeekday ? "  " + Weekdays[(int)now.DayOfWeek] : "";
-            _timeText = _timeCore + _weekText;
-            _dateText = Settings.ShowDateLine ? now.ToString(_datePattern) : "";
+            string week = Settings.ShowWeekday ? "  " + Weekdays[(int)now.DayOfWeek] : "";
+            string date = Settings.ShowDateLine ? now.ToString(_datePattern) : "";
             // F2：本机时间不上任务栏（字号太小看不清）——悬停提示与日历面板展示
-            _tzText = Settings.ShowSecondClock ? SecondClockText() : "";
-            UpdateTip(now);
-            Invalidate();
+            string tz = Settings.ShowSecondClock ? SecondClockText(utc) : "";
+            UpdateTip(now, utc);
+            if (t == _timeCore && week == _weekText && date == _dateText && tz == _tzText) return;
+            _timeCore = t;
+            _weekText = week;
+            _timeText = t + week;
+            _dateText = date;
+            _tzText = tz;
+            if (Visible) Invalidate();
         }
 
         // A3：第二时区行 "标签 HH:mm"
-        private string SecondClockText()
+        private string SecondClockText(DateTime utc)
         {
             try
             {
@@ -1129,16 +1238,21 @@ namespace ChinaClock
                     _tz2Id = Settings.SecondTzId;
                 }
                 string label = Settings.SecondTzLabel.Length > 0 ? Settings.SecondTzLabel : Settings.SecondTzId;
-                return label + " " + TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, _tz2).ToString("HH:mm");
+                return label + " " + TimeZoneInfo.ConvertTimeFromUtc(utc, _tz2).ToString("HH:mm");
             }
             catch { return Settings.SecondTzLabel + " --:--"; }
         }
 
         // A2：悬停时钟气泡 = 完整日期 + 农历干支 + 今日节日/节气 + 假期倒计时；
         // 内容只按分钟变化刷新，避免每秒重置气泡
-        private void UpdateTip(DateTime now)
+        private void UpdateTip(DateTime now, DateTime utc)
         {
-            string text = BuildTipText(now);
+            long minute = utc.Ticks / TimeSpan.TicksPerMinute;
+            CalendarData.DayInfo di = CalendarData.Get(now);
+            if (minute == _lastTipMinute && ReferenceEquals(di, _tipDayInfo)) return;
+            _lastTipMinute = minute;
+            _tipDayInfo = di;
+            string text = BuildTipText(now, di);
             if (text == _lastTipText) return;
             _lastTipText = text;
             _tip.SetToolTip(this, text);
@@ -1151,9 +1265,8 @@ namespace ChinaClock
             if (_tip != null) _tip.Hide(this);
         }
 
-        private string BuildTipText(DateTime now)
+        private string BuildTipText(DateTime now, CalendarData.DayInfo di)
         {
-            CalendarData.DayInfo di = CalendarData.Get(now);
             List<string> lines = new List<string>();
             lines.Add(now.ToString("yyyy年M月d日 ") + Weekdays[(int)now.DayOfWeek]);
             string info = "农历 " + di.LunarFullText + " · " + di.GanZhiYear + di.Animal + "年 · "
@@ -1243,8 +1356,9 @@ namespace ChinaClock
         public void RefreshSettings()
         {
             _tz2 = null; _tz2Id = "";
-            _lastStamp = ""; // 强制 UpdateTime 重算文本
-            UpdateTime();
+            _lastStamp = _lastTipMinute = -1; // 设置变更立即重算文本和提示
+            if (_keepTopRunning) RefreshClock();
+            else UpdateTime(DateTime.UtcNow);
             Invalidate();
             ReapplyHotkey(); // 热键开关即时生效
             // 主题/强调色在面板构造时读取：面板开着时关掉重开一次立即生效（原"下次打开才生效"）
@@ -1398,10 +1512,10 @@ namespace ChinaClock
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             CalDavSync.ApplyUi = null;
-            _uiTimer.Stop();
-            _fitTimer.Stop();
-            _bgTimer.Stop();
             _keepTopRunning = false;
+            _uiTimer.Dispose();
+            _fitTimer.Dispose();
+            _bgTimer.Dispose();
             try { UnregisterHotKey(Handle, HotkeyId); } catch { }
             if (_snoozeTimer != null) { _snoozeTimer.Stop(); _snoozeTimer.Dispose(); _snoozeTimer = null; }
             if (_hookFore != IntPtr.Zero) UnhookWinEvent(_hookFore);
@@ -1410,6 +1524,7 @@ namespace ChinaClock
             if (_panel != null && !_panel.IsDisposed) _panel.Close();
             if (_tip != null) _tip.Dispose();
             if (_icon != null) { _icon.Visible = false; _icon.Dispose(); }
+            if (ContextMenuStrip != null) ContextMenuStrip.Dispose();
             if (_f1 != null) _f1.Dispose();
             if (_f2 != null) _f2.Dispose();
             if (_f3 != null) _f3.Dispose();
