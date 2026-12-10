@@ -134,7 +134,7 @@ namespace ChinaClock
         }
 
         internal static void Preserve(AgendaSyncSnapshot before, AgendaSyncSnapshot after, AgendaReminderSource source,
-            string zoneId, HashSet<string> changedRows)
+            string zoneId, HashSet<string> changedRows, List<KeyValuePair<string, string>> replacements)
         {
             if (after == null || !after.HasVerifiedIdentity || source == null) return;
             var known = Read(before, source, zoneId);
@@ -147,8 +147,22 @@ namespace ChinaClock
                 string canonical = AgendaStore.CanonicalLine(line);
                 if (changedRows == null || !changedRows.Contains(canonical)) keys.Add(RowKey(canonical));
             }
-            Write(after, source, zoneId, known.Where(row => keys.Contains(row.Key))
-                .SelectMany(row => row.Value.Select(start => Entry(row.Key, start))));
+            var entries = known.Where(row => keys.Contains(row.Key))
+                .SelectMany(row => row.Value.Select(start => Entry(row.Key, start))).ToList();
+            if (replacements != null)
+                foreach (var edit in replacements)
+                {
+                    List<DateTime> starts;
+                    if (!known.TryGetValue(RowKey(edit.Key), out starts)) continue;
+                    AgendaItem from = AgendaStore.ParseLine(edit.Key), to = AgendaStore.ParseLine(edit.Value);
+                    if (from == null || to == null || from.Time == null || to.Time == null || !from.SameDateRule(to)
+                        || from.Time.PadLeft(5, '0') != to.Time.PadLeft(5, '0')) continue;
+
+                    // A single agenda row can represent multiple UTC starts on the day clocks roll back.
+                    string key = RowKey(edit.Value);
+                    entries.AddRange(starts.Select(start => Entry(key, start)));
+                }
+            Write(after, source, zoneId, entries);
         }
 
         private static bool Write(AgendaSyncSnapshot agenda, AgendaReminderSource source, string zoneId, IEnumerable<string> entries)

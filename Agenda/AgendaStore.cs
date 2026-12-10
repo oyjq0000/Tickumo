@@ -768,8 +768,8 @@ namespace ChinaClock
                 List<string> next = MergeManagerEdits(raw, edits, out conflicts);
                 var changedRows = ChangedManagerRows(raw, edits);
                 if (changedRows.Count == 0 && next.SequenceEqual(raw)) return null;
-                return SaveEdit(snapshot, next, changedRows,
-                    written => AgendaEditEvidence.RecordManagerEdits(binding, raw, next, edits, written))
+                var replacements = AgendaEditEvidence.FindManagerReplacements(raw, next, edits);
+                return SaveEdit(snapshot, next, changedRows, replacements, binding)
                     ? null : "写盘失败，原文件未改动。";
             }
         }
@@ -794,7 +794,7 @@ namespace ChinaClock
         }
 
         private static bool SaveEdit(AgendaSyncSnapshot before, List<string> next, HashSet<string> changedRows,
-            Action<AgendaSyncSnapshot> recordManagerEdits = null)
+            List<KeyValuePair<string, string>> replacements = null, string feishuBinding = null)
         {
             lock (CacheGate)
             {
@@ -805,8 +805,10 @@ namespace ChinaClock
                 try
                 {
                     written = AgendaReminderTimes.CaptureWrite(next);
-                    if (written != null && recordManagerEdits != null) recordManagerEdits(written);
-                    AgendaReminderTimes.Preserve(before, written, AgendaReminderSource.Current(), MainClock.Zone.Id, changedRows);
+                    if (written != null && feishuBinding != null)
+                        AgendaEditEvidence.RecordManagerEdits(feishuBinding, replacements, written);
+                    AgendaReminderTimes.Preserve(before, written, AgendaReminderSource.Current(), MainClock.Zone.Id,
+                        changedRows, replacements);
                 }
                 finally { RecordChange(written == null ? null : written.FileVersion); }
                 return true;

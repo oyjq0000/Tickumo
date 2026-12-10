@@ -13,30 +13,43 @@ namespace ChinaClock
         private const string Header = "# Tickumo agenda edits v1";
         private static readonly string PathName = Path.Combine(AgendaStore.DataDir, "agenda-sync-edits.txt");
 
-        internal static void RecordManagerEdits(string binding, IList<string> before, IList<string> after,
-            List<AgendaStore.ManagerEdit> edits, AgendaSyncSnapshot written)
+        internal static List<KeyValuePair<string, string>> FindManagerReplacements(IList<string> before,
+            IList<string> after, List<AgendaStore.ManagerEdit> edits)
         {
-            if (!written.HasVerifiedIdentity || binding.Length == 0 || edits == null || binding != CalendarSync.FeishuBinding)
+            var replacements = new List<KeyValuePair<string, string>>();
+            if (edits == null) return replacements;
+
+            var touched = edits.Where(edit => edit != null && edit.OrigLine != null)
+                .GroupBy(edit => AgendaStore.CanonicalLine(edit.OrigLine), StringComparer.Ordinal).ToList();
+            if (touched.Count == 0) return replacements;
+            var oldCounts = Counts(before);
+            var newCounts = Counts(after);
+            var originals = new HashSet<string>(before.Select(row => row.Trim()), StringComparer.Ordinal);
+            foreach (var group in touched)
+            {
+                if (group.Count() != 1) continue;
+                AgendaStore.ManagerEdit edit = group.Single();
+                if (edit.Item == null || !originals.Contains(edit.OrigLine)) continue;
+                string from = group.Key;
+                string to = AgendaStore.CanonicalLine(AgendaStore.BuildLine(edit.Item));
+                int count;
+                // Require a one-to-one edit. If only the spelling of the row changes,
+                // its canonical identity can stay the same.
+                if (oldCounts.TryGetValue(from, out count) && count == 1 && newCounts.TryGetValue(to, out count) && count == 1
+                    && (from == to || (!newCounts.ContainsKey(from) && !oldCounts.ContainsKey(to))))
+                    replacements.Add(new KeyValuePair<string, string>(from, to));
+            }
+            return replacements;
+        }
+
+        internal static void RecordManagerEdits(string binding, List<KeyValuePair<string, string>> replacements,
+            AgendaSyncSnapshot written)
+        {
+            if (!written.HasVerifiedIdentity || binding.Length == 0 || binding != CalendarSync.FeishuBinding)
                 return;
             try
             {
-                var oldCounts = Counts(before);
-                var newCounts = Counts(after);
-                var touched = edits.Where(edit => edit != null && edit.OrigLine != null)
-                    .GroupBy(edit => AgendaStore.CanonicalLine(edit.OrigLine), StringComparer.Ordinal);
-                var candidates = new List<KeyValuePair<string, string>>();
-                foreach (var group in touched)
-                {
-                    if (group.Count() != 1) continue;
-                    AgendaStore.ManagerEdit edit = group.Single();
-                    if (edit.Item == null || !before.Any(row => row.Trim() == edit.OrigLine)) continue;
-                    string from = group.Key;
-                    string to = AgendaStore.CanonicalLine(AgendaStore.BuildLine(edit.Item));
-                    int n;
-                    if (from != to && oldCounts.TryGetValue(from, out n) && n == 1 && !newCounts.ContainsKey(from)
-                        && !oldCounts.ContainsKey(to) && newCounts.TryGetValue(to, out n) && n == 1)
-                        candidates.Add(new KeyValuePair<string, string>(from, to));
-                }
+                var candidates = replacements.Where(pair => pair.Key != pair.Value).ToList();
                 if (candidates.Count == 0) { LocalDataFile.DeleteTemp(PathName); return; }
                 written.VerifyCurrent();
                 if (binding != CalendarSync.FeishuBinding) return;

@@ -187,6 +187,7 @@ namespace ChinaClock
                 TestTimeZones(report);
                 TestFutureYearly(report);
                 TestFoldReminders(service, client, report);
+                TestOfflineManagerReminderEdits(service, client, report);
                 service.VerifyHealthy();
             }
         }
@@ -417,6 +418,68 @@ namespace ChinaClock
             Check(report, "R12 外部复制保留同样字节和写入时间时，旧来源记录仍失效",
                 external && copied && AgendaSyncSnapshot.Read().Fingerprint != provenance
                 && notices.Count(text => text == "回拨实例") == 1);
+        }
+
+        private static void TestOfflineManagerReminderEdits(DavFixture service, CalDavClient client, List<string> report)
+        {
+            service.Offline = false;
+            service.ClearEvents();
+            TimeZoneInfo pacific = TimeZoneInfo.FindSystemTimeZoneById("Pacific Standard Time");
+            Settings.MainTzFollowSystem = false;
+            Settings.MainTzId = pacific.Id;
+            CalDavCalendar calendar = client.CreateCalendar(Brand.DisplayName);
+            var profile = CalDavSync.SaveProfile(new CalDavProfile(service.Endpoint, Account, DpCred.Protect(Password), "", calendar.Url, pacific.Id));
+            const string single = "2027-11-07|01:30 第二次", shared = "2027-11-07|01:30 两个实例";
+            const string singleRenamed = "2027-11-07|01:30 第二次已改名", sharedRenamed = "2027-11-07|01:30 两个实例已改名";
+            WriteAgenda(new[] { single, shared });
+            service.SetEvent("single.ics", FoldBody("single", "第二次", "093000", "093500"));
+            service.SetEvent("first.ics", FoldBody("first", "两个实例", "083000", "083500"));
+            service.SetEvent("second.ics", FoldBody("second", "两个实例", "093000", "093500"));
+            CalDavRunResult synced = CalDavSync.SyncNow(null);
+            if (!synced.Message.Contains("已同步") || !File.Exists(profile.StatePath + ".reminder-times"))
+                throw new InvalidOperationException("离线改名场景初始化失败：" + synced.Message);
+            service.Offline = true;
+            string error = AgendaStore.SaveManagerEdits(new List<AgendaStore.ManagerEdit>
+            {
+                new AgendaStore.ManagerEdit { OrigLine = single, Item = AgendaStore.ParseLine(singleRenamed) },
+                new AgendaStore.ManagerEdit { OrigLine = shared, Item = AgendaStore.ParseLine(sharedRenamed) }
+            });
+            AgendaStore.Reload();
+            var notices = new List<string>();
+            ReminderSchedule schedule = ReminderAuditTests.Schedule(notices);
+            var first = new DateTime(2027, 11, 7, 8, 30, 0, DateTimeKind.Utc);
+            var second = first.AddHours(1);
+            schedule.Check(first, pacific, 0);
+            string[] atFirst = notices.ToArray();
+            schedule.Check(second.AddSeconds(-1), pacific, 0);
+            bool quiet = notices.SequenceEqual(atFirst);
+            schedule.Check(second, pacific, 0);
+            schedule.Check(second.AddSeconds(15), pacific, 0);
+            Check(report, "离线改名后重读，仅对应第二次 01:30 的事件在 09:30Z 提醒一次"
+                + "（第一次通知：" + string.Join(", ", atFirst) + "，全部：" + string.Join(", ", notices) + "）",
+                error == null && quiet && AgendaEquals(singleRenamed, sharedRenamed)
+                && !atFirst.Contains("第二次已改名") && notices.Count(text => text == "第二次已改名") == 1);
+            Check(report, "一个本地行对应两个远端起点时，管理器改名保留完整时刻集合",
+                atFirst.Count(text => text == "两个实例已改名") == 1 && notices.Count(text => text == "两个实例已改名") == 2);
+
+            const string retimed = "2027-11-07|01:45 第二次已改名";
+            string retimeError = AgendaStore.SaveManagerEdits(new List<AgendaStore.ManagerEdit>
+            {
+                new AgendaStore.ManagerEdit { OrigLine = singleRenamed, Item = AgendaStore.ParseLine(retimed) }
+            });
+            string resetError = AgendaStore.SaveManagerEdits(new List<AgendaStore.ManagerEdit>
+            {
+                new AgendaStore.ManagerEdit { OrigLine = retimed, Item = AgendaStore.ParseLine(singleRenamed) }
+            });
+            AgendaStore.Reload();
+            notices.Clear();
+            schedule = ReminderAuditTests.Schedule(notices);
+            schedule.Check(first, pacific, 0);
+            bool usedLocal = notices.Count(text => text == "第二次已改名") == 1;
+            schedule.Check(second, pacific, 0);
+            Check(report, "实际改时后再改回原时间，重新使用本地时刻，其他事件仍保留远端起点",
+                retimeError == null && resetError == null && usedLocal && notices.Count(text => text == "第二次已改名") == 1
+                && notices.Count(text => text == "两个实例已改名") == 2);
         }
 
         private static string FoldBody(string id, string title, string start, string end)
