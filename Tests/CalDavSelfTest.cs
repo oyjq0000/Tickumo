@@ -29,6 +29,7 @@ namespace ChinaClock
             {
                 Directory.CreateDirectory(directory);
                 Environment.SetEnvironmentVariable("CHINA_CLOCK_DATA_DIR", directory);
+                AgendaFileLock.IsolateSelfTest();
                 RunScenarios(directory, report);
                 report.Add("RESULT: ALL PASS (" + report.Count.ToString(CultureInfo.InvariantCulture) + " checks)");
             }

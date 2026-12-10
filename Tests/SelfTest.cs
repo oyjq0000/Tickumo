@@ -750,7 +750,7 @@ namespace ChinaClock
                 && ik1 != FeishuApi.IdemKey("cal1", "2026-12-02|B")
                 && ik1 != FeishuApi.IdemKey("cal2", "2026-12-01|A"), "");
             // 状态文件：往返 + 换日历作废 + 不可管理占位保留
-            string stTmp = Path.Combine(Path.GetTempPath(), "chinaclock-selftest-calstate.txt");
+            string stTmp = Path.Combine(Path.GetTempPath(), "chinaclock-selftest-calstate-" + Guid.NewGuid().ToString("N") + ".txt");
             var stIn = new Dictionary<string, string>();
             stIn["e1"] = "每年 05-20|纪念";
             stIn["e2"] = "";
@@ -989,7 +989,7 @@ namespace ChinaClock
             // S01 卡片保存的基线三方合并：只删"用户见过且改完不要了"的行，
             // 窗口打开期间的外部同日新增必须保留
             {
-                string agendaDirT3 = Path.Combine(Path.GetTempPath(), "chinaclock-selftest-s01");
+                string agendaDirT3 = Path.Combine(Path.GetTempPath(), "chinaclock-selftest-s01-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(agendaDirT3);
                 string agendaFileT3 = Path.Combine(agendaDirT3, "agenda.txt");
                 File.WriteAllLines(agendaFileT3, new[] { "# 头", "2026-12-01|15:00 A" });

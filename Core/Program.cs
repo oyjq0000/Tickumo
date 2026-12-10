@@ -50,6 +50,7 @@ namespace ChinaClock
         {
             if (Array.IndexOf(a, "--selftest") >= 0)
             {
+                AgendaFileLock.IsolateSelfTest();
                 SelfTest.Run();
                 return;
             }

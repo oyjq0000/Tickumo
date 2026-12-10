@@ -33,7 +33,12 @@ internal static class Program
 
     static int Main(string[] args)
     {
-        if (Array.IndexOf(args, "--selftest") >= 0) { BridgeSelfTest.Run(); return 0; }
+        if (Array.IndexOf(args, "--selftest") >= 0)
+        {
+            AgendaFileLock.IsolateSelfTest();
+            BridgeSelfTest.Run();
+            return 0;
+        }
         return Serve();
     }
 
@@ -1382,7 +1387,7 @@ internal static class Program
             Check(ref fails, "tools/list 字面量可解析且=6工具", ((List<object>)AgendaTools.Descriptors()).Count == 6, "");
 
             // ---- 数据目录环境变量覆盖 ----
-            string tmp = Path.Combine(Path.GetTempPath(), "chinaclock-mcp-selftest");
+            string tmp = Path.Combine(Path.GetTempPath(), "chinaclock-mcp-selftest-" + Guid.NewGuid().ToString("N"));
             Environment.SetEnvironmentVariable("CHINA_CLOCK_DATA_DIR", tmp);
             Check(ref fails, "数据目录 env 覆盖", AgendaCore.AgendaPath() == Path.Combine(tmp, "agenda.txt"), AgendaCore.AgendaPath());
 
@@ -1464,7 +1469,7 @@ internal static class Program
             Check(ref fails, "delete query 唯一命中执行", w17.Contains("已删除 1 条") && w17.Contains("2027-04-01|晨会站会"), w17);
             Check(ref fails, "写后文件仍整体可解析", AgendaCore.LoadAll().Count >= 3
                 && AgendaCore.ReadRawLines().Contains("# 日程备忘"), "");
-            string tmp2 = Path.Combine(Path.GetTempPath(), "chinaclock-mcp-selftest-fresh");
+            string tmp2 = tmp + "-fresh";
             Environment.SetEnvironmentVariable("CHINA_CLOCK_DATA_DIR", tmp2);
             string w18 = AgendaTools.CallText("agenda_add", Multi("date", "2027-07-01", "text", "首条"));
             List<string> freshLines = AgendaCore.ReadRawLines();
@@ -1498,7 +1503,7 @@ internal static class Program
             }
 
             // T02：独占锁下读取失败返回 null，add 中止且原文件不被覆盖
-            string tmp3 = Path.Combine(Path.GetTempPath(), "chinaclock-mcp-selftest-lock");
+            string tmp3 = tmp + "-lock";
             Directory.CreateDirectory(tmp3);
             Environment.SetEnvironmentVariable("CHINA_CLOCK_DATA_DIR", tmp3);
             File.WriteAllLines(Path.Combine(tmp3, "agenda.txt"), new[] { "# 日程备忘", "2026-12-01|站会" });
@@ -1564,7 +1569,7 @@ internal static class Program
                 System.Threading.Mutex held = null;
                 System.Threading.Thread holder = new System.Threading.Thread(new System.Threading.ThreadStart(delegate
                 {
-                    held = new System.Threading.Mutex(false, "Local\\ChinaClock_AgendaFile");
+                    held = new System.Threading.Mutex(false, AgendaFileLock.Name);
                     if (held.WaitOne(3000)) { System.Threading.Thread.Sleep(4500); try { held.ReleaseMutex(); } catch { } }
                     if (held != null) held.Dispose();
                 }));
@@ -1584,16 +1589,28 @@ internal static class Program
             // WaitOne 抛异常但锁已授予本线程——必须按"已持有"处理并释放，
             // 否则锁泄漏、后续写入全被堵死
             {
-                System.Threading.Mutex ab = new System.Threading.Mutex(false, "Local\\ChinaClock_AgendaFile");
-                bool gotAb = ab.WaitOne(0);
-                Check(ref fails, "S05 测试锁可获取", gotAb, "");
-                // 模拟持有者异常退出：释放但不通知（模拟 Abandoned）
-                try { ab.ReleaseMutex(); } catch { }
-                ab.Dispose();
-                File.WriteAllLines(Path.Combine(tmp3, "agenda.txt"), new[] { "# 日程备忘", "2026-12-01|站会" });
-                string afterAbandon = AgendaTools.CallText("agenda_add", Multi("date", "2027-10-01", "text", "接管后写入"));
-                Check(ref fails, "S05 锁异常退出后仍可写入（未泄漏）",
-                    afterAbandon.Contains("已写入") || afterAbandon.Contains("正被其他写入方占用"), afterAbandon);
+                using (var ab = new System.Threading.Mutex(false, AgendaFileLock.Name))
+                {
+                    bool acquired = false;
+                    var owner = new System.Threading.Thread(delegate() { acquired = ab.WaitOne(500); });
+                    owner.Start();
+                    owner.Join();
+                    Check(ref fails, "S05 测试锁可获取", acquired, "");
+                    // The owner exits without releasing the mutex. The next
+                    // writer must take ownership and then release it normally.
+                    File.WriteAllLines(Path.Combine(tmp3, "agenda.txt"), new[] { "# 日程备忘", "2026-12-01|站会" });
+                    string afterAbandon = AgendaTools.CallText("agenda_add", Multi("date", "2027-10-01", "text", "接管后写入"));
+                    bool released = false;
+                    var nextOwner = new System.Threading.Thread(delegate()
+                    {
+                        released = ab.WaitOne(500);
+                        if (released) ab.ReleaseMutex();
+                    });
+                    nextOwner.Start();
+                    nextOwner.Join();
+                    Check(ref fails, "S05 锁异常退出后仍可写入（未泄漏）",
+                        afterAbandon.Contains("已写入") && released, afterAbandon);
+                }
             }
 
             // 复审小项：跨天把开始日期移过原结束日期 → 报错要求显式确认，不再静默清空

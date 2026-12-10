@@ -1,9 +1,9 @@
 ﻿# MCP bridge 协议回环测试：真实以 stdio 子进程拉起 ChinaClockMcpBridge.exe，
 # 逐条发 JSON-RPC（行分帧 UTF-8），校验 initialize/tools/list/tools/call/错误处理/EOF。
 # 用法：powershell -File mcp-bridge-test.ps1（需先编译出 ChinaClockMcpBridge.exe）
+param([string]$ExePath = (Join-Path $PSScriptRoot 'ChinaClockMcpBridge.exe'))
 $ErrorActionPreference = 'Stop'
-$dir = $PSScriptRoot
-$exe = Join-Path $dir 'ChinaClockMcpBridge.exe'
+$exe = [IO.Path]::GetFullPath($ExePath)
 if (-not (Test-Path $exe)) { throw 'ChinaClockMcpBridge.exe 不存在，请先编译' }
 
 # ---- 临时数据目录（env 覆盖，不碰真实 %APPDATA%）----
@@ -15,12 +15,11 @@ $cdDate = (Get-Date).Date.AddDays(300).ToString('yyyy-MM-dd')
   '2026-12-01|15:00 发布评审',
   ('countdown ' + $cdDate + '|高考'),
   'lunar 08-15|妈妈生日'))
-$env:CHINA_CLOCK_DATA_DIR = $tmp
-
 # ---- 拉起 bridge（stdin/stdout 重定向，显式 UTF-8）----
 $si = New-Object System.Diagnostics.ProcessStartInfo
 $si.FileName = $exe
 $si.UseShellExecute = $false
+$si.EnvironmentVariables['CHINA_CLOCK_DATA_DIR'] = $tmp
 $si.RedirectStandardInput = $true
 $si.RedirectStandardOutput = $true
 $si.RedirectStandardError = $true
@@ -151,6 +150,5 @@ Check 'EOF 正常退出 ExitCode=0' ($p.HasExited -and $p.ExitCode -eq 0) ('Exit
 
 Unregister-Event -SourceIdentifier ($p.Id.ToString()) -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
-Remove-Item Env:CHINA_CLOCK_DATA_DIR -ErrorAction SilentlyContinue
 
 Write-Output ('RESULT: ' + ($(if ($script:fail -eq 0) { 'ALL PASS' } else { "$($script:fail) FAILED" })) + " ($($script:pass) checks)")

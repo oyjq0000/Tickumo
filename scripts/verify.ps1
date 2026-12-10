@@ -86,25 +86,24 @@ try {
         Write-Host 'ICO bytes differ by renderer environment (expected); frame structure matches.'
     }
 
-    & (Join-Path $PSScriptRoot 'build.ps1') -IconPath $iconPath
-    $mainExe = Join-Path $repoRoot 'TaskbarChinaClock.exe'
-    $bridgeExe = Join-Path $repoRoot 'ChinaClockMcpBridge.exe'
-    Copy-Item -LiteralPath $mainExe, $bridgeExe -Destination $ArtifactDirectory -Force
+    & (Join-Path $PSScriptRoot 'build.ps1') -OutputDirectory $ArtifactDirectory -IconPath $iconPath
+    $mainExe = Join-Path $ArtifactDirectory 'TaskbarChinaClock.exe'
+    $bridgeExe = Join-Path $ArtifactDirectory 'ChinaClockMcpBridge.exe'
 
     # The GUI executable returns immediately to a shell unless explicitly waited for.
     # Remove any old report so a crash cannot reuse a previous successful result.
-    $mainReportPath = Join-Path $repoRoot 'selftest-result.txt'
+    $mainReportPath = Join-Path $ArtifactDirectory 'selftest-result.txt'
     if (Test-Path -LiteralPath $mainReportPath) { Remove-Item -LiteralPath $mainReportPath -Force }
-    $mainTest = Start-Process -FilePath $mainExe -ArgumentList '--selftest' -Wait -PassThru
+    $mainTest = Start-Process -FilePath $mainExe -ArgumentList '--selftest' -WindowStyle Hidden -Wait -PassThru
     if (-not (Test-Path -LiteralPath $mainReportPath)) { throw 'Main self-test did not write a result.' }
     $mainReport = [IO.File]::ReadAllText($mainReportPath, [Text.Encoding]::UTF8)
     Save-Report 'main-selftest.txt' $mainReport
     if ($mainTest.ExitCode -ne 0) { throw ('Main self-test exited with code ' + $mainTest.ExitCode) }
     Assert-PassingReport 'Main self-test' $mainReport 260
 
-    $davReportPath = Join-Path $repoRoot 'caldav-selftest-result.txt'
+    $davReportPath = Join-Path $ArtifactDirectory 'caldav-selftest-result.txt'
     if (Test-Path -LiteralPath $davReportPath) { Remove-Item -LiteralPath $davReportPath -Force }
-    $davTest = Start-Process -FilePath $mainExe -ArgumentList '--caldav-selftest' -Wait -PassThru
+    $davTest = Start-Process -FilePath $mainExe -ArgumentList '--caldav-selftest' -WindowStyle Hidden -Wait -PassThru
     if (-not (Test-Path -LiteralPath $davReportPath)) { throw 'CalDAV self-test did not write a result.' }
     $davReport = [IO.File]::ReadAllText($davReportPath, [Text.Encoding]::UTF8)
     Save-Report 'caldav-selftest.txt' $davReport
@@ -121,7 +120,7 @@ try {
 
     # The protocol script owns a temporary agenda directory, never the user's data.
     # It also reports failures as text rather than setting a failing exit code.
-    $protocolLines = @(& (Join-Path $repoRoot 'mcp-bridge-test.ps1'))
+    $protocolLines = @(& (Join-Path $repoRoot 'mcp-bridge-test.ps1') -ExePath $bridgeExe)
     $protocolReport = $protocolLines -join [Environment]::NewLine
     Save-Report 'mcp-protocol-test.txt' $protocolReport
     Assert-PassingReport 'MCP protocol test' $protocolReport 26
