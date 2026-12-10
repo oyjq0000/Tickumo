@@ -111,6 +111,11 @@ namespace ChinaClock
             Icon = AppIcon.Shared;          // Alt-Tab 处显示品牌图标
 
             Settings.Load(); // 全局设置（settings.ini）
+            CalDavSync.Initialize();
+            CalDavSync.ApplyUi = delegate
+            {
+                if (_panel != null && !_panel.IsDisposed) _panel.RefreshAgenda();
+            };
             // 飞书同步（B10）UI 钩子：气泡走 ShowReminder（自动记录通知日志），
             // 日程变更后重载缓存并刷新面板（面板开着时重开一次即生效）
             FeishuSync.Notify = delegate(string title, string text) { ShowReminder(title, text); };
@@ -137,7 +142,7 @@ namespace ChinaClock
                 if (!TaskbarLayout.PretendDock.HasValue) ReprobeAsync(false); // 失败自动重试/定期刷新
             };
             _bgTimer.Interval = 15000;
-            _bgTimer.Tick += delegate { SampleBackgroundAsync(); MaybeDailyFetch(); AgendaStore.CheckExternalChange(); CheckReminders(); FeishuSync.MaybePoll(this); };
+            _bgTimer.Tick += delegate { SampleBackgroundAsync(); MaybeDailyFetch(); AgendaStore.CheckExternalChange(); CheckReminders(); CalendarSync.MaybePoll(this); };
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -1392,6 +1397,7 @@ namespace ChinaClock
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            CalDavSync.ApplyUi = null;
             _uiTimer.Stop();
             _fitTimer.Stop();
             _bgTimer.Stop();

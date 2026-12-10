@@ -291,7 +291,7 @@ namespace ChinaClock
             {
                 string err = AgendaStore.SaveManagerEdits(edits);
                 if (err != null) { MessageBox.Show(err, "日程管理"); return; }
-                FeishuSync.PushSoon();
+                CalendarSync.PushSoon();
             }
             ReloadRows();
             RebuildList();

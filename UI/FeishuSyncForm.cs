@@ -280,8 +280,11 @@ namespace ChinaClock
                 // Paused 主按钮 = 开启自动同步（纯本地开关，即时生效）；[立即同步] 保留为次按钮
                 x = AddBtn("开启自动同步", 112, true, x, y, delegate
                 {
-                    Settings.FeishuEnabled = true;
-                    Settings.Save();
+                    if (!CalendarSync.SetFeishuAutomatic(true))
+                    {
+                        SetFeedback(CalendarSync.CalDavActive, -1);
+                        return;
+                    }
                     SetFeedback("已开启自动同步", 1);
                     BeginInvoke((MethodInvoker)delegate { if (!IsDisposed) Rebuild(); });
                 });
@@ -349,8 +352,12 @@ namespace ChinaClock
             cb.CheckedChanged += delegate
             {
                 if (_building) return;
-                Settings.FeishuEnabled = cb.Checked;
-                Settings.Save();
+                if (!CalendarSync.SetFeishuAutomatic(cb.Checked))
+                {
+                    SetFeedback(CalendarSync.CalDavActive, -1);
+                    BeginInvoke((MethodInvoker)delegate { if (!IsDisposed) Rebuild(); });
+                    return;
+                }
                 SetFeedback(cb.Checked ? "已开启自动同步" : "已暂停自动同步", cb.Checked ? 1 : 0);
                 BeginInvoke((MethodInvoker)delegate { if (!IsDisposed) Rebuild(); }); // 状态卡片立即切换
             };

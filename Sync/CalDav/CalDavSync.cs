@@ -1,0 +1,186 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace ChinaClock
+{
+    internal sealed class CalDavRunResult
+    {
+        public string Message;
+        public string GuardApproval;
+        public bool Changed;
+    }
+
+    internal static class CalDavSync
+    {
+        private static int _running;
+        private static int _due;
+        private static long _lastPoll;
+        private static volatile string _status = "";
+        internal static Action ApplyUi;
+
+        internal static string Status
+        {
+            get
+            {
+                if (_status.Length > 0) return _status;
+                if (Settings.CalDav.IsConfigured) return "已配置 CalDAV，等待同步";
+                return "订阅 iCloud 日历，或同步专用「刻豆」日历";
+            }
+        }
+
+        internal static void Initialize()
+        {
+            CalDavSubscription.Load(Settings.CalDav, MainClock.Zone);
+        }
+
+        internal static void PushSoon()
+        {
+            if (CalendarSync.UseCalDavWriter) Interlocked.Exchange(ref _due, 1);
+        }
+
+        internal static void MaybePoll(ClockForm clock)
+        {
+            CalDavProfile profile = Settings.CalDav;
+            if (!profile.HasSubscription && !CalendarSync.UseCalDavWriter) return;
+            if (Volatile.Read(ref _running) != 0) return;
+            if (Volatile.Read(ref _due) == 0 &&
+                DateTime.UtcNow.Ticks - Interlocked.Read(ref _lastPoll) < TimeSpan.FromMinutes(5).Ticks) return;
+            if (Interlocked.CompareExchange(ref _running, 1, 0) != 0) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                CalDavRunResult result = Run(profile, null);
+                if (!result.Changed) return;
+                try { clock.BeginInvoke((MethodInvoker)delegate { if (ApplyUi != null) ApplyUi(); }); }
+                catch (InvalidOperationException) { }
+            });
+        }
+
+        internal static CalDavRunResult SyncNow(string approval)
+        {
+            if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
+                return new CalDavRunResult { Message = "后台同步正在运行，请稍后重试。" };
+            return Run(Settings.CalDav, approval);
+        }
+
+        internal static CalDavProfile SaveProfile(CalDavProfile profile)
+        {
+            lock (CalendarSync.WriteGate)
+            lock (CalendarSync.SelectionGate)
+            {
+                if (profile.Writes && Settings.FeishuEnabled) throw new InvalidOperationException(CalendarSync.FeishuActive);
+                if (profile.Writes)
+                {
+                    string pinned = CalendarSyncState.ReadContext(profile.StatePath, profile.Binding(profile.WriteUrl));
+                    if (pinned.Length > 0 && pinned != profile.WriteZoneId)
+                        profile = new CalDavProfile(profile.Endpoint, profile.Account, profile.PasswordEnc,
+                            profile.SubscriptionUrl, profile.WriteUrl, pinned);
+                }
+                CalDavProfile old = Settings.CalDav;
+                Settings.CalDav = profile;
+                if (!Settings.TrySave())
+                {
+                    Settings.CalDav = old;
+                    throw new IOException("无法保存 CalDAV 设置。");
+                }
+                _status = "";
+                Initialize();
+                Interlocked.Exchange(ref _lastPoll, 0);
+                return profile;
+            }
+        }
+
+        internal static CalDavClient Client(CalDavProfile profile, string password = null)
+        {
+            string secret = string.IsNullOrEmpty(password) ? DpCred.Unprotect(profile.PasswordEnc) : password;
+            if (string.IsNullOrEmpty(secret))
+                throw new InvalidOperationException("已保存的 CalDAV 密码无法解密，请重新填写。");
+            return new CalDavClient(profile.Endpoint, profile.Account, secret);
+        }
+
+        private static CalDavRunResult Run(CalDavProfile profile, string approval)
+        {
+            var result = new CalDavRunResult();
+            var messages = new List<string>();
+            Interlocked.Exchange(ref _due, 0);
+            Interlocked.Exchange(ref _lastPoll, DateTime.UtcNow.Ticks);
+            try
+            {
+                if (!profile.IsConfigured) throw new InvalidOperationException("请先保存 CalDAV 配置。");
+                var client = Client(profile);
+                Dictionary<string, CalendarSyncEntry> synced = null;
+                if (profile.Writes)
+                {
+                    try
+                    {
+                        lock (CalendarSync.WriteGate)
+                        {
+                            if (!ReferenceEquals(profile, Settings.CalDav))
+                                throw new InvalidOperationException("连接已更改，请重新同步。");
+                            if (!CalendarSync.UseCalDavWriter) throw new InvalidOperationException(CalendarSync.FeishuActive);
+                            var zone = TimeZoneInfo.FindSystemTimeZoneById(profile.WriteZoneId);
+                            string binding = profile.Binding(profile.WriteUrl);
+                            messages.Add(CalendarSyncRound.Run(new CalDavAdapter(client, profile.WriteUrl, zone), profile.StatePath,
+                                binding, approval, out result.Changed, out synced, profile.WriteZoneId));
+                        }
+                    }
+                    catch (CalendarDeleteGuardException ex)
+                    {
+                        result.GuardApproval = ex.Approval;
+                        messages.Add(ex.Message);
+                    }
+                    catch (Exception ex) { synced = null; messages.Add(Failure("双向同步", ex)); }
+                }
+                if (synced != null && ReferenceEquals(profile, Settings.CalDav))
+                {
+                    var protectedUids = new HashSet<string>(synced.Where(row => row.Value.Line.Length == 0)
+                        .Select(row => row.Key), StringComparer.Ordinal);
+                    try
+                    {
+                        if (CalDavSubscription.Refresh(client, profile, MainClock.Zone, protectedUids)) result.Changed = true;
+                    }
+                    catch (Exception ex) { messages.Add(Failure("远端只读事件刷新", ex)); }
+                }
+                if (profile.HasSubscription && ReferenceEquals(profile, Settings.CalDav))
+                {
+                    try
+                    {
+                        if (CalDavSubscription.Refresh(client, profile, MainClock.Zone)) result.Changed = true;
+                        messages.Add("订阅已刷新");
+                    }
+                    catch (Exception ex) { messages.Add(Failure("订阅刷新", ex)); }
+                }
+                if (messages.Count == 0) messages.Add("请选择订阅或同步日历。");
+            }
+            catch (Exception ex) { messages.Add(Failure("CalDAV", ex)); }
+            finally { Interlocked.Exchange(ref _running, 0); }
+
+            result.Message = string.Join("  ", messages.ToArray());
+            if (ReferenceEquals(profile, Settings.CalDav))
+                _status = DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture) + "  " + result.Message;
+            return result;
+        }
+
+        internal static string Failure(string operation, Exception ex)
+        {
+            var dav = ex as CalDavException;
+            if (dav != null)
+            {
+                if (dav.StatusCode == 401) return operation + "失败：账号或应用专用密码无效。";
+                if (dav.StatusCode == 412 || dav.StatusCode == 409)
+                    return operation + "遇到远端版本冲突，已保留本地日程，稍后会重新对账。";
+            }
+            // The transport uses fixed diagnostic messages (no credentials or HTTP response body).
+            if (dav != null || ex is InvalidOperationException || ex is InvalidDataException)
+                return operation + "失败：" + ex.Message;
+            if (ex is FormatException) return operation + "失败：远端日历包含无法读取的事件。";
+            if (ex is TimeZoneNotFoundException) return operation + "失败：同步时区不可用。";
+            if (ex is IOException || ex is UnauthorizedAccessException) return operation + "失败：本地文件无法读写。";
+            return operation + "失败，请稍后重试。";
+        }
+    }
+}

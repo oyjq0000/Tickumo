@@ -743,6 +743,14 @@ namespace ChinaClock
                 }
                 catch (Exception ex) { MessageBox.Show("打开飞书同步失败：" + ex.Message, Brand.DisplayName); }
             };
+
+            RoundButton dav = NewButton("CalDAV…", Scale(116), false);
+            Label davStatus = AddRow("CalDAV · iCloud", CalDavSync.Status, dav, false);
+            dav.Click += delegate
+            {
+                using (var form = new CalDavForm()) form.ShowDialog(this);
+                if (!davStatus.IsDisposed) davStatus.Text = CalDavSync.Status;
+            };
         }
 
         // U5：设置页「飞书同步」行的状态摘要（与弹窗头部同一 DeriveState/StatusSummary）
@@ -804,10 +812,10 @@ namespace ChinaClock
             };
 
             RoundButton reset = NewButton("恢复默认设置", Scale(120), false);
-            AddRow("恢复默认设置", "仅重置设置项；日程、节假日与飞书同步配置不受影响", reset, true);
+            AddRow("恢复默认设置", "仅重置设置项；保留日程、节假日与同步配置", reset, true);
             reset.Click += delegate
             {
-                if (MessageBox.Show("恢复默认设置？\n日程、节假日与飞书同步配置不受影响。", Brand.DisplayName,
+                if (MessageBox.Show("恢复默认设置？\n日程、节假日与同步配置会保留。", Brand.DisplayName,
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                 Settings.ResetToDefaults();
                 if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();

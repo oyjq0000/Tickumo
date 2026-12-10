@@ -167,15 +167,18 @@ namespace ChinaClock
         // F2：所有 fatal 返回统一经 SetFatal 持久化错误状态，成功路径清空之
         public static string SyncOnce(out bool changed, out bool fatal)
         {
-            lock (_syncLock) { return SyncOnceInner(out changed, out fatal); }
+            lock (CalendarSync.WriteGate) { return SyncOnceInner(out changed, out fatal); }
         }
-
-        private static readonly object _syncLock = new object();
 
         private static string SyncOnceInner(out bool changed, out bool fatal)
         {
             changed = false;
             fatal = false;
+            if (CalendarSync.UseCalDavWriter)
+            {
+                fatal = true;
+                return CalendarSync.CalDavActive;
+            }
             if (Settings.FeishuCalId.Length == 0)
             {
                 // F2：配置缺失也是 fatal，落持久化错误状态（分类显式 Other——此时没有
@@ -357,6 +360,20 @@ namespace ChinaClock
         // 任何一步失败都不改动 Feishu* 设置——不再出现"错 Secret 覆盖正确凭据"
         public static FeishuOutcome Connect(string appId, string secret, string mobile, bool allowCreate)
         {
+            lock (CalendarSync.WriteGate)
+            {
+                if (CalendarSync.UseCalDavWriter) return WriterUnavailable();
+                return ConnectInner(appId, secret, mobile, allowCreate);
+            }
+        }
+
+        private static FeishuOutcome WriterUnavailable()
+        {
+            return new FeishuOutcome { Message = CalendarSync.CalDavActive, Kind = FeishuErrorKind.Other };
+        }
+
+        private static FeishuOutcome ConnectInner(string appId, string secret, string mobile, bool allowCreate)
+        {
             if (appId == null || appId.Trim().Length == 0) return OutcomeFail(FeishuErrorKind.Other, "App ID 不能为空");
             bool hasNewSecret = secret != null && secret.Length > 0;
             if (!hasNewSecret && Settings.FeishuSecretEnc.Length == 0) return OutcomeFail(FeishuErrorKind.Other, "App Secret 不能为空");
@@ -461,6 +478,15 @@ namespace ChinaClock
 
         public static FeishuOutcome Repair()
         {
+            lock (CalendarSync.WriteGate)
+            {
+                if (CalendarSync.UseCalDavWriter) return WriterUnavailable();
+                return RepairInner();
+            }
+        }
+
+        private static FeishuOutcome RepairInner()
+        {
             if (Settings.FeishuAppId.Length == 0 || Settings.FeishuSecretEnc.Length == 0)
                 return RepairFail(FeishuErrorKind.Credential, "尚未保存飞书凭据，请先在设置中完成连接");
             if (Settings.FeishuCalId.Length == 0)
@@ -484,10 +510,14 @@ namespace ChinaClock
         // 省去界面自行拼 (changed, fatal) 状态。须在后台线程调用
         public static FeishuOutcome SyncNow()
         {
-            bool changed, fatal;
-            string msg = SyncOnce(out changed, out fatal);
-            if (fatal) return OutcomeFail(LastErrorKind, msg);
-            return OutcomeOk(changed, msg);
+            lock (CalendarSync.WriteGate)
+            {
+                if (CalendarSync.UseCalDavWriter) return WriterUnavailable();
+                bool changed, fatal;
+                string msg = SyncOnceInner(out changed, out fatal);
+                if (fatal) return OutcomeFail(LastErrorKind, msg);
+                return OutcomeOk(changed, msg);
+            }
         }
 
         // F4f：断开并清除全部飞书痕迹（凭据/日历配置/错误状态/映射状态）。

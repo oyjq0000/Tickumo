@@ -12,6 +12,9 @@ namespace ChinaClock
         {
             public string Id;   // provider event identity
             public string Line; // 规范形行 / ""=不可管理
+            public bool RevisionChanged;
+            public bool PreventUpdate;
+            public bool PreventDelete;
         }
 
         // 对账计划。执行顺序（引擎职责）：CreateLines 远端新建（幂等键）→
@@ -44,7 +47,7 @@ namespace ChinaClock
         //   ⑨ 远端同值重复事件 → 留 id 最小者，删余
         //   ⑩ 误删守卫：待删事件 > max(5, 远端一半) 且状态非空 → 拒绝本轮
         public static CalPlan Reconcile(List<string> local, List<RemoteEvent> remote,
-            Dictionary<string, string> state)
+            Dictionary<string, string> state, bool preserveRemoteIdentity = false)
         {
             var plan = new CalPlan();
             var localSet = new HashSet<string>(local ?? new List<string>());
@@ -60,12 +63,12 @@ namespace ChinaClock
                 }
 
             // 远端索引
-            var remoteById = new Dictionary<string, string>();
+            var remoteById = new Dictionary<string, RemoteEvent>();
             var remoteIdsByLine = new Dictionary<string, List<string>>();
             if (remote != null)
                 foreach (RemoteEvent r in remote)
                 {
-                    remoteById[r.Id] = r.Line;
+                    remoteById[r.Id] = r;
                     if (r.Line.Length > 0)
                     {
                         List<string> l;
@@ -78,14 +81,25 @@ namespace ChinaClock
             var addedLocal = new HashSet<string>(localSet);
             addedLocal.ExceptWith(stateVals);
             addedLocal.RemoveWhere(IsLunarLine);
+            bool localHasNewRows = addedLocal.Count > 0;
+            var removedTitles = new HashSet<string>(StringComparer.Ordinal);
+            var ambiguousTitles = new HashSet<string>(StringComparer.Ordinal);
+            if (preserveRemoteIdentity && localHasNewRows && state != null)
+                foreach (string row in state.Values)
+                {
+                    if (localSet.Contains(row)) continue;
+                    AgendaItem item = AgendaStore.ParseLine(row);
+                    if (item != null && !removedTitles.Add(item.Text)) ambiguousTitles.Add(item.Text);
+                }
 
             // ---- 第一遍：按状态走查（①–⑥）----
             if (state != null)
                 foreach (KeyValuePair<string, string> kv in state)
                 {
                     string id = kv.Key, sv = kv.Value;
-                    string rv;
-                    bool remoteExists = remoteById.TryGetValue(id, out rv);
+                    RemoteEvent entry;
+                    bool remoteExists = remoteById.TryGetValue(id, out entry);
+                    string rv = entry.Line;
                     if (!remoteExists)
                     {
                         // 远端事件没了（用户在手机上删除）
@@ -124,16 +138,26 @@ namespace ChinaClock
                             // ③/⑤ 本地删除或编辑（sv ∉ L）：同标题候选唯一 → 判编辑 PATCH，
                             // 否则判删除传播
                             string c = FindEditCandidate(addedLocal, sv);
-                            if (c != null)
+                            bool ambiguous = preserveRemoteIdentity && (remoteIdsByLine[rv].Count > 1
+                                || (c != null && ambiguousTitles.Contains(AgendaStore.ParseLine(c).Text)));
+                            if (c != null && !entry.RevisionChanged && !entry.PreventUpdate && !ambiguous)
                             {
                                 plan.PatchIds.Add(id);
                                 plan.PatchLines.Add(c);
                                 plan.NewState[id] = c;
                                 addedLocal.Remove(c);
                             }
-                            else
+                            else if (!preserveRemoteIdentity ||
+                                (!entry.RevisionChanged && !entry.PreventDelete && !ambiguous && !localHasNewRows))
                             {
                                 plan.DeleteIds.Add(id); // ⑤ 本地已删 → 删除传播
+                            }
+                            else
+                            {
+                                // The row format cannot establish which item was renamed, or
+                                // represent all remote properties. Retain both versions.
+                                plan.NewState[id] = rv;
+                                if (known.Add(rv)) plan.AddLocal.Add(rv);
                             }
                         }
                     }
@@ -141,7 +165,7 @@ namespace ChinaClock
                     {
                         // 标记丢失保护：远端把倒数/提前N 事件的描述清空（飞书端编辑会带出
                         // 描述），反推行只剩日期+标题 → 视为未改，保留本地富格式，防降级震荡
-                        if (localSet.Contains(sv) && rv == WithoutMarker(sv))
+                        if (!preserveRemoteIdentity && localSet.Contains(sv) && rv == WithoutMarker(sv))
                         {
                             plan.NewState[id] = sv; // 当作 ① 同步
                             continue;
@@ -166,7 +190,8 @@ namespace ChinaClock
             if (remote != null)
                 foreach (RemoteEvent r in remote)
                 {
-                    if (plan.NewState.ContainsKey(r.Id)) continue; // 第一遍已定
+                    if ((state != null && state.ContainsKey(r.Id)) || plan.NewState.ContainsKey(r.Id))
+                        continue; // 第一遍已处理，包括已计划删除的事件
                     if (r.Line.Length == 0) { plan.NewState[r.Id] = ""; continue; } // 不可管理：占位
                     plan.NewState[r.Id] = r.Line;
                     if (known.Add(r.Line))
@@ -178,6 +203,14 @@ namespace ChinaClock
                 }
 
             // ---- 第三遍：剩余本地新增（⑧ 新建上传）----
+            if (preserveRemoteIdentity)
+            {
+                // A partial successful write or two identical edits can leave a row
+                // both locally new and already present on the server.
+                var retained = new HashSet<string>(plan.NewState.Values, StringComparer.Ordinal);
+                addedLocal.ExceptWith(retained);
+                plan.RemoveLocal.RemoveAll(retained.Contains);
+            }
             foreach (string c in addedLocal)
             {
                 plan.CreateLines.Add(c);
@@ -185,6 +218,7 @@ namespace ChinaClock
             }
 
             // ---- ⑨ 同值重复事件：留 id 最小者（稳定），删余 ----
+            if (!preserveRemoteIdentity)
             foreach (KeyValuePair<string, List<string>> kv in remoteIdsByLine)
             {
                 List<string> ids = kv.Value;

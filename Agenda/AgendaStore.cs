@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -558,6 +559,39 @@ namespace ChinaClock
             _items = built;
             _extraLines = extra;
             return WriteFile();
+        }
+
+        internal static void VerifySyncSnapshot(string[] raw)
+        {
+            if (!File.ReadAllLines(FilePath).SequenceEqual(raw))
+                throw new InvalidOperationException("日程文件在同步期间被修改，稍后会重新对账。");
+        }
+
+        internal static bool ApplySyncChanges(string[] raw, List<string> remove, List<string> add)
+        {
+            bool acquired;
+            using (TryAcquireFileLock(out acquired))
+            {
+                if (!acquired) throw new IOException("日程文件正在使用，请稍后重试。");
+                VerifySyncSnapshot(raw);
+                if (remove.Count == 0 && add.Count == 0) return false;
+                var drop = new HashSet<string>(remove, StringComparer.Ordinal);
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                var next = new List<string>();
+                foreach (string line in raw)
+                {
+                    string canonical = CanonicalLine(line);
+                    if (drop.Contains(canonical)) continue;
+                    next.Add(line);
+                    seen.Add(canonical);
+                }
+                foreach (string line in add)
+                    if (seen.Add(line)) next.Add(line);
+                if (next.SequenceEqual(raw)) return false;
+                if (!WriteLinesAtomic(next)) throw new IOException("未能写入日程文件。");
+                Reload();
+                return true;
+            }
         }
 
         // 目录规范化：绝对路径 + 去掉尾部分隔符（Windows 上 "C:\A" 与 "C:\A\" 视为同一目录）

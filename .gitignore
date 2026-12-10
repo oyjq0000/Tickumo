@@ -1,6 +1,7 @@
 shot.png
 r*.png
 selftest-result.txt
+caldav-selftest-result.txt
 fetch-result.txt
 TaskbarChinaClock.exe
 ChinaClockMcpBridge.exe

@@ -20,7 +20,7 @@ if (-not (Test-Path -LiteralPath $csc)) {
 }
 
 $gac = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL'
-$references = @('System.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll')
+$references = @('System.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Xml.Linq.dll')
 foreach ($assembly in @('UIAutomationClient', 'UIAutomationTypes', 'WindowsBase')) {
     $references += Join-Path $gac "$assembly\v4.0_4.0.0.0__31bf3856ad364e35\$assembly.dll"
 }

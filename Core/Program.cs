@@ -11,6 +11,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Windows.Forms;
 
@@ -35,6 +36,18 @@ namespace ChinaClock
         private static void Main(string[] args)
         {
             string[] a = args ?? new string[0];
+            if (Array.IndexOf(a, "--caldav-selftest") >= 0)
+            {
+                CalDavSelfTest.Run();
+                return;
+            }
+            RunMain(a);
+        }
+
+        // Keep config/data initialization outside the isolated CalDAV self-test.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void RunMain(string[] a)
+        {
             if (Array.IndexOf(a, "--selftest") >= 0)
             {
                 SelfTest.Run();

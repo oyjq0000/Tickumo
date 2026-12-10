@@ -1,0 +1,528 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Threading;
+using System.Xml.Linq;
+
+namespace ChinaClock
+{
+    internal static class CalDavSelfTest
+    {
+        private const string Account = "fixture";
+        private const string Password = "loopback-test-password";
+        private const string LocalEvent = "2030-05-06 2030-05-08|刻豆跨天日程";
+        private const string RichEvent = "2030-05-08|10:00 外部日程";
+        private static readonly string[] LocalOnly = { "# 日程注释", "", "等待修正的原始行", "农历 08-15|仅本地日程" };
+
+        public static void Run()
+        {
+            var report = new List<string>();
+            string directory = Path.Combine(Path.GetTempPath(), "tickumo-caldav-test-" + Guid.NewGuid().ToString("N"));
+            string original = Environment.GetEnvironmentVariable("CHINA_CLOCK_DATA_DIR");
+            try
+            {
+                Directory.CreateDirectory(directory);
+                Environment.SetEnvironmentVariable("CHINA_CLOCK_DATA_DIR", directory);
+                RunScenarios(directory, report);
+                report.Add("RESULT: ALL PASS (" + report.Count.ToString(CultureInfo.InvariantCulture) + " checks)");
+            }
+            catch (Exception ex)
+            {
+                report.Add("[FAIL] " + ex);
+                Environment.ExitCode = 1;
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("CHINA_CLOCK_DATA_DIR", original);
+                try { Directory.Delete(directory, true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                File.WriteAllLines(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "caldav-selftest-result.txt"), report, new UTF8Encoding(false));
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void RunScenarios(string directory, List<string> report)
+        {
+            if (!string.Equals(directory, AgendaStore.DataDir, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("自测日程目录隔离失败。");
+            using (var service = new DavFixture())
+            {
+                var client = new CalDavClient(service.Endpoint, Account, Password);
+                List<CalDavCalendar> calendars = client.Discover();
+                Check(report, "从 well-known 发现账号日历及只读权限",
+                    calendars.Count == 1 && calendars[0].Url == service.Subscription && !calendars[0].CanWrite);
+                CalDavCalendar calendar = client.CreateCalendar(Brand.DisplayName);
+                Check(report, "新建独立日历并通过完整地址发现",
+                    client.Discover().Any(c => c.Url == calendar.Url && c.Name == Brand.DisplayName && c.CanWrite)
+                    && new CalDavClient(calendar.Url, Account, Password).Discover().Single().Url == calendar.Url);
+
+                string state = Path.Combine(directory, "fixture-state.txt");
+                string binding = CalendarSyncState.Fingerprint(new[] { Account, calendar.Url });
+                var adapter = new CalDavAdapter(client, calendar.Url, TimeZoneInfo.Utc);
+                Func<string, Dictionary<string, CalendarSyncEntry>> sync = approval =>
+                {
+                    bool changed;
+                    Dictionary<string, CalendarSyncEntry> entries;
+                    CalendarSyncRound.Run(adapter, state, binding, approval, out changed, out entries);
+                    return entries;
+                };
+
+                WriteAgenda(new[] { LocalEvent });
+                string originalAgenda = File.ReadAllText(AgendaStore.FilePath);
+                var badAuth = new CalDavAdapter(new CalDavClient(service.Endpoint, Account, "wrong"), calendar.Url, TimeZoneInfo.Utc);
+                var unauthorized = Expect<CalDavException>(delegate
+                {
+                    bool changed;
+                    Dictionary<string, CalendarSyncEntry> entries;
+                    CalendarSyncRound.Run(badAuth, state, binding, null, out changed, out entries);
+                });
+                Check(report, "认证失败保留原始日程且不建立对账状态", unauthorized.StatusCode == 401 && !File.Exists(state)
+                    && File.ReadAllText(AgendaStore.FilePath) == originalAgenda && service.WriteCount == 0);
+
+                service.SetEvent("rich.ics", RichBody("初始地址"));
+                Dictionary<string, CalendarSyncEntry> snapshot = sync(null);
+                string uploadId = snapshot.Single(row => row.Value.Line == LocalEvent).Key;
+                List<CalDavResource> wire = client.ReadAll(calendar.Url);
+                string upload = wire.Single(row => ICalendar.Parse(row.Body, TimeZoneInfo.Utc).Uid == uploadId).Body;
+                Check(report, "首轮对账导入远端并上传跨天全天日程，保留注释和本地条目",
+                    AgendaEquals(LocalEvent, RichEvent) && snapshot.Count == 2 && service.WriteCount == 1
+                    && upload.Contains("DTSTART;VALUE=DATE:20300506") && upload.Contains("DTEND;VALUE=DATE:20300509"));
+                string baseline = File.ReadAllText(state);
+                var duplicate = Expect<CalDavException>(() => client.Create(calendar.Url, uploadId, upload));
+                sync(null);
+                Check(report, "同 UID 条件创建和重复同步保持幂等", duplicate.StatusCode == 412
+                    && service.WriteCount == 1 && File.ReadAllText(state) == baseline && AgendaEquals(LocalEvent, RichEvent));
+
+                const string pending = "2030-05-12|断网期间新日程";
+                WriteAgenda(new[] { LocalEvent, RichEvent, pending });
+                service.Offline = true;
+                var offline = Expect<CalDavException>(() => sync(null));
+                Check(report, "连接中断保留离线编辑及旧对账状态", offline.StatusCode == 0 && File.ReadAllText(state) == baseline
+                    && AgendaEquals(LocalEvent, RichEvent, pending) && service.WriteCount == 1);
+                service.Offline = false;
+                service.DropNextReportAfterWrite = true;
+                var partialWrite = Expect<CalDavException>(() => sync(null));
+                int afterWrite = service.WriteCount;
+                bool heldState = File.ReadAllText(state) == baseline;
+                service.RestoreReports();
+                sync(null);
+                Check(report, "恢复联网后一次 PUT 生效，后续读取中断可重试且不会重复上传",
+                    partialWrite.StatusCode == 0 && heldState && afterWrite == 2 && service.WriteCount == afterWrite
+                    && AgendaEquals(LocalEvent, RichEvent, pending) && CalendarSyncState.Read(state, binding).Count == 3);
+
+                const string moved = "2030-05-09|11:15 外部日程";
+                WriteAgenda(new[] { LocalEvent, moved, pending });
+                sync(null);
+                string movedBody = service.GetEvent("rich.ics");
+                Check(report, "本地改时通过 If-Match 更新同一 UID，保留地点、提醒及时长",
+                    movedBody.Contains("UID:rich@fixture") && movedBody.Contains("LOCATION:初始地址") && movedBody.Contains("BEGIN:VALARM")
+                    && movedBody.Contains("DTSTART:20300509T111500Z") && movedBody.Contains("DTEND:20300509T124500Z"));
+
+                const string conflict = "2030-05-10|12:00 外部日程";
+                WriteAgenda(new[] { LocalEvent, conflict, pending });
+                service.RaceOnPut("rich.ics", movedBody.Replace("LOCATION:初始地址", "LOCATION:远端改址"));
+                baseline = File.ReadAllText(state);
+                var stale = Expect<CalDavException>(() => sync(null));
+                Check(report, "远端并发修改导致 412，保留本地编辑与远端属性", stale.StatusCode == 412
+                    && AgendaEquals(LocalEvent, conflict, pending) && File.ReadAllText(state) == baseline
+                    && service.GetEvent("rich.ics").Contains("LOCATION:远端改址"));
+                snapshot = sync(null);
+                Check(report, "冲突恢复后两版均保留且远端时刻未被覆盖", snapshot.Count == 4
+                    && snapshot["rich@fixture"].Line == moved && AgendaEquals(LocalEvent, conflict, pending, moved));
+
+                service.SetEvent("rich.ics", service.GetEvent("rich.ics").Replace("LOCATION:远端改址", "LOCATION:再次改址"));
+                WriteAgenda(new[] { LocalEvent, conflict, pending });
+                int beforeDelete = service.WriteCount;
+                sync(null);
+                Check(report, "对账间隔里的隐藏属性更新优先于本地删除", AgendaEquals(LocalEvent, conflict, pending, moved)
+                    && service.WriteCount == beforeDelete && service.GetEvent("rich.ics").Contains("LOCATION:再次改址"));
+                WriteAgenda(new[] { LocalEvent, conflict, moved });
+                var deletion = Expect<CalendarDeleteGuardException>(() => sync(null));
+                bool guarded = service.WriteCount == beforeDelete;
+                sync(deletion.Approval);
+                sync(null);
+                Check(report, "有未解析行时确认单条删除，随后按 ETag 传播到远端", guarded && service.WriteCount == beforeDelete + 1
+                    && AgendaEquals(LocalEvent, conflict, moved)
+                    && !client.ReadAll(calendar.Url).Any(row => row.Body.Contains("SUMMARY:断网期间新日程")));
+
+                baseline = File.ReadAllText(state);
+                service.IncompleteNextReport = true;
+                var incomplete = Expect<CalDavException>(() => sync(null));
+                Check(report, "HTTP 207 内部 507 的部分列表不可作为删除凭据", incomplete.StatusCode == 507
+                    && File.ReadAllText(state) == baseline && AgendaEquals(LocalEvent, conflict, moved));
+                service.HideNextReport = true;
+                var guard = Expect<CalendarDeleteGuardException>(() => sync(null));
+                service.HideNextReport = true;
+                Expect<InvalidOperationException>(() => sync(guard.Approval));
+                Check(report, "空列表触发保护，确认后的两次快照有差异仍不删除", File.ReadAllText(state) == baseline
+                    && AgendaEquals(LocalEvent, conflict, moved));
+                service.ClearEvents();
+                guard = Expect<CalendarDeleteGuardException>(() => sync(null));
+                snapshot = sync(guard.Approval);
+                Check(report, "明确确认并复核一致的整历删除只移除受管理日程", snapshot.Count == 0 && AgendaEquals());
+
+                const string countdown = "倒数 2030-05-15|服务端转换";
+                WriteAgenda(new[] { countdown });
+                baseline = File.ReadAllText(state);
+                int beforeTransform = service.WriteCount;
+                service.StripNextCountdown = true;
+                Expect<InvalidOperationException>(() => sync(null));
+                Expect<InvalidOperationException>(() => sync(null));
+                Check(report, "远端剥离倒数日属性时保留本地行，重试不创建第二个 UID", service.WriteCount == beforeTransform + 1
+                    && File.ReadAllText(state) == baseline && AgendaEquals(countdown) && client.ReadAll(calendar.Url).Count == 1);
+                service.ClearEvents();
+                WriteAgenda(new string[0]);
+
+                TestSubscription(service, client, calendar, report);
+                TestTimeZones(report);
+                service.VerifyHealthy();
+            }
+        }
+
+        private static void TestTimeZones(List<string> report)
+        {
+            string original = CalendarBody("BEGIN:VEVENT", "UID:dst@fixture", "DTSTAMP:20260301T000000Z", "SUMMARY:夏令时",
+                "DTSTART;TZID=America/New_York:20260308T013000", "DTEND;TZID=America/New_York:20260308T033000", "END:VEVENT");
+            var utc = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc);
+            string moved = ICalendar.Update(original, "2026-03-08|07:00 夏令时", TimeZoneInfo.Utc, utc);
+            Check(report, "跨夏令时事件投影正确，更新仍保留 TZID 和实际时长",
+                ICalendar.Parse(original, TimeZoneInfo.Utc).Line == "2026-03-08|06:30 夏令时"
+                && moved.Contains("DTSTART;TZID=America/New_York:20260308T030000")
+                && moved.Contains("DTEND;TZID=America/New_York:20260308T040000"));
+        }
+
+        private static void TestSubscription(DavFixture service, CalDavClient client, CalDavCalendar calendar, List<string> report)
+        {
+            string secret = DpCred.Protect(Password);
+            var writer = new CalDavProfile(service.Endpoint, Account, secret, "", calendar.Url, "UTC");
+            Settings.FeishuEnabled = true;
+            Expect<InvalidOperationException>(() => CalDavSync.SaveProfile(writer));
+            var subscription = new CalDavProfile(service.Endpoint, Account, secret, service.Subscription, "", "");
+            CalDavSync.SaveProfile(subscription);
+            Check(report, "飞书启用时拒绝第二个双向服务，但允许只读订阅，密码由 DPAPI 保存",
+                Settings.FeishuEnabled && Settings.CalDav.SameAs(subscription) && secret != Password && DpCred.Unprotect(secret) == Password
+                && !File.ReadAllText(Settings.FilePath).Contains(Password));
+
+            TimeZoneInfo zone = MainClock.Zone;
+            int writes = service.WriteCount;
+            bool refreshed = CalDavSubscription.Refresh(client, subscription, zone);
+            DateTime first = service.FirstOccurrence;
+            Check(report, "只读订阅通过 REPORT expand 获取两次重复实例，全天跨天事件不写入本地日程",
+                refreshed && service.ExpandedReportSeen && CalDavSubscription.Has(first.AddDays(1))
+                && CalDavSubscription.On(first.AddDays(7)).Single().Text == "每周订阅（订阅）"
+                && AgendaEquals() && service.WriteCount == writes);
+            service.Offline = true;
+            Expect<CalDavException>(() => CalDavSubscription.Refresh(client, subscription, zone));
+            CalDavSubscription.Load(subscription, zone);
+            Check(report, "离线重载订阅缓存仍能显示重复实例", CalDavSubscription.Has(first) && CalDavSubscription.Has(first.AddDays(7)));
+        }
+
+        private static void WriteAgenda(IEnumerable<string> lines)
+        {
+            File.WriteAllLines(AgendaStore.FilePath, LocalOnly.Concat(lines), new UTF8Encoding(false));
+            AgendaStore.Reload();
+        }
+
+        private static bool AgendaEquals(params string[] lines)
+        {
+            string[] raw = File.ReadAllLines(AgendaStore.FilePath);
+            return raw.Take(LocalOnly.Length).SequenceEqual(LocalOnly) && raw.Skip(LocalOnly.Length).OrderBy(row => row, StringComparer.Ordinal)
+                .SequenceEqual(lines.OrderBy(row => row, StringComparer.Ordinal));
+        }
+
+        private static T Expect<T>(Action call) where T : Exception
+        {
+            try { call(); }
+            catch (T ex)
+            {
+                if (ex.GetType() == typeof(T)) return ex;
+                throw;
+            }
+            throw new InvalidOperationException("自测未捕获预期异常 " + typeof(T).Name);
+        }
+
+        private static void Check(List<string> report, string label, bool condition)
+        {
+            if (!condition) throw new InvalidOperationException(label);
+            report.Add("[PASS] " + label);
+        }
+
+        private static string CalendarBody(params string[] lines)
+        {
+            return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Tickumo//CalDAV Self Test//EN\r\n"
+                + string.Join("\r\n", lines) + "\r\nEND:VCALENDAR\r\n";
+        }
+
+        private static string RichBody(string location)
+        {
+            return CalendarBody("BEGIN:VEVENT", "UID:rich@fixture", "DTSTAMP:20300501T000000Z", "SUMMARY:外部日程",
+                "DTSTART:20300508T100000Z", "DTEND:20300508T113000Z", "LOCATION:" + location,
+                "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:提醒", "TRIGGER:-PT15M", "END:VALARM", "END:VEVENT");
+        }
+
+        private sealed class DavFixture : IDisposable
+        {
+            private static readonly XNamespace D = "DAV:";
+            private static readonly XNamespace C = "urn:ietf:params:xml:ns:caldav";
+            private const string Home = "/calendars/fixture/";
+            private const string Sub = Home + "subscribed/";
+            private static readonly string Authorization = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(Account + ":" + Password));
+            private readonly Dictionary<string, CalDavResource> _events = new Dictionary<string, CalDavResource>();
+            private readonly object _gate = new object();
+            private readonly TcpListener _listener = new TcpListener(IPAddress.Loopback, 0);
+            private readonly Thread _thread;
+            private string _calendar;
+            private string _racePath, _raceBody;
+            private int _etag, _writes;
+            private volatile Exception _error;
+            private volatile bool _stopping, _dropReport;
+            public volatile bool Offline, DropNextReportAfterWrite, IncompleteNextReport, HideNextReport, ExpandedReportSeen, StripNextCountdown;
+            public readonly DateTime FirstOccurrence = DateTime.UtcNow.Date;
+            public readonly string Endpoint;
+            public string Subscription { get { return Endpoint.TrimEnd('/') + Sub; } }
+            public int WriteCount { get { lock (_gate) return _writes; } }
+
+            public DavFixture()
+            {
+                _listener.Start();
+                Endpoint = "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port.ToString(CultureInfo.InvariantCulture) + "/";
+                _thread = new Thread(Serve) { IsBackground = true };
+                _thread.Start();
+            }
+
+            public void SetEvent(string file, string body) { lock (_gate) Record(_calendar + file, body); }
+            public string GetEvent(string file) { lock (_gate) return _events[_calendar + file].Body; }
+            public void ClearEvents() { lock (_gate) _events.Clear(); }
+            public void RestoreReports() { _dropReport = false; }
+            public void RaceOnPut(string file, string body) { lock (_gate) { _racePath = _calendar + file; _raceBody = body; } }
+
+            public void VerifyHealthy()
+            {
+                if (_error != null) throw new InvalidOperationException("自测 CalDAV 服务异常。", _error);
+            }
+
+            public void Dispose()
+            {
+                _stopping = true;
+                _listener.Stop();
+                _thread.Join(5000);
+            }
+
+            private void Serve()
+            {
+                try
+                {
+                    while (!_stopping)
+                    {
+                        using (TcpClient connection = _listener.AcceptTcpClient())
+                        {
+                            if (Offline) continue;
+                            connection.ReceiveTimeout = connection.SendTimeout = 4000;
+                            using (NetworkStream stream = connection.GetStream())
+                            {
+                                Request request = Request.Read(stream);
+                                lock (_gate) Handle(stream, request);
+                            }
+                        }
+                    }
+                }
+                catch (SocketException ex) { if (!_stopping) _error = ex; }
+                catch (Exception ex) { _error = ex; }
+            }
+
+            private void Handle(NetworkStream stream, Request request)
+            {
+                if (request.Header("Authorization") != Authorization)
+                {
+                    Reply(stream, 401, extra: "WWW-Authenticate: Basic realm=\"Tickumo selftest\"\r\n");
+                    return;
+                }
+                switch (request.Method)
+                {
+                    case "PROPFIND": Find(stream, request.Path); break;
+                    case "MKCALENDAR":
+                        if (!request.Path.StartsWith(Home, StringComparison.Ordinal) || !request.Body.Contains(Brand.DisplayName))
+                            throw new InvalidDataException("MKCALENDAR 请求路径或显示名称有误。");
+                        _calendar = request.Path;
+                        Reply(stream, 201);
+                        break;
+                    case "REPORT":
+                        if (_dropReport) return;
+                        Report(stream, request);
+                        break;
+                    case "PUT":
+                        if (_racePath == request.Path) { Record(_racePath, _raceBody); _racePath = _raceBody = null; }
+                        Change(stream, request);
+                        break;
+                    case "DELETE": Change(stream, request); break;
+                    default: Reply(stream, 405); break;
+                }
+            }
+
+            private void Change(NetworkStream stream, Request request)
+            {
+                if (_calendar == null || !request.Path.StartsWith(_calendar, StringComparison.Ordinal)) { Reply(stream, 403); return; }
+                CalDavResource existing;
+                _events.TryGetValue(request.Path, out existing);
+                bool create = request.Method == "PUT" && request.Header("If-None-Match") == "*";
+                if (create ? existing != null : existing == null || request.Header("If-Match") != existing.ETag)
+                {
+                    Reply(stream, 412);
+                    return;
+                }
+                if (request.Method == "DELETE") _events.Remove(request.Path);
+                else
+                {
+                    string body = request.Body;
+                    if (StripNextCountdown)
+                    {
+                        StripNextCountdown = false;
+                        body = body.Replace("X-TICKUMO-COUNTDOWN:1\r\n", "");
+                    }
+                    Record(request.Path, body);
+                }
+                _writes++;
+                if (DropNextReportAfterWrite) { DropNextReportAfterWrite = false; _dropReport = true; }
+                Reply(stream, create ? 201 : 204);
+            }
+
+            private void Record(string path, string body)
+            {
+                _events[path] = new CalDavResource { Href = path, ETag = "\"rev-" + (++_etag).ToString(CultureInfo.InvariantCulture) + "\"", Body = body };
+            }
+
+            private void Find(NetworkStream stream, string path)
+            {
+                switch (path)
+                {
+                    case "/.well-known/caldav": Reply(stream, 301, extra: "Location: /dav/\r\n"); return;
+                    case "/dav/": Multi(stream, Row(path, new XElement(D + "current-user-principal", new XElement(D + "href", "/principal/")))); return;
+                    case "/principal/": Multi(stream, Row(path, new XElement(C + "calendar-home-set", new XElement(D + "href", Home)))); return;
+                    case Home:
+                        Multi(stream, Row(path, new XElement(D + "resourcetype", new XElement(D + "collection"))),
+                            CalendarRow(Sub, "已订阅", false), _calendar == null ? null : CalendarRow(_calendar, Brand.DisplayName, true));
+                        return;
+                    case Sub: Multi(stream, CalendarRow(Sub, "已订阅", false)); return;
+                }
+                if (path == _calendar) Multi(stream, CalendarRow(path, Brand.DisplayName, true));
+                else Reply(stream, 404);
+            }
+
+            private static XElement CalendarRow(string path, string name, bool write)
+            {
+                return Row(path, new XElement(D + "resourcetype", new XElement(D + "collection"), new XElement(C + "calendar")),
+                    new XElement(D + "displayname", name), new XElement(D + "current-user-privilege-set",
+                        new XElement(D + "privilege", new XElement(D + (write ? "write" : "read")))));
+            }
+
+            private void Report(NetworkStream stream, Request request)
+            {
+                if (request.Path == Sub)
+                {
+                    XElement query = XElement.Parse(request.Body);
+                    if (query.Descendants(C + "expand").Count() != 1 || query.Descendants(C + "time-range").Count() != 1)
+                        throw new InvalidDataException("订阅缺少有界的服务器端展开请求。");
+                    ExpandedReportSeen = true;
+                    string first = FormatDate(FirstOccurrence), next = FormatDate(FirstOccurrence.AddDays(7));
+                    string body = CalendarBody("BEGIN:VEVENT", "UID:weekly@fixture", "DTSTAMP:20250101T000000Z", "SUMMARY:每周订阅", "DTSTART;VALUE=DATE:" + first,
+                        "DTEND;VALUE=DATE:" + FormatDate(FirstOccurrence.AddDays(2)), "END:VEVENT", "BEGIN:VEVENT", "UID:weekly@fixture",
+                        "DTSTAMP:20250101T000000Z", "SUMMARY:每周订阅", "RECURRENCE-ID;VALUE=DATE:" + next, "DTSTART;VALUE=DATE:" + next, "END:VEVENT");
+                    Multi(stream, Row(Sub + "weekly.ics", new XElement(C + "calendar-data", body)));
+                    return;
+                }
+                if (request.Path != _calendar) { Reply(stream, 404); return; }
+                if (HideNextReport) { HideNextReport = false; Multi(stream); return; }
+                IEnumerable<XElement> rows = _events.Values.Select(item => Row(item.Href,
+                    new XElement(D + "getetag", item.ETag), new XElement(C + "calendar-data", item.Body)));
+                if (IncompleteNextReport)
+                {
+                    IncompleteNextReport = false;
+                    rows = rows.Take(1).Concat(new[] { new XElement(D + "response", new XElement(D + "href", _calendar),
+                        new XElement(D + "status", "HTTP/1.1 507 Insufficient Storage")) });
+                }
+                Multi(stream, rows.ToArray());
+            }
+
+            private static string FormatDate(DateTime day) { return day.ToString("yyyyMMdd", CultureInfo.InvariantCulture); }
+
+            private static XElement Row(string path, params XElement[] properties)
+            {
+                return new XElement(D + "response", new XElement(D + "href", path), new XElement(D + "propstat",
+                    new XElement(D + "prop", properties), new XElement(D + "status", "HTTP/1.1 200 OK")));
+            }
+
+            private static void Multi(NetworkStream stream, params XElement[] rows)
+            {
+                Reply(stream, 207, new XElement(D + "multistatus", rows).ToString(SaveOptions.DisableFormatting));
+            }
+
+            private static void Reply(NetworkStream stream, int status, string xml = "", string extra = "")
+            {
+                byte[] body = Encoding.UTF8.GetBytes(xml);
+                byte[] header = Encoding.ASCII.GetBytes("HTTP/1.1 " + status.ToString(CultureInfo.InvariantCulture)
+                    + " Fixture\r\nConnection: close\r\nContent-Type: application/xml; charset=utf-8\r\nContent-Length: "
+                    + body.Length.ToString(CultureInfo.InvariantCulture) + "\r\n" + extra + "\r\n");
+                stream.Write(header, 0, header.Length);
+                if (body.Length > 0) stream.Write(body, 0, body.Length);
+            }
+
+            private sealed class Request
+            {
+                public string Method, Path, Body;
+                private readonly Dictionary<string, string> _headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+                public string Header(string name)
+                {
+                    string value;
+                    return _headers.TryGetValue(name, out value) ? value : "";
+                }
+
+                public static Request Read(NetworkStream stream)
+                {
+                    var header = new List<byte>();
+                    int end = 0;
+                    do
+                    {
+                        int b = stream.ReadByte();
+                        if (b < 0 || header.Count >= 16384) throw new InvalidDataException("HTTP 请求头无效。");
+                        header.Add((byte)b);
+                        end = (end << 8) | b;
+                    } while (end != 0x0d0a0d0a);
+                    string[] lines = Encoding.ASCII.GetString(header.ToArray()).Split(new[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries);
+                    string[] start = lines[0].Split(' ');
+                    var request = new Request { Method = start[0], Path = start[1] };
+                    foreach (string line in lines.Skip(1))
+                    {
+                        int colon = line.IndexOf(':');
+                        request._headers.Add(line.Substring(0, colon), line.Substring(colon + 1).Trim());
+                    }
+                    if (string.Equals(request.Header("Expect"), "100-continue", StringComparison.OrdinalIgnoreCase))
+                    {
+                        byte[] ack = Encoding.ASCII.GetBytes("HTTP/1.1 100 Continue\r\n\r\n");
+                        stream.Write(ack, 0, ack.Length);
+                    }
+                    int length;
+                    int.TryParse(request.Header("Content-Length"), NumberStyles.None, CultureInfo.InvariantCulture, out length);
+                    if (length < 0 || length > 1048576) throw new InvalidDataException("HTTP 请求体超出限制。");
+                    byte[] body = new byte[length];
+                    int offset = 0;
+                    while (offset < length)
+                    {
+                        int count = stream.Read(body, offset, length - offset);
+                        if (count == 0) throw new EndOfStreamException();
+                        offset += count;
+                    }
+                    request.Body = Encoding.UTF8.GetString(body);
+                    return request;
+                }
+            }
+        }
+    }
+}

@@ -237,7 +237,7 @@ namespace ChinaClock
                     + "）。原文件未改动，请稍后重试或直接编辑 agenda.txt。", "日程备忘");
                 return;
             }
-            FeishuSync.PushSoon(); // 编辑后立即推送飞书（未启用时为空操作）
+            CalendarSync.PushSoon();
             _owner.Invalidate();
             Close();
         }

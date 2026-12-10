@@ -1,5 +1,6 @@
 # Build and verify on Windows with the inbox .NET Framework compiler.
-# No deployment, live app startup, holiday fetch, or Feishu network test.
+# CalDAV tests use a loopback HTTP fixture. Verification does not start the
+# interactive app, deploy, fetch holidays or contact external calendar services.
 # ASCII source keeps this compatible with Windows PowerShell 5.1.
 param(
     [string]$ArtifactDirectory = ''
@@ -99,7 +100,16 @@ try {
     $mainReport = [IO.File]::ReadAllText($mainReportPath, [Text.Encoding]::UTF8)
     Save-Report 'main-selftest.txt' $mainReport
     if ($mainTest.ExitCode -ne 0) { throw ('Main self-test exited with code ' + $mainTest.ExitCode) }
-    Assert-PassingReport 'Main self-test' $mainReport 244
+    Assert-PassingReport 'Main self-test' $mainReport 260
+
+    $davReportPath = Join-Path $repoRoot 'caldav-selftest-result.txt'
+    if (Test-Path -LiteralPath $davReportPath) { Remove-Item -LiteralPath $davReportPath -Force }
+    $davTest = Start-Process -FilePath $mainExe -ArgumentList '--caldav-selftest' -Wait -PassThru
+    if (-not (Test-Path -LiteralPath $davReportPath)) { throw 'CalDAV self-test did not write a result.' }
+    $davReport = [IO.File]::ReadAllText($davReportPath, [Text.Encoding]::UTF8)
+    Save-Report 'caldav-selftest.txt' $davReport
+    if ($davTest.ExitCode -ne 0) { throw ('CalDAV self-test exited with code ' + $davTest.ExitCode) }
+    Assert-PassingReport 'CalDAV self-test' $davReport 20
 
     # The existing bridge self-test always returns zero; its text is the verdict.
     $bridgeLines = @(& $bridgeExe --selftest)
@@ -116,7 +126,7 @@ try {
     Save-Report 'mcp-protocol-test.txt' $protocolReport
     Assert-PassingReport 'MCP protocol test' $protocolReport 26
 
-    Write-Host 'Windows build and all three verification suites passed.'
+    Write-Host 'Windows build and all four verification suites passed.'
 }
 finally {
     Pop-Location

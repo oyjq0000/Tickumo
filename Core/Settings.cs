@@ -50,21 +50,32 @@ namespace ChinaClock
         // 仅凭文本重启进程后无法可靠区分"本地错误/网络错误"，所以分类结果本身落盘；
         // 界面判断是否提供修复按钮优先读它（FeishuSync.ParseErrorKind 还原）
         public static string FeishuLastErrorKind = "";
+        internal static volatile CalDavProfile CalDav = CalDavProfile.Empty;
 
         // 数据目录与 AgendaStore 同源（CHINA_CLOCK_DATA_DIR 可整体指向独立目录，审查 T15）
         public static readonly string FilePath = Path.Combine(AgendaStore.DataDir, "settings.ini");
 
         public static void Load()
         {
+            lock (CalendarSync.SelectionGate) LoadCore();
+        }
+
+        private static void LoadCore()
+        {
             try
             {
-                if (!File.Exists(FilePath)) return;
+                if (!File.Exists(FilePath)) { CalDav = CalDavProfile.Empty; return; }
+                var calDav = new Dictionary<string, string>(StringComparer.Ordinal);
                 foreach (string raw in File.ReadAllLines(FilePath))
                 {
                     int i = raw.IndexOf('=');
                     if (i <= 0) continue;
-                    ApplyLine(raw.Substring(0, i).Trim(), raw.Substring(i + 1).Trim());
+                    string key = raw.Substring(0, i).Trim(), value = raw.Substring(i + 1).Trim();
+                    if (key.StartsWith("CalDav", StringComparison.Ordinal)) calDav[key] = value;
+                    else ApplyLine(key, value);
                 }
+                CalDavProfile loaded = CalDavProfile.Load(calDav);
+                if (!CalDav.SameAs(loaded)) CalDav = loaded;
                 FinishLoad();
             }
             catch { }
@@ -133,6 +144,11 @@ namespace ChinaClock
 
         public static void Save()
         {
+            lock (CalendarSync.SelectionGate) TrySave();
+        }
+
+        internal static bool TrySave()
+        {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
@@ -168,9 +184,11 @@ namespace ChinaClock
                 lines.Add("FeishuLastError=" + FeishuLastError);      // F2：失败状态持久化
                 lines.Add("FeishuLastErrorAt=" + FeishuLastErrorAt);  // F2
                 lines.Add("FeishuLastErrorKind=" + FeishuLastErrorKind); // R3a：分类名持久化
+                CalDav.AddSettings(lines);
                 File.WriteAllLines(FilePath, lines.ToArray());
+                return true;
             }
-            catch { }
+            catch { return false; }
         }
 
         private static bool GetBool(string v, bool fallback) { bool b; return bool.TryParse(v, out b) ? b : fallback; }

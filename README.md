@@ -130,6 +130,22 @@
 - 断开连接清除本机凭据与映射状态，云端日历与本地日程都不动；重新填入凭据可复用原日历
   （已有授权时手机号可留空）
 
+### CalDAV 与 iCloud 日历
+
+打开 **设置 → 假日与日程 → CalDAV · iCloud**。iCloud 使用默认地址 `https://caldav.icloud.com/`、
+Apple 账户和应用专用密码。Apple 账户须先启用双重认证。Nextcloud、Synology 等服务填写其 HTTPS
+CalDAV 地址，使用对应账户或应用密码。可在 Apple 的说明中查看密码生成步骤。[Apple 支持](https://support.apple.com/zh-cn/102654)
+
+1. 点击 **测试并查找日历**。可以选一个已有日历作 **只读订阅**。事件显示在月历详情和近期日程中，标有「订阅」。
+2. 如需 **双向同步**，先暂停飞书自动同步，再点击 **创建「刻豆」日历**。服务端未开放创建时，手动建一个「刻豆」日历后重新查找。只读和双向可同时使用不同的日历。
+3. 点击 **保存配置**，再点 **立即同步** 或等后台更新。配置完成后每五分钟自动更新，本地编辑可提前触发同步。遇到删除保护时，先核对两端日程，再在窗口中重试并确认。
+
+只读订阅使用服务端展开的重复实例，时间范围约为过去两个月至未来一年。最近一次成功读取的结果可离线查看，
+与本地编辑、提醒、MCP 及飞书上传隔离。双向同步覆盖可表示为本地日程行的全天、跨天、定时和简单公历每年重复事件。
+复杂重复规则和会议邀请的原始事件会保留在服务端，服务端能展开的复杂重复实例会标为「远端只读」。
+日程行无法唯一识别改名时会保留两个版本，供用户核对。
+受账号、服务端或 Windows 环境限制的验证情况见 [架构与验证记录](docs/architecture.md)。
+
 ### MCP 接入（本地 AI 读写日程，面向开发者）
 
 以 **MCP（Model Context Protocol）stdio server** 形式把日程暴露给本地 AI 宿主（ZCode / Claude Desktop / Cursor 等）：
@@ -224,12 +240,16 @@ agenda.txt 读取失败（文件被占用等）时写操作中止不落盘，绝
 | `agenda.txt.bak` | 上一次全量写盘前的自动备份（原子写失败可手动恢复；行级合并保存不产生此文件） |
 | `holidays-cache.txt` | holiday-cn 在线数据缓存（自动维护） |
 | `feishu-calendar-state.txt` | 飞书日历同步的事件映射状态（自动维护，勿手改；删除后下次同步自动重新对账） |
+| `caldav-calendar-state-*.txt` | 每个双向日历的 UID、ETag 和基线，含该日历建立时的同步时区 |
+| `caldav-subscription.txt` | 所选只读日历最近一次成功更新的本地缓存 |
+| `caldav-protected.txt` | 双向日历中无法写成日程行的远端只读实例缓存 |
 | `reminder-log.txt` | 日程提醒历史（含飞书同步通知） |
 
 ## 构建与自测
 
-Windows 上可运行 `powershell -File scripts/verify.ps1` 一次完成图标生成、主程序与 MCP bridge 编译、三组现有自测；
-结果、图标预览与可执行文件保存在 `artifacts/windows/`。GitHub Actions 在 PR 与主线更新时执行同样的验证。
+Windows 上可运行 `powershell -File scripts/verify.ps1` 生成图标、编译主程序与 MCP bridge，执行其自测、
+MCP 协议回环和 CalDAV 本机 HTTP 回归。结果、图标预览与可执行文件保存在 `artifacts/windows/`。
+GitHub Actions 在 PR 与主线更新时执行同样的验证，并检查发布包的内容和散列。
 
 仅编译时运行 `powershell -File scripts/build.ps1`。脚本使用系统自带的 .NET Framework 编译器，
 在仓库根目录生成独立的 `TaskbarChinaClock.exe` 和 `ChinaClockMcpBridge.exe`。用 `-OutputDirectory` 可指定其他输出目录。
@@ -289,6 +309,8 @@ bridge 被运行中的 AI 宿主占用时会跳过并提示（关闭宿主后重
   身份生效，平台限制）；本机托盘提醒不受影响
 - 飞书同步凭据经 DPAPI 绑定当前 Windows 用户：换电脑/换用户需重新填写 App Secret；
   云端日历本身保留，重新连接时自动复用（授权过的手机号可留空）
+- CalDAV 密码同样使用 DPAPI。双向同步时区在选定日历时固定，主时区切换不会重新解释上一轮同步过的日程。
+  只读日历须支持带展开的 `calendar-query`。仅接受受系统信任的 HTTPS 证书，本机回环可用于 HTTP 测试。
 - 勿扰模式开启时提醒横幅不弹（仍会进通知中心，并记录到 `reminder-log.txt`）
 
 ## License

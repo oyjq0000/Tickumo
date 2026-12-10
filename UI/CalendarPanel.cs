@@ -440,7 +440,7 @@ namespace ChinaClock
             {
                 if (hd != _hotDate) { _hotDate = hd; Invalidate(); }
                 UpdateDayTip(hd);
-                Cursor = AgendaStore.Has(hd) ? Cursors.Hand : Cursors.Default;
+                Cursor = AgendaStore.Has(hd) || CalDavSubscription.Has(hd) ? Cursors.Hand : Cursors.Default;
             }
             else
             {
@@ -459,6 +459,8 @@ namespace ChinaClock
             CalendarData.DayInfo di = CalendarData.Get(d);
             string reason = CalendarData.BadgeReason(d, di.Badge, di.Festival);
             List<string> agenda = AgendaStore.For(d);
+            foreach (AgendaItem item in CalDavSubscription.On(d))
+                agenda.Add((item.Time == null ? "" : item.Time + " ") + item.Text);
             if (agenda.Count == 0 && (reason == null || reason == "周末"))
             {
                 _tipPanel.SetToolTip(this, "");
@@ -687,12 +689,34 @@ namespace ChinaClock
             else
             {
                 _pickMode = 3;
-                _listItems = AgendaStore.Upcoming(Now().Date, 14);
+                LoadUpcoming();
                 _listScroll = 0;
             }
             _hot = -1;
             _hotDate = DateTime.MinValue;
             Invalidate();
+        }
+
+        internal void RefreshAgenda()
+        {
+            if (_pickMode == 3) LoadUpcoming();
+            ClearDayTip();
+            Invalidate();
+        }
+
+        private void LoadUpcoming()
+        {
+            DateTime from = Now().Date;
+            _listItems = AgendaStore.Upcoming(from, 14);
+            if (!Settings.CalDav.HasSubscription && !Settings.CalDav.Writes) return;
+            for (int i = 0; i < 14; i++) _listItems.AddRange(CalDavSubscription.On(from.AddDays(i)));
+            // Preserve the original file order for same-day local rows.
+            for (int i = 0; i < _listItems.Count; i++) _listItems[i].Seq = i;
+            _listItems.Sort(delegate(AgendaItem a, AgendaItem b)
+            {
+                int day = a.Date.CompareTo(b.Date);
+                return day != 0 ? day : a.Seq.CompareTo(b.Seq);
+            });
         }
 
         // 年月选择器视觉/测试入口（--picker-demo）：直接进入选月视图
@@ -1061,6 +1085,8 @@ namespace ChinaClock
             // 当天日程（最多 6 行，超出折叠）
             y += DrawSectionTitle(g, "日程", y, rx, rw);
             List<AgendaItem> items = AgendaStore.On(d);
+            bool emptyAgenda = items.Count == 0;
+            items.AddRange(CalDavSubscription.On(d));
             if (items.Count == 0)
             {
                 TextRenderer.DrawText(g, "暂无日程，点下方按钮添加", _fSmall,
@@ -1089,7 +1115,6 @@ namespace ChinaClock
                 }
             }
             // 添加/编辑日程：轻量"图标+文字"链接式按钮（悬停补圆角底），替代笨重的灰底块
-            bool emptyAgenda = items.Count == 0;
             string btnText = emptyAgenda ? "添加日程" : "编辑日程";
             string btnGlyph = emptyAgenda ? "\uE710" : "\uE70F";   // MDL2：加号 / 铅笔
             Size btnTsz = TextRenderer.MeasureText(g, btnText, _fInfo);
@@ -1500,7 +1525,7 @@ namespace ChinaClock
             }
 
             // B4：有日程的日子画圆点（左上角，避让节日小字行）
-            if (!other && AgendaStore.Has(d))
+            if (!other && (AgendaStore.Has(d) || CalDavSubscription.Has(d)))
             {
                 int dsz = Scale(5);
                 using (SolidBrush b = new SolidBrush(_cDot))
