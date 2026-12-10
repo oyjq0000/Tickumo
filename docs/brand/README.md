@@ -40,7 +40,7 @@
 程序与文档使用对应的独立图标资产。
 
 托盘 16/20px 图标单独简化细节，保留橙色主体、黄色折角和表情；较大尺寸显示完整角色。
-`TaskbarChinaClock.cs` 的 `AppIcon.DrawMark` 是 Windows 图标的唯一绘制实现，运行时托盘/窗体直接使用，
+`UI/AppIcon.cs` 的 `AppIcon.DrawMark` 是 Windows 图标的唯一绘制实现，运行时托盘/窗体直接使用，
 `make-ico.ps1` 复用同一实现生成编译期 ICO，避免两份绘制逻辑发生偏差。
 
 在 Windows 项目根目录运行：

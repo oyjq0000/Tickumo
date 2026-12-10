@@ -1,0 +1,207 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Text;
+
+namespace ChinaClock
+{
+    // ============================ 设置 ============================
+
+    // settings.ini（%APPDATA%\ChinaClock\settings.ini），零依赖 key=value；
+    // 各窗体直接读静态字段，设置窗保存后立即生效
+    internal static class Settings
+    {
+        public static bool ShowSeconds = true;
+        public static bool ShowWeekday = true;
+        public static bool ShowDateLine = true;
+        public static string CustomTimeFormat = "";  // 非空时优先生效（DateTime 格式串）
+        public static string MainTzId = "China Standard Time"; // 主时区（F3）：时钟/日历/提醒跟随；特殊值 "Local"=跟随本机（Z2 兼容别名）
+        public static bool MainTzFollowSystem = false; // Z1：主时区跟随系统；勾选后与 Windows 时区一致，MainTzId 仍保存用户选定的固定时区，取消勾选即恢复
+        public static bool ShowSecondClock = false;  // 第二时区双时钟（A3）
+        public static string SecondTzId = "UTC";     // Windows 时区 Id
+        public static string SecondTzLabel = "UTC";
+        public static bool ShowWeekNumbers = false;  // 日历左侧周数列（B2）
+        public static bool ShowLocalClock = true;    // 本机时间行（F2）：本机时区≠主时区时显示（一致自动隐藏）
+        public static int ThemeMode = 0;             // 0=跟随系统 1=浅色 2=深色（C1）
+        public static string Accent = "#4472C4";     // 强调色（C3）
+        public static bool AutoFetchHolidays = true; // B1：每日自动更新假日数据
+        public static string HolidaysFetchedAt = "";
+        public static int ClickActionLeft = 0;       // 时钟左键单击：0=日历面板 1=设置 2=新建日程 3=无（A6）
+        public static int ClickActionMiddle = 1;     // 时钟中键：0=无 1=设置 2=新建日程 3=日历面板
+        public static int RemindAdvanceMinutes = 0;  // 日程到点提醒提前量（分钟，0=到点才提醒）
+        public static bool HotkeyEnabled = true;     // 全局热键 Ctrl+Alt+C 开/关日历面板
+        public static int PanelX = -1, PanelY = -1;  // 日历面板记忆位置（-1=自动锚在时钟旁；拖动头部后记录）
+        // 飞书多端同步（B10）：App Secret 经 DPAPI 加密后存 FeishuSecretEnc（明文不落盘）
+        public static bool FeishuEnabled = false;
+        public static string FeishuAppId = "";
+        public static string FeishuSecretEnc = "";
+        public static string FeishuCalId = "";      // 共享日历 calendar_id（v1.5 起同步目标=飞书日历）
+        public static string FeishuOpenId = "";     // 授权用户 open_id（非敏感；重连/修复时补授权用）
+        public static int FeishuPollMinutes = 10;   // 轮询间隔（分钟，1/2/5/10/30；默认 10——免费版 1 万次/月额度友好）
+        public static string FeishuLastSync = "";
+        // F2：最近一次同步失败的持久化状态（此前失败只靠气泡、30 分钟节流即逝，
+        // 设置窗完全看不到故障）。时间统一 yyyy-MM-dd HH:mm，与 FeishuLastSync 同格式；
+        // 成功轮会清空（见 FeishuSync.ClearErrorState），断开连接也会清空
+        public static string FeishuLastError = "";
+        public static string FeishuLastErrorAt = "";
+        // R3a：错误分类的持久化名（FeishuErrorKind.ToString()，如 FieldMissing）。
+        // 仅凭文本重启进程后无法可靠区分"本地错误/网络错误"，所以分类结果本身落盘；
+        // 界面判断是否提供修复按钮优先读它（FeishuSync.ParseErrorKind 还原）
+        public static string FeishuLastErrorKind = "";
+
+        // 数据目录与 AgendaStore 同源（CHINA_CLOCK_DATA_DIR 可整体指向独立目录，审查 T15）
+        public static readonly string FilePath = Path.Combine(AgendaStore.DataDir, "settings.ini");
+
+        public static void Load()
+        {
+            try
+            {
+                if (!File.Exists(FilePath)) return;
+                foreach (string raw in File.ReadAllLines(FilePath))
+                {
+                    int i = raw.IndexOf('=');
+                    if (i <= 0) continue;
+                    ApplyLine(raw.Substring(0, i).Trim(), raw.Substring(i + 1).Trim());
+                }
+                FinishLoad();
+            }
+            catch { }
+        }
+
+        // Z1：settings.ini 单行解析（Load 的循环体提出来，--selftest 可直接喂键值，
+        // 不触碰磁盘上的真实配置）
+        internal static void ApplyLine(string k, string v)
+        {
+            switch (k)
+            {
+                case "ShowSeconds": ShowSeconds = GetBool(v, ShowSeconds); break;
+                case "ShowWeekday": ShowWeekday = GetBool(v, ShowWeekday); break;
+                case "ShowDateLine": ShowDateLine = GetBool(v, ShowDateLine); break;
+                case "CustomTimeFormat": CustomTimeFormat = v; break;
+                case "MainTzId": if (v.Length > 0) MainTzId = v; break;
+                case "MainTzFollowSystem": MainTzFollowSystem = GetBool(v, MainTzFollowSystem); break; // Z1
+                case "ShowSecondClock": ShowSecondClock = GetBool(v, ShowSecondClock); break;
+                case "SecondTzId": if (v.Length > 0) SecondTzId = v; break;
+                case "SecondTzLabel": SecondTzLabel = v; break;
+                case "ShowWeekNumbers": ShowWeekNumbers = GetBool(v, ShowWeekNumbers); break;
+                case "ShowLocalClock": ShowLocalClock = GetBool(v, ShowLocalClock); break;
+                case "ThemeMode": ThemeMode = GetInt(v, ThemeMode); break;
+                case "Accent": if (v.Length > 0) Accent = v; break;
+                case "AutoFetchHolidays": AutoFetchHolidays = GetBool(v, AutoFetchHolidays); break;
+                case "HolidaysFetchedAt": HolidaysFetchedAt = v; break;
+                case "ClickActionLeft": ClickActionLeft = GetInt(v, ClickActionLeft); break;
+                case "ClickActionMiddle": ClickActionMiddle = GetInt(v, ClickActionMiddle); break;
+                case "RemindAdvanceMinutes": RemindAdvanceMinutes = GetInt(v, RemindAdvanceMinutes); break;
+                case "HotkeyEnabled": HotkeyEnabled = GetBool(v, HotkeyEnabled); break;
+                case "PanelX": PanelX = GetInt(v, PanelX); break;
+                case "PanelY": PanelY = GetInt(v, PanelY); break;
+                case "FeishuEnabled": FeishuEnabled = GetBool(v, FeishuEnabled); break;
+                case "FeishuAppId": FeishuAppId = v; break;
+                case "FeishuSecretEnc": FeishuSecretEnc = v; break;
+                case "FeishuCalId": FeishuCalId = v; break;   // v1.5：旧键 FeishuTableApp/TableId/DocUrl 不再读取（ini 未知键自然忽略）
+                case "FeishuOpenId": FeishuOpenId = v; break;
+                case "FeishuPollMinutes": FeishuPollMinutes = GetInt(v, FeishuPollMinutes); break;
+                case "FeishuLastSync": FeishuLastSync = v; break;
+                case "FeishuLastError": FeishuLastError = v; break;      // F2
+                case "FeishuLastErrorAt": FeishuLastErrorAt = v; break;  // F2
+                case "FeishuLastErrorKind": FeishuLastErrorKind = v; break; // R3a
+            }
+        }
+
+        // Z1：载入收尾的旧数据迁移——老版本用 MainTzId="Local" 表达"跟随本机"，
+        // 新模型改用 MainTzFollowSystem=true；老格式会覆盖掉固定时区 Id，迁回北京默认
+        internal static void FinishLoad()
+        {
+            if (MainTzId == MainClock.LocalMarker) { MainTzFollowSystem = true; MainTzId = "China Standard Time"; }
+        }
+
+        // 解密缓存：轮询频繁，避免每次都做 DPAPI 解密
+        private static string _secretCache, _secretCacheFrom;
+        public static string FeishuSecret
+        {
+            get
+            {
+                if (FeishuSecretEnc.Length == 0) return "";
+                if (_secretCacheFrom == FeishuSecretEnc && _secretCache != null) return _secretCache;
+                _secretCache = DpCred.Unprotect(FeishuSecretEnc);
+                _secretCacheFrom = FeishuSecretEnc;
+                return _secretCache;
+            }
+        }
+
+        public static void Save()
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
+                List<string> lines = new List<string>();
+                lines.Add("ShowSeconds=" + ShowSeconds);
+                lines.Add("ShowWeekday=" + ShowWeekday);
+                lines.Add("ShowDateLine=" + ShowDateLine);
+                lines.Add("CustomTimeFormat=" + CustomTimeFormat);
+                lines.Add("MainTzId=" + MainTzId);
+                lines.Add("MainTzFollowSystem=" + MainTzFollowSystem); // Z1
+                lines.Add("ShowSecondClock=" + ShowSecondClock);
+                lines.Add("SecondTzId=" + SecondTzId);
+                lines.Add("SecondTzLabel=" + SecondTzLabel);
+                lines.Add("ShowWeekNumbers=" + ShowWeekNumbers);
+                lines.Add("ShowLocalClock=" + ShowLocalClock);
+                lines.Add("ThemeMode=" + ThemeMode);
+                lines.Add("Accent=" + Accent);
+                lines.Add("AutoFetchHolidays=" + AutoFetchHolidays);
+                lines.Add("HolidaysFetchedAt=" + HolidaysFetchedAt);
+                lines.Add("ClickActionLeft=" + ClickActionLeft);
+                lines.Add("ClickActionMiddle=" + ClickActionMiddle);
+                lines.Add("RemindAdvanceMinutes=" + RemindAdvanceMinutes);
+                lines.Add("HotkeyEnabled=" + HotkeyEnabled);
+                lines.Add("PanelX=" + PanelX);
+                lines.Add("PanelY=" + PanelY);
+                lines.Add("FeishuEnabled=" + FeishuEnabled);
+                lines.Add("FeishuAppId=" + FeishuAppId);
+                lines.Add("FeishuSecretEnc=" + FeishuSecretEnc);
+                lines.Add("FeishuCalId=" + FeishuCalId);
+                lines.Add("FeishuOpenId=" + FeishuOpenId);
+                lines.Add("FeishuPollMinutes=" + FeishuPollMinutes);
+                lines.Add("FeishuLastSync=" + FeishuLastSync);
+                lines.Add("FeishuLastError=" + FeishuLastError);      // F2：失败状态持久化
+                lines.Add("FeishuLastErrorAt=" + FeishuLastErrorAt);  // F2
+                lines.Add("FeishuLastErrorKind=" + FeishuLastErrorKind); // R3a：分类名持久化
+                File.WriteAllLines(FilePath, lines.ToArray());
+            }
+            catch { }
+        }
+
+        private static bool GetBool(string v, bool fallback) { bool b; return bool.TryParse(v, out b) ? b : fallback; }
+        private static int GetInt(string v, int fallback) { int i; return int.TryParse(v, out i) ? i : fallback; }
+
+    // 恢复默认设置（只动 settings.ini 对应项；agenda.txt/holidays.txt 用户数据
+    // 与飞书同步配置不受影响）
+    public static void ResetToDefaults()
+        {
+            ShowSeconds = true;
+            ShowWeekday = true;
+            ShowDateLine = true;
+            CustomTimeFormat = "";
+            MainTzId = "China Standard Time";
+            MainTzFollowSystem = false; // Z1：默认不跟随系统（保持原默认行为不变）
+            ShowSecondClock = false;
+            SecondTzId = "UTC";
+            SecondTzLabel = "UTC";
+            ShowWeekNumbers = false;
+            ShowLocalClock = true;
+            ThemeMode = 0;
+            Accent = "#4472C4";
+            AutoFetchHolidays = true;
+            HolidaysFetchedAt = "";
+            ClickActionLeft = 0;
+            ClickActionMiddle = 1;
+            RemindAdvanceMinutes = 0;
+            HotkeyEnabled = true;
+            PanelX = -1;
+            PanelY = -1;
+            Save();
+        }
+    }
+}

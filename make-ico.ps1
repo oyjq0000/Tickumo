@@ -7,12 +7,11 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
-# Extract only AppIcon: the application stays a single compilable C# file and
-# its icon no longer needs a second, manually synchronized PowerShell renderer.
-$sourcePath = Join-Path $PSScriptRoot 'TaskbarChinaClock.cs'
+# Compile the shared renderer without building the rest of the application.
+$sourcePath = Join-Path $PSScriptRoot 'UI\AppIcon.cs'
 $source = [IO.File]::ReadAllText($sourcePath, [Text.Encoding]::UTF8)
 $match = [regex]::Match($source, '(?ms)^    internal static class AppIcon\r?\n    \{.*?^    \}')
-if (-not $match.Success) { throw 'Cannot find the AppIcon class in TaskbarChinaClock.cs.' }
+if (-not $match.Success) { throw 'Cannot find the AppIcon class in UI\AppIcon.cs.' }
 $hasher = [Security.Cryptography.SHA256]::Create()
 try { $hash = [BitConverter]::ToString($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($match.Value))).Replace('-', '') }
 finally { $hasher.Dispose() }

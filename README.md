@@ -231,26 +231,11 @@ agenda.txt 读取失败（文件被占用等）时写操作中止不落盘，绝
 Windows 上可运行 `powershell -File scripts/verify.ps1` 一次完成图标生成、主程序与 MCP bridge 编译、三组现有自测；
 结果、图标预览与可执行文件保存在 `artifacts/windows/`。GitHub Actions 在 PR 与主线更新时执行同样的验证。
 
-零第三方依赖，使用 Windows 自带 .NET Framework 编译：
+仅编译时运行 `powershell -File scripts/build.ps1`。脚本使用系统自带的 .NET Framework 编译器，
+在仓库根目录生成独立的 `TaskbarChinaClock.exe` 和 `ChinaClockMcpBridge.exe`。用 `-OutputDirectory` 可指定其他输出目录。
+主程序按职责组织源码，`Shared/` 的 JSON 解析器和日程文件锁编译进两个程序，发布包可直接运行。
 
-```
-C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:winexe ^
-  -win32icon:TaskbarChinaClock.ico ^
-  -out:TaskbarChinaClock.exe -r:System.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll ^
-  -r:C:\Windows\Microsoft.NET\assembly\GAC_MSIL\UIAutomationClient\v4.0_4.0.0.0__31bf3856ad364e35\UIAutomationClient.dll ^
-  -r:C:\Windows\Microsoft.NET\assembly\GAC_MSIL\UIAutomationTypes\v4.0_4.0.0.0__31bf3856ad364e35\UIAutomationTypes.dll ^
-  -r:C:\Windows\Microsoft.NET\assembly\GAC_MSIL\WindowsBase\v4.0_4.0.0.0__31bf3856ad364e35\WindowsBase.dll ^
-  TaskbarChinaClock.cs
-```
-
-内置 244 项历法/黄历/星宿/物候/数九三伏/倒数日/**日程解析（含英文别名）**/配置备份解析/停靠几何/时钟名匹配/**任务栏时钟窄槽位选行判定（PickLineMode：Inline/Stacked/NoWeek 三形态阶梯，C2）**/飞书日历同步（JSON 解析·DPAPI·**Windows→IANA 时区映射·行↔事件往返恒等·对账规则表①–⑩·误删守卫·幂等键·映射状态文件·规范形身份**）/**错误分类纯函数与持久化往返·错误装饰·通知失败优先判定**/**飞书同步界面状态推导·错误提示映射·状态摘要（跨日带日期）**/**审查修复回归（闰月名称·法定假日离线兜底·日期校验·农历提前推算含春节前与过期缓存·管理器行级合并·不变文化日期·编辑器基线合并·值对账删除传播·上界节假日）**/**主时区跟随系统（Zone 跟随判定·旧版 Local 别名迁移·时区签名切换判定·ini 新键解析·系统时区标签同源判定）**/应用图标自测：`TaskbarChinaClock.exe --selftest`（结果写入 `selftest-result.txt`）。
-
-MCP bridge 另编一份（target 为控制台 exe，仅依赖 System.dll）：
-
-```
-C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:exe ^
-  -out:ChinaClockMcpBridge.exe -r:System.dll ChinaClockMcpBridge.cs
-```
+内置 260 项历法/黄历/星宿/物候/数九三伏/倒数日/**日程解析（含英文别名）**/配置备份解析/停靠几何/时钟名匹配/**任务栏时钟窄槽位选行判定（PickLineMode：Inline/Stacked/NoWeek 三形态阶梯，C2）**/飞书日历同步（JSON 解析·DPAPI·**Windows→IANA 时区映射·行↔事件往返恒等·对账规则表①–⑩·误删守卫·幂等键·映射状态文件·规范形身份**）/**错误分类纯函数与持久化往返·错误装饰·通知失败优先判定**/**飞书同步界面状态推导·错误提示映射·状态摘要（跨日带日期）**/**审查修复回归（闰月名称·法定假日离线兜底·日期校验·农历提前推算含春节前与过期缓存·管理器行级合并·不变文化日期·编辑器基线合并·值对账删除传播·上界节假日）**/**主时区跟随系统（Zone 跟随判定·旧版 Local 别名迁移·时区签名切换判定·ini 新键解析·系统时区标签同源判定）**/应用图标自测：`TaskbarChinaClock.exe --selftest`（结果写入 `selftest-result.txt`）。
 
 bridge 自带 73 项自测（别名解析/窗口展开/农历锚点/next 未开始语义/**同日按时分排序**/JSON 往返/**JSON-RPC 数字类型**/tools 字面量/数据目录 env 覆盖/**写侧 add·去重·dry_run·update·delete·缺文件新建·读取失败中止·他人持锁时报占用·废弃锁接管**/工具层端到端/**主时区跟随 settings.ini·无配置回退北京时间·跟随系统勾选覆盖固定 Id·旧版 Local 别名·不勾选固定 Id 生效**）：`ChinaClockMcpBridge.exe --selftest`；
 另有真实 stdio 子进程协议回环测试 `mcp-bridge-test.ps1`（initialize/tools/list/三个读工具/写侧全链路 add→去重→dry_run→update→delete/坏 JSON/未知方法/EOF 共 26 项）。
@@ -258,7 +243,7 @@ bridge 自带 73 项自测（别名解析/窗口展开/农历锚点/next 未开�
 应用图标为「刻豆」橙色折角小豆子：运行时托盘/窗体图标由 `AppIcon` 按目标尺寸独立绘制，16/20px 使用简化细节。
 `make-ico.ps1` 直接复用源码中的 `AppIcon` 绘制实现，生成 `TaskbarChinaClock.ico`，供 `-win32icon` 编译期嵌入；
 修改 `AppIcon.DrawMark` 后运行 `powershell -File make-ico.ps1`，再重新编译程序。品牌 SVG 与使用说明见 [docs/brand](docs/brand/README.md)。
-另有主时区逻辑反射测试 `tz-logic-test.ps1`（需先把源码编成库：见脚本头注释），校验时区解析/**跟随系统勾选**/非法 Id 回退/同偏移隐藏本机时间/ini 读写。
+另有主时区逻辑反射测试 `tz-logic-test.ps1`（先运行 `scripts/build.ps1`），校验时区解析/**跟随系统勾选**/非法 Id 回退/同偏移隐藏本机时间/ini 读写。
 另有无鼠标视觉验证入口：`--show-panel` / `--settings`（或 `--settings:N` 直开第 N 页，0 外观 … 4 数据与备份）/ `--agenda-demo` / `--list-demo` / `--picker-demo` / `--day-detail`（日期详情卡片）/ `--feishu-demo`，
 以及调试入口 `--pretend-dock:left|top|right`（强制按指定停靠边定位，无需真的挪任务栏）。
 

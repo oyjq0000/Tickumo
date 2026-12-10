@@ -27,13 +27,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Generate icons, compile, and run existing self-tests
+      - name: Build both executables and run verification
         run: .\scripts\verify.ps1 -ArtifactDirectory "$env:GITHUB_WORKSPACE\artifacts\windows"
 
-      - name: Prepare release bundle (binaries + MCP config sample + SHA256)
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: powershell
-        run: .\scripts\release-bundle.ps1 -ArtifactDirectory "$env:GITHUB_WORKSPACE\artifacts\windows" -Tag "$env:GITHUB_REF_NAME"
+      - name: Verify distributable bundle
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { '' }
+          .\scripts\release-bundle.ps1 -ArtifactDirectory "$env:GITHUB_WORKSPACE\artifacts\windows" -Tag $tag
 
       - name: Upload Windows binaries, icon, and verification logs
         if: always()

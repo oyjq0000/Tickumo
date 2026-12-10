@@ -1,0 +1,1553 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace ChinaClock
+{
+    // ============================ 日历面板 ============================
+
+    internal sealed class CalendarPanel : Form
+    {
+        private static readonly string[] WeekNames = { "一", "二", "三", "四", "五", "六", "日" };
+        private static readonly string[] WeekFull = { "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六" };
+
+        private DateTime _selected;   // 头部展示的日期
+        private DateTime _viewMonth;  // 视口顶块对应的月份（吸附完成后与滚动零偏移对齐）
+        private readonly Timer _timer = new Timer();
+        private float _s = 1f;
+        private int _pad, _headerH, _titleH, _weekH, _cellH, _cellW, _footerH;
+        private int _offDate, _offInfo; // 头部日期行/农历行距头部顶端的物理偏移（按字体行高算得）
+        private Font _fTime, _fDate, _fInfo, _fWeek, _fDay, _fSmall, _fFoot;
+        private Font _fIcon;                     // Segoe 图标字体（添加/编辑日程小图标），可能为 null
+        private Font _fSection;                  // 小节标题粗体（日程/黄历 + 宜/忌标签）
+        private Rectangle _btnToday, _btnAgenda;
+        private Rectangle _viewport;             // 滚动视口（月块卡片流区域，mode0 的可见范围）
+        private int _viewportH;                  // 视口高（构造时按 DPI 定）
+        private int _pickMode;      // 中部层级：0=月块卡片流 1=选月 2=选年（十年区）3=近期日程列表
+        private int _pickYear;      // 选月/选年视图浏览的年份
+        private int _scrollOffset;               // 滚动像素偏移（块 k 顶部 y = k*STEP - offset；吸附后归零）
+        private int _hot = -1;      // 悬停：-1 无 4=回到今天 5=近期日程 10+i=选择器格子 200+i=列表行
+        private DateTime _hotDate = DateTime.MinValue; // 月块日格悬停（按日期，滚动后不易错位）
+        private DateTime _lastWheel = DateTime.MinValue; // 最近滚轮时间（900ms 内显示月份提示浮层）
+        private readonly Timer _anim = new Timer();       // 16ms 吸附动画（仅动画期间开启）
+        private int _animFrom, _animTo;                   // 吸附动画起止偏移
+        private DateTime _animStart;                      // 吸附动画起始时刻
+        private DateTime _todayCache = DateTime.MinValue; // 帧级今天缓存（Now() 每格调用是时区转换）
+        private int _wkCol;         // 周数列宽（B2，设置可关）
+        private ToolTip _tipPanel;  // 日程/角标悬停提示（B4/N4）
+        private DateTime _tipDay = DateTime.MinValue;
+        private AgendaEditor _editor; // 日程编辑窗（B4）
+        private bool _editOpen;       // 编辑期间面板不因失焦关闭
+        private List<AgendaItem> _listItems; // 近期日程列表数据（N2）
+        private int _listScroll;             // 列表滚过的行数
+        private bool _hasLocal;              // 头部本机时间（F2，本机时区≠主时区才有，画在大时间右侧）
+        private int _calW;                   // 月历区宽度（卡片开合前的面板宽）
+        private int _calX;                   // 月历区在窗内的 x 偏移（详情卡片开在另一侧时 > 0）
+        private bool _cardOpen;              // 日期详情卡片（F1，优效日历式侧弹卡）
+        private DateTime _cardDay;
+        private int _cardSide = -1;          // 卡片展开方向：-1=左侧（默认） 1=右侧（面板停靠左下时）
+        private int _cardW;                  // 卡片宽（Scale 后）
+        private Rectangle _cardRect;         // 卡片矩形（窗内坐标；收起时 Empty）
+        private Rectangle _btnCardPrev, _btnCardNext, _btnCardClose, _btnCardEdit;
+        private int _cardHot;                // 卡片悬停：0无 1=‹ 2=› 3=× 4=编辑日程
+        // 日格点击节奏：短时间重复点同一天 = 连点浏览，卡片保持打开不闪收
+        // （>650ms 的从容第二次单击才收起）。
+        private DateTime _lastGridClick = DateTime.MinValue;
+        private DateTime _lastGridClickDay = DateTime.MinValue;
+
+        [DllImport("user32.dll")] private static extern bool ReleaseCapture();
+        [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        // 配色由 PanelPalette 按主题/强调色生成（C1/C3）
+        private PanelPalette P;
+        private Color _cText, _cSub, _cRed, _cBlue, _cGood, _cAccent, _cDim,
+            _cDimSub, _cSubLunar, _cSelBg, _cHover, _cBtnBg, _cBtnHot,
+            _cBorder, _cRestBg, _cRestFg, _cWorkBg, _cWorkFg, _cDot;
+
+        public CalendarPanel()
+        {
+            Icon = AppIcon.Shared;          // Alt-Tab 处显示品牌图标
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            TopMost = true;
+            KeyPreview = true;
+            DoubleBuffered = true;
+
+            using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) _s = g.DpiX / 96f;
+
+            // 主题与强调色（C1/C3）——面板每次打开重建，改设置后下次打开即生效
+            Settings.Load();
+            P = PanelPalette.Load();
+            BackColor = P.Back;
+            _cText = P.Text; _cSub = P.Sub; _cRed = P.Red; _cBlue = P.Blue; _cGood = P.Good; _cAccent = P.Accent; _cDim = P.Dim;
+            _cDimSub = P.DimSub; _cSubLunar = P.SubLunar; _cSelBg = P.SelBg; _cHover = P.Hover;
+            _cBtnBg = P.BtnBg; _cBtnHot = P.BtnHot; _cBorder = P.Border; _cDot = P.Dot;
+            _cRestBg = P.RestBg; _cRestFg = P.RestFg; _cWorkBg = P.WorkBg; _cWorkFg = P.WorkFg;
+
+            // 字体先行创建：头部三行按字体实际行高排版，固定 y 偏移在换字体/DPI 下会失真
+            // （与 kimi-cli 讨论结论：y时间=12，y日期=y时间+H时间+4，y农历=y日期+H日期+2，
+            //   头部高=y农历+H农历+6，各间隙为常量、行高用 MeasureText 实测）
+            _fTime = new Font("Segoe UI Semibold", 19F);
+            _fDate = new Font("Microsoft YaHei UI", 10.5F);
+            _fInfo = new Font("Microsoft YaHei UI", 9F);
+            _fWeek = new Font("Microsoft YaHei UI", 9.5F);
+            _fDay = new Font("Segoe UI", 10.5F, FontStyle.Bold);
+            _fSmall = new Font("Microsoft YaHei UI", 8.5F);
+            _fFoot = new Font("Microsoft YaHei UI", 9.5F);
+            _fIcon = MakeIconFont(10F);
+            _fSection = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
+            int hTime = TextRenderer.MeasureText("00:00:00", _fTime).Height;
+            int hDate = TextRenderer.MeasureText("2026年11月4日 星期三", _fDate).Height;
+            int hInfo = TextRenderer.MeasureText("农历 九月廿六", _fInfo).Height;
+            _offDate = Scale(12) + hTime + Scale(4);
+            _offInfo = _offDate + hDate + Scale(2);
+            _headerH = _offInfo + hInfo + Scale(6);
+            _hasLocal = LocalClock.Enabled; // F2：本机时间画在头部大时间右侧（时区不同才显示）
+
+            _pad = Scale(14); _titleH = Scale(32); _weekH = Scale(28);
+            _cellH = Scale(60); _cellW = Scale(58); _footerH = Scale(40);
+            _wkCol = Settings.ShowWeekNumbers ? Scale(30) : 0;
+            int w = _pad * 2 + _wkCol + _cellW * 7;
+            _calW = w; // 月历区宽度
+            if (_cardW == 0) _cardW = Scale(236); // 详情卡片宽度（窗内常驻预留；F5 加维度后 212 放不下月相/百忌行）
+            int gap = Scale(8);
+            int fullW = _calW + gap + _cardW; // 窗口常驻全宽 = 月历 + 透明缝隙 + 卡片
+            // 滚动视口：能同时看到当前月块与下月块的开头（月块步进见 ViewportStep()）
+            _viewportH = Scale(452);
+            int h = _pad + _headerH + _titleH + _viewportH + _footerH + Scale(8);
+
+            Rectangle tray; DockEdge dock;
+            TaskbarLayout.Current(out tray, out dock);
+            // 目标屏幕先定下来（审查 S08）：有记忆位置就用它所在屏，否则用任务栏屏。
+            // 尺寸必须按**最终目标屏**的工作区算——此前按任务栏屏算完尺寸、位置却
+            // 移到另一块小屏，结果面板超出那块屏的工作区
+            Screen scr;
+            if (Settings.PanelX >= 0 && Settings.PanelY >= 0)
+                scr = Screen.FromPoint(new Point(Settings.PanelX, Settings.PanelY));
+            else
+                scr = tray.IsEmpty ? Screen.PrimaryScreen : Screen.FromRectangle(tray);
+            // 审查 T16/R12/S08：按目标屏幕工作区同时钳制宽高。
+            // 宽度：月历本身是硬核；卡片可收缩到 200 逻辑像素，仍放不下就改为
+            // **覆盖式**（卡片盖在月历上，不再并排占宽）——1280×200% 这类小屏
+            // 原来 868+16+400=1284 > 可用宽，缩到下限也放不下。
+            // 高度：视口可下探到 160 逻辑像素（视口可滚动），面板完整落在工作区内
+            Rectangle waPre = scr.WorkingArea;
+            int maxW = waPre.Width - Scale(16);
+            bool cardOverlay = false;
+            if (fullW > maxW)
+            {
+                int shrink = fullW - maxW;
+                int minCard = Scale(200);
+                if (_cardW - shrink >= minCard)
+                {
+                    _cardW -= shrink;
+                    fullW = _calW + gap + _cardW;
+                }
+                else
+                {
+                    // 收缩到下限仍超宽 → 覆盖式：窗口只留月历宽度，卡片浮在其上
+                    cardOverlay = true;
+                    fullW = _calW;
+                }
+            }
+            int maxH = waPre.Height - Scale(16);
+            if (h > maxH)
+            {
+                _viewportH = Math.Max(Scale(160), _viewportH - (h - maxH));
+                h = _pad + _headerH + _titleH + _viewportH + _footerH + Scale(8);
+            }
+            Size = new Size(fullW, h);
+
+            // F1：窗口自创建起常驻全尺寸，月历固定占窗内一侧、卡片预留另一侧。
+            // 开合只切换透明分区（Region），不改窗口位置/大小——反复 resize/移动
+            // 正是此前"单击日期闪烁"的根源（卡片区域反复露底/覆盖）。
+            // 关闭时卡片区不在 Region 内：不可见、鼠标点击穿透。
+            _cardSide = dock == DockEdge.Left ? 1 : -1; // 卡片朝屏幕中央：左停靠→右侧，其余→左侧
+            if (cardOverlay)
+            {
+                // 覆盖式：卡片与月历同区，打开时浮在月历之上
+                _calX = 0;
+                _cardRect = new Rectangle(0, 0, _calW, h);
+            }
+            else if (_cardSide < 0)
+            {
+                _calX = _cardW + gap;                          // 卡片在左：月历靠右
+                _cardRect = new Rectangle(0, 0, _cardW, h);
+            }
+            else
+            {
+                _calX = 0;                                      // 卡片在右：月历靠左
+                _cardRect = new Rectangle(_calW + gap, 0, _cardW, h);
+            }
+            Region = new Region(RoundedPath(new Rectangle(_calX, 0, _calW - 1, h - 1), Scale(10)));
+
+            // 月历区锚到时钟所在角（窗口额外带上卡片区宽度，月历可见位置与旧版一致）
+            var wa = scr.WorkingArea;
+            Point loc;
+            if (dock == DockEdge.Top) loc = new Point(wa.Right - fullW - Scale(10), wa.Top + Scale(8));
+            else if (dock == DockEdge.Left) loc = new Point(wa.Left + Scale(10), wa.Bottom - h - Scale(8));
+            else loc = new Point(wa.Right - fullW - Scale(10), wa.Bottom - h - Scale(8)); // 底/右停靠
+            loc.X = Math.Max(wa.Left, Math.Min(loc.X, wa.Right - fullW));
+            loc.Y = Math.Max(wa.Top, Math.Min(loc.Y, wa.Bottom - h));
+            if (Settings.PanelX >= 0 && Settings.PanelY >= 0)
+            {
+                // 记忆位置（A8：拖动头部后保存）：钳回该位置所在屏幕的工作区，
+                // 屏幕拓扑变化（拔显示器等）时自动收回可见范围。
+                // 目标屏 scr 已按该记忆位置选定，尺寸也是按它的工作区算的（审查 S08）
+                loc = new Point(
+                    Math.Max(wa.Left, Math.Min(Settings.PanelX, wa.Right - fullW)),
+                    Math.Max(wa.Top, Math.Min(Settings.PanelY, wa.Bottom - h)));
+            }
+            Location = loc;
+
+            DateTime now = Now();
+            _selected = now.Date;
+            _viewMonth = new DateTime(now.Year, now.Month, 1);
+
+            _tipPanel = new ToolTip { InitialDelay = 400, ReshowDelay = 300, ShowAlways = true };
+
+            _timer.Interval = 500;
+            _timer.Tick += delegate { Invalidate(); };
+            _timer.Start();
+
+            // 滚动吸附动画（仅动画期间开启，见 TickAnim）
+            _anim.Interval = 16;
+            _anim.Tick += delegate { TickAnim(); };
+        }
+
+        private int Scale(int v) { return (int)Math.Round(v * _s); }
+
+        private static DateTime Now()
+        {
+            return MainClock.Now; // F3：跟随设置里的主时区
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x80;  // WS_EX_TOOLWINDOW
+                cp.ClassStyle |= 0x20000;
+                return cp;
+            }
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            CalendarData.ReloadOverrides();
+            AgendaStore.Reload(); // 每次打开面板刷新日程/节假日配置
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode == Keys.Escape)
+            {
+                if (_cardOpen) { CloseCard(); return; }              // 先收详情卡片（F1）
+                if (_pickMode != 0) { _pickMode = 0; Invalidate(); } // 再收起年月选择器，最后关面板
+                else Close();
+                return;
+            }
+            if (_pickMode == 3) return; // 列表视图无导航
+
+            // 键盘导航（与主流日历一致）：方向键移日、PgUp/PgDn 翻页、T 回今天、Enter 开卡片
+            int dx = 0, dy = 0;
+            switch (e.KeyCode)
+            {
+                case Keys.Left: dx = -1; break;
+                case Keys.Right: dx = 1; break;
+                case Keys.Up: dy = -1; break;
+                case Keys.Down: dy = 1; break;
+                case Keys.PageUp: StepMonth(-1); return;
+                case Keys.PageDown: StepMonth(1); return;
+                case Keys.T: GoToday(); return;
+                case Keys.Enter:
+                    if (_pickMode == 0 && !_cardOpen) OpenCard(_selected);
+                    return;
+                default: return;
+            }
+            DateTime t = _selected.AddDays(dx + dy * 7);
+            if (t.Year < 1901 || t.Year > 2100) return;
+            _selected = t;
+            if (t.Year != _viewMonth.Year || t.Month != _viewMonth.Month)
+                EnsureMonthVisible(new DateTime(t.Year, t.Month, 1)); // 视口滚动跟随，不再跳页
+            if (_cardOpen) _cardDay = t; // 卡片开着时跟随移动（Esc 逐级收起行为不变）
+            Invalidate();
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            if (_editOpen) return; // 日程编辑窗持有焦点时面板保持打开
+            Close();
+        }
+
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            base.OnMouseClick(e);
+            if (e.Button != MouseButtons.Left) return;
+            Point pRaw = e.Location;
+            if (_cardOpen && _cardRect.Contains(pRaw)) { CardClick(pRaw); return; } // F1：卡片内点击
+            Point p = pRaw; // 月历矩形全部为窗内坐标（含 _calX），命中无需再平移
+            if (_btnAgenda.Contains(p)) { ToggleList(); return; } // N2：近期日程
+            if (_btnToday.Contains(p)) { GoToday(); return; }
+            if (_pickMode == 3)
+            {
+                // 列表：点条目跳转那天；点空白收起
+                Rectangle a = PickArea();
+                int row = (p.Y - a.Y - Scale(6)) / Scale(26);
+                int idx = row + _listScroll;
+                if (row >= 0 && idx >= 0 && idx < _listItems.Count &&
+                    p.X >= a.X && p.X <= a.Right && a.Y + Scale(6) + row * Scale(26) + Scale(26) <= a.Bottom + Scale(26))
+                {
+                    DateTime d = _listItems[idx].Date;
+                    _viewMonth = new DateTime(d.Year, d.Month, 1);
+                    _scrollOffset = 0; // 跳转月归位视口顶块
+                    _selected = d;
+                    _pickMode = 0;
+                }
+                else _pickMode = 0;
+                _hot = -1;
+                Invalidate();
+                return;
+            }
+            if (_pickMode != 0) { PickClick(p); return; }
+
+            // 月块卡片流：先查块月标题（下钻），再查块内日格
+            int k = BlockAt(p.Y);
+            if (k >= 0 && _scrollOffset == 0)
+            {
+                int top = BlockTop(k);
+                Rectangle tr = new Rectangle(_calX + _pad, top, _cellW * 7, Scale(22));
+                if (tr.Contains(p))
+                {
+                    DrillTitle(new DateTime(_viewMonth.Year, _viewMonth.Month, 1).AddMonths(k).Year);
+                    return;
+                }
+            }
+            DateTime hit;
+            if (HitDayCell(p, out hit))
+            {
+                HandleGridClick(hit);
+            }
+        }
+
+        // 双击的第二击走 WM_LBUTTONDBLCLK → MouseDown(Clicks=2)，MouseClick 不一定触发，
+        // 在此兜底汇入 HandleGridClick；与单击一样只做浏览跟随（幂等，无编辑路径）。
+        // 另：头部信息区（大时间/日期/农历行）按下拖动移动面板，位置记忆到 settings.ini（A8）；
+        // 标题栏（下钻）与卡片按钮不在拖动区内，点击行为不受影响。
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            Point p = e.Location;
+            if (e.Clicks < 2)
+            {
+                Rectangle dragZone = new Rectangle(_calX, 0, _calW, _pad + _headerH);
+                if (_pickMode == 0 && dragZone.Contains(p))
+                {
+                    ReleaseCapture();
+                    SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero); // WM_NCLBUTTONDOWN + HTCAPTION
+                    SavePanelPos(); // 拖动循环结束后落盘
+                }
+                return;
+            }
+            DateTime hit;
+            if (_pickMode == 0 && HitDayCell(p, out hit))
+            {
+                HandleGridClick(hit);
+            }
+        }
+
+        // 视口内点 → 日期（块几何反解：全局 y → 块 k → 块内标题/周头/网格区段）；非日格返回 false
+        private bool HitDayCell(Point p, out DateTime d)
+        {
+            d = DateTime.MinValue;
+            if (_pickMode != 0 || !_viewport.Contains(p.X, p.Y)) return false;
+            int step = ViewportStep();
+            int k = BlockAt(p.Y);
+            if (k < 0) return false;
+            int top = BlockTop(k);
+            int inBlock = p.Y - top;
+            int gridY = Scale(22) + Scale(22); // 块内：标题行 + 周头行
+            if (inBlock < gridY) return false; // 月标题/周头行
+            int relY = inBlock - gridY;
+            int row = Math.Max(0, Math.Min(5, relY / _cellH));
+            int relX = p.X - (_calX + _pad + _wkCol);
+            if (relX < 0 || relX >= _cellW * 7) return false;
+            int col = Math.Max(0, Math.Min(6, relX / _cellW));
+            DateTime month = _viewMonth.AddMonths(k);
+            if (month.Year < 1901 || month.Year > 2100) return false;
+            d = GridStart(month).AddDays(row * 7 + col).Date;
+            return true;
+        }
+
+        // 面板位置记忆：钳进所在屏幕工作区后写入 settings.ini
+        private void SavePanelPos()
+        {
+            Point pt = Location;
+            Screen scr = Screen.FromPoint(new Point(pt.X + Width / 2, pt.Y + Height / 2));
+            Rectangle wa = scr.WorkingArea;
+            Settings.PanelX = Math.Max(wa.Left, Math.Min(pt.X, wa.Right - Width));
+            Settings.PanelY = Math.Max(wa.Top, Math.Min(pt.Y, wa.Bottom - Height));
+            Settings.Save();
+        }
+
+        // 日格点击统一入口（含系统判定为"双击"的第二击）：全部按浏览处理——选中
+        // 并让详情卡片跟随。日期格不响应双击编辑（优效日历同款交互）：连点的第一组
+        // 两连击与"从容双击编辑"在系统层面不可区分，保留双击必然连点误弹编辑窗；
+        // 编辑入口收敛到卡片上的"编辑日程…"按钮，任何点击节奏下都不闪编辑窗。
+        private void HandleGridClick(DateTime d)
+        {
+            bool rapidRepeat = DateTime.Now.Subtract(_lastGridClick).TotalMilliseconds < 650
+                && _lastGridClickDay == d;
+            _lastGridClick = DateTime.Now;
+            _lastGridClickDay = d;
+            _selected = d;
+            // 点击相邻月的灰显日期：视口自动滚到该日期所属月份，完整呈现那个月
+            if (d.Year != _viewMonth.Year || d.Month != _viewMonth.Month)
+                EnsureMonthVisible(new DateTime(d.Year, d.Month, 1));
+            if (!rapidRepeat && _cardOpen && _cardDay == d) CloseCard();
+            else OpenCard(d);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            Point pRaw = e.Location;
+            if (_cardOpen && _cardRect.Contains(pRaw)) // F1：卡片按钮悬停
+            {
+                int hotCard = _btnCardPrev.Contains(pRaw) ? 1 : _btnCardNext.Contains(pRaw) ? 2
+                    : _btnCardClose.Contains(pRaw) ? 3 : _btnCardEdit.Contains(pRaw) ? 4 : 0;
+                if (hotCard != _cardHot) { _cardHot = hotCard; Invalidate(); }
+                ClearDayTip();
+                Cursor = hotCard > 0 ? Cursors.Hand : Cursors.Default;
+                return;
+            }
+            if (_cardHot != 0) { _cardHot = 0; Invalidate(); }
+            int hot = HitHot(pRaw); // 月历矩形为窗内坐标（含 _calX），直接命中
+            if (hot != _hot) { _hot = hot; Invalidate(); }
+            DateTime hd;
+            if (_pickMode == 0 && HitDayCell(pRaw, out hd))
+            {
+                if (hd != _hotDate) { _hotDate = hd; Invalidate(); }
+                UpdateDayTip(hd);
+                Cursor = AgendaStore.Has(hd) ? Cursors.Hand : Cursors.Default;
+            }
+            else
+            {
+                if (_hotDate != DateTime.MinValue) { _hotDate = DateTime.MinValue; Invalidate(); }
+                ClearDayTip();
+                Cursor = hot >= 0 ? Cursors.Hand : Cursors.Default;
+            }
+        }
+
+        // 日格悬停提示（N4 扩展）：日期 + 角标原因（节日名）+ 当天日程
+        // 仅在有日程或角标原因不是"周末"时显示，避免每个周末都冒提示
+        private void UpdateDayTip(DateTime d)
+        {
+            if (d == _tipDay) return;
+            _tipDay = d;
+            CalendarData.DayInfo di = CalendarData.Get(d);
+            string reason = CalendarData.BadgeReason(d, di.Badge, di.Festival);
+            List<string> agenda = AgendaStore.For(d);
+            if (agenda.Count == 0 && (reason == null || reason == "周末"))
+            {
+                _tipPanel.SetToolTip(this, "");
+                return;
+            }
+            List<string> lines = new List<string>();
+            lines.Add(d.ToString("M月d日 ") + WeekNames[((int)d.DayOfWeek + 6) % 7]);
+            if (reason != null) lines.Add(reason + (di.Badge == "班" ? "（补班）" : "（休）"));
+            foreach (string t in agenda) lines.Add("· " + t);
+            _tipPanel.SetToolTip(this, string.Join("\n", lines.ToArray()));
+        }
+
+        private void ClearDayTip()
+        {
+            if (_tipDay == DateTime.MinValue) return;
+            _tipDay = DateTime.MinValue;
+            _tipPanel.SetToolTip(this, "");
+        }
+
+        // B4：双击某天打开日程编辑窗（--agenda-demo 测试入口也会调用）
+        public void OpenAgenda(DateTime d)
+        {
+            if (_editor != null && !_editor.IsDisposed) { _editor.Activate(); return; }
+            _editOpen = true;
+            ClearDayTip();
+            _editor = new AgendaEditor(this, d);
+            _editor.Show();
+        }
+
+        // 由 AgendaEditor.FormClosed 回调：恢复焦点
+        public void EndAgendaEdit()
+        {
+            _editOpen = false;
+            _editor = null;
+            try { Activate(); }
+            catch { }
+        }
+
+        // ---- F1：日期详情卡片（优效日历式侧弹卡）----
+
+        // 打开/刷新某天的详情卡片（--day-detail 视觉入口也会调用）。
+        // 观感是月历旁弹出一张独立卡片（透明缝隙分隔）；仍是同一窗口，卡片开合
+        // 只切换透明分区，月历位置纹丝不动，焦点/失焦/Esc 行为不变。
+        public void OpenCard(DateTime d)
+        {
+            _cardDay = d;
+            _selected = d;
+            if (_cardOpen) { Invalidate(); return; }
+            _cardOpen = true;
+            ApplyCardLayout();
+        }
+
+        private void CloseCard()
+        {
+            if (!_cardOpen) return;
+            _cardOpen = false;
+            _cardHot = 0;
+            ApplyCardLayout();
+        }
+
+        // 卡片开合：只切换透明分区（Region）。窗口位置/大小自创建起永不变
+        // （构造器已常驻预留卡片区），反复 resize/移动造成的露底闪烁随之根除。
+        // 关闭时卡片区不在 Region 内：不可见、点击穿透。
+        private void ApplyCardLayout()
+        {
+            int h = ClientSize.Height;
+            using (GraphicsPath p1 = RoundedPath(new Rectangle(_calX, 0, _calW - 1, h - 1), Scale(10)))
+            using (GraphicsPath p2 = _cardOpen
+                ? RoundedPath(new Rectangle(_cardRect.X, _cardRect.Y, _cardRect.Width - 1, h - 1), Scale(10))
+                : null)
+            {
+                Region r = new Region(p1);
+                if (p2 != null) r.Union(p2);
+                Region old = Region;
+                Region = r;
+                if (old != null) old.Dispose();
+            }
+            Invalidate();
+        }
+
+        private void CardClick(Point p)
+        {
+            if (_btnCardClose.Contains(p)) { CloseCard(); return; }
+            if (_btnCardPrev.Contains(p)) { StepCard(-1); return; }
+            if (_btnCardNext.Contains(p)) { StepCard(1); return; }
+            if (_btnCardEdit.Contains(p)) { OpenAgenda(_cardDay); return; }
+            _cardHot = 0; // 点卡片空白不关闭，避免误触
+            Invalidate();
+        }
+
+        // 卡片 ‹ › 逐日翻看；跨月时视口滚动跟随目标月
+        private void StepCard(int dir)
+        {
+            DateTime t = _cardDay.AddDays(dir);
+            if (t.Year < 1901 || t.Year > 2100) return;
+            _cardDay = t;
+            _selected = t;
+            if (t.Year != _viewMonth.Year || t.Month != _viewMonth.Month)
+                EnsureMonthVisible(new DateTime(t.Year, t.Month, 1));
+            Invalidate();
+        }
+
+        // 假期行：当天在假期区间内 = "国庆节 第2天/共8天"；否则距下一个法定/传统节日倒计时
+        private string HolidayLine(DateTime d)
+        {
+            Dictionary<DateTime, string> feed = HolidayFeed.Data;
+            if (feed != null && feed.ContainsKey(d) && feed[d] == "休")
+            {
+                DateTime start = d, end = d;
+                while (feed.ContainsKey(start.AddDays(-1)) && feed[start.AddDays(-1)] == "休")
+                    start = start.AddDays(-1);
+                while (feed.ContainsKey(end.AddDays(1)) && feed[end.AddDays(1)] == "休")
+                    end = end.AddDays(1);
+                int total = (int)(end - start).TotalDays + 1;
+                int nth = (int)(d - start).TotalDays + 1;
+                CalendarData.DayInfo si = CalendarData.Get(start);
+                string name = CalendarData.BadgeReason(start, "休", si.Festival) ?? "假期";
+                return name + " 第" + nth + "天 / 共" + total + "天";
+            }
+            DateTime hd; string hn;
+            if (CalendarData.NextFestival(d, out hd, out hn))
+            {
+                int cd = (int)(hd - d).TotalDays;
+                return cd == 0 ? "今天 " + hn : "距 " + hn + " 还有 " + cd + " 天";
+            }
+            return null;
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_hot != -1) { _hot = -1; Invalidate(); }
+            if (_hotDate != DateTime.MinValue) { _hotDate = DateTime.MinValue; Invalidate(); }
+            if (_cardHot != 0) { _cardHot = 0; Invalidate(); }
+            ClearDayTip();
+            Cursor = Cursors.Default;
+        }
+
+        // 按钮 / 选择器格子 / 列表行 的悬停命中（驱动手型光标与高亮）；日格悬停走 _hotDate（HitDayCell）
+        private int HitHot(Point p)
+        {
+            if (_btnToday.Contains(p)) return 4;
+            if (_btnAgenda.Contains(p)) return 5;
+            if (_pickMode == 3)
+            {
+                Rectangle a = PickArea();
+                int row = (p.Y - a.Y - Scale(6)) / Scale(26);
+                int idx = row + _listScroll;
+                if (row >= 0 && idx >= 0 && idx < _listItems.Count && p.X >= a.X && p.X <= a.Right)
+                    return 200 + idx;
+                return -1;
+            }
+            if (_pickMode == 0) return -1;
+            for (int i = 0; i < 12; i++)
+                if (PickCell(i).Contains(p)) return 10 + i;
+            return -1;
+        }
+
+        // 滚轮：月块流按像素滚动（250ms 无操作吸附月界）；选月视图翻年；选年视图翻十年；列表滚动（下滚=向后）
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (_pickMode == 3)
+            {
+                int rowH = Scale(26);
+                int capacity = Math.Max(1, (PickArea().Height - Scale(12)) / rowH);
+                _listScroll = Math.Max(0, Math.Min(Math.Max(0, _listItems.Count - capacity),
+                    _listScroll + (e.Delta < 0 ? 2 : -2)));
+                Invalidate();
+                return;
+            }
+            if (_pickMode == 0)
+            {
+                // 像素级连续滚动（优效日历式）：不吸附，可停在任意位置；下滚看未来月。
+                // 停止后视口顶块渐为「当前月」（标题强调色），滚动中顶部有月份提示浮层
+                int step = ViewportStep();
+                int target = _scrollOffset + (e.Delta < 0 ? step / 3 : -step / 3);
+                if (target != _scrollOffset)
+                {
+                    BeginScroll(target);
+                    NormalizeScroll();
+                    _lastWheel = DateTime.Now; // 月份提示浮层显示窗口（900ms）
+                    Invalidate();
+                }
+                return;
+            }
+            StepMonth(e.Delta < 0 ? 1 : -1);
+        }
+
+        // 翻页键 / 选月选年视图共用的步进：mode0 吸附式翻月（动画滚过整块），其余翻年/翻十年
+        // （年月限制在农历支持范围 1901–2100 内，越界直接忽略）
+        private void StepMonth(int dir)
+        {
+            if (_pickMode == 3) return; // 列表视图无翻页
+            if (_pickMode == 0)
+            {
+                DateTime t = _viewMonth.AddMonths(dir);
+                if (t.Year < 1901 || t.Year > 2100) return;
+                EnsureMonthVisible(t);
+            }
+            else
+            {
+                int y = _pickYear + dir * (_pickMode == 2 ? 10 : 1);
+                if (y < 1901 || y > 2100) return;
+                _pickYear = y;
+            }
+            Invalidate();
+        }
+
+        // 点月块标题逐级切换：月历 → 选月 → 选年 → 返回选月
+        // （Windows 自带日历 / WinUI CalendarView / v-calendar 等主流日历的通用做法：
+        //   标题即当前层级名，点击上钻；从上层选中一项则下钻返回）
+        private void DrillTitle(int year)
+        {
+            if (_pickMode == 0) { _pickMode = 1; _pickYear = year; }
+            else _pickMode = _pickMode == 1 ? 2 : 1;
+            _hot = -1;
+            _hotDate = DateTime.MinValue;
+            Invalidate();
+        }
+
+        // 底部"近期日程"按钮（N2）：在月历与列表视图间切换（--list-demo 也会调用）
+        public void ToggleList()
+        {
+            if (_pickMode == 3) _pickMode = 0;
+            else
+            {
+                _pickMode = 3;
+                _listItems = AgendaStore.Upcoming(Now().Date, 14);
+                _listScroll = 0;
+            }
+            _hot = -1;
+            _hotDate = DateTime.MinValue;
+            Invalidate();
+        }
+
+        // 年月选择器视觉/测试入口（--picker-demo）：直接进入选月视图
+        public void OpenPickerDemo()
+        {
+            _pickMode = 1;
+            _pickYear = _viewMonth.Year;
+            _hot = -1;
+            Invalidate();
+        }
+
+        // 点击选择器格子以外（头部/底部/缝隙）视为放弃选择，收起回月历
+        private void PickClick(Point p)
+        {
+            for (int i = 0; i < 12; i++)
+            {
+                if (!PickCell(i).Contains(p)) continue;
+                if (_pickMode == 1)
+                {
+                    _viewMonth = new DateTime(_pickYear, i + 1, 1);
+                    _scrollOffset = 0; // 选定月归位视口顶块
+                    _pickMode = 0;
+                }
+                else
+                {
+                    int y = DecadeStart() - 1 + i;
+                    if (y < 1901 || y > 2100) return; // 农历支持范围外不响应
+                    _pickYear = y; _pickMode = 1;
+                }
+                _hot = -1;
+                Invalidate();
+                return;
+            }
+            _pickMode = 0; _hot = -1; Invalidate();
+        }
+
+        private DateTime GridStart()
+        {
+            return GridStart(_viewMonth);
+        }
+
+        // 某月块的网格首格（该月 1 号回退到最近周一，周一起始）
+        private static DateTime GridStart(DateTime month)
+        {
+            DateTime first = new DateTime(month.Year, month.Month, 1);
+            return first.AddDays(-(((int)first.DayOfWeek + 6) % 7));
+        }
+
+        // ---- 多月滚动卡片流几何（优效日历式：每月一块，块间间隔，滚轮滚动+吸附） ----
+
+        // 单块步进：月标题行 + 周头行 + 6 行网格 + 块间间隔（与 DrawBlock 的布局严格一致）
+        private int ViewportStep() { return Scale(22) + Scale(22) + _cellH * 6 + Scale(12); }
+
+        // 块 k（月份 = _viewMonth.AddMonths(k)）顶部在窗内的 y
+        private int BlockTop(int k) { return _viewport.Y + k * ViewportStep() - _scrollOffset; }
+
+        // 窗口 y → (块 k, 块内 y)；找不到（视口外）返回 k=-1
+        private int BlockAt(int winY)
+        {
+            int step = ViewportStep();
+            for (int k = -2; k <= 2; k++)
+            {
+                int top = BlockTop(k);
+                if (winY >= top && winY < top + step - Scale(12)) return k;
+            }
+            return -1;
+        }
+
+        // 开始滚动（清除悬停与 tooltip：内容在动，悬停必然失准）
+        private void BeginScroll(int newOffset)
+        {
+            if (newOffset == _scrollOffset) return;
+            _scrollOffset = newOffset;
+            _hotDate = DateTime.MinValue;
+            _hot = -1;
+            ClearDayTip();
+            Invalidate();
+        }
+
+        // 16ms 动画循环：只服务 EnsureMonthVisible 的对齐动画（键盘/卡片跨月的定向滚动）。
+        // 滚轮滚动不吸附——优效日历式：可停在任意位置，月份归属由 NormalizeScroll 随滚动归一
+        private void TickAnim()
+        {
+            if (_animFrom == _animTo) { StopAnim(); return; }
+            double t = (DateTime.Now - _animStart).TotalMilliseconds / 140.0;
+            if (t >= 1)
+            {
+                _scrollOffset = _animTo;
+                NormalizeScroll();
+                StopAnim();
+                Invalidate();
+                return;
+            }
+            double ease = 1 - (1 - t) * (1 - t) * (1 - t); // easeOutCubic
+            _scrollOffset = _animFrom + (int)Math.Round((_animTo - _animFrom) * ease);
+            Invalidate();
+        }
+
+        private void StopAnim()
+        {
+            _anim.Stop();
+            _animFrom = _animTo = 0;
+        }
+
+        // 把偏移归一到 ±半块 段内：跨过半块就把对应月并入 _viewMonth（视口中线附近的块）。
+        // 滚动可停在任意位置（优效日历式，不强制吸附），_viewMonth 始终等于「当前月」
+        // （月标题强调色/提示浮层/选月器/GoToday/EnsureMonthVisible 语义稳定）。
+        // 用 Round 而非 Floor：滚轮步进是 step/3 整除值，3 格累计 414≠416，Floor 永远差 2px 不归一
+        private void NormalizeScroll()
+        {
+            int step = ViewportStep();
+            int n = (int)Math.Round((double)_scrollOffset / step);
+            if (n == 0) return;
+            DateTime t = _viewMonth.AddMonths(n);
+            if (t.Year >= 1901 && t.Year <= 2100)
+            {
+                _viewMonth = t;
+                _scrollOffset -= n * step;
+            }
+            else
+            {
+                _scrollOffset = 0; // 顶到农历支持边界（滚轮入口已钳制，正常到不了这里）
+            }
+        }
+
+        // 让目标月份滚动到视口顶（键盘跨月/卡片跨月/列表跳转联动），动画滑入后归一
+        private void EnsureMonthVisible(DateTime month)
+        {
+            NormalizeScroll(); // 先归一段内偏移，diff 才是准确的块数
+            int diff = (month.Year - _viewMonth.Year) * 12 + month.Month - _viewMonth.Month;
+            if (diff == 0)
+            {
+                if (_scrollOffset != 0) { _animFrom = _scrollOffset; _animTo = 0; _animStart = DateTime.Now; _anim.Start(); }
+                return;
+            }
+            _animFrom = _scrollOffset;
+            _animTo = diff * ViewportStep();
+            _animStart = DateTime.Now;
+            _anim.Start();
+        }
+
+        // ---- 年月选择视图几何（与 DrawPickCell 的绘制严格一致）----
+
+        // 格子区 = 整个滚动视口（多月卡片流的可见范围；选择器/列表覆盖它）。
+        // 窗内坐标含 _calX（详情卡片开着时月历区整体右移，F1）
+        private Rectangle PickArea()
+        {
+            return new Rectangle(_calX + _pad + _wkCol, _viewport.Y, _cellW * 7, _viewportH);
+        }
+
+        // 12 个格子（4 列 × 3 行）：选月视图=1~12月；选年视图=十年区前一年~后一年（两端灰显）
+        private Rectangle PickCell(int i)
+        {
+            Rectangle a = PickArea();
+            int cw = a.Width / 4, ch = a.Height / 3;
+            return new Rectangle(a.X + cw * (i % 4), a.Y + ch * (i / 4), cw, ch);
+        }
+
+        private int DecadeStart() { return _pickYear - _pickYear % 10; }
+
+        private void GoToday()
+        {
+            DateTime n = Now().Date;
+            _selected = n;
+            DateTime m = new DateTime(n.Year, n.Month, 1);
+            _pickMode = 0;
+            StopAnim(); // 复位任何滚动状态后再对齐今天所在月
+            _viewMonth = m;
+            _scrollOffset = 0;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int w = _calW; // 月历区宽度（详情卡片开着时窗体更宽，月历坐标整体平移 _calX）
+
+            // F1：月历与卡片各自画圆角边框，中间是透明缝隙（Region 已抠空）。
+            // 注意：TextRenderer(GDI) 不吃 GDI+ 世界变换，所以月历内容一律用
+            // "构造矩形时直接 + _calX" 的窗内坐标，不用 TranslateTransform。
+            using (Pen pen = new Pen(P.Border))
+            {
+                g.DrawPath(pen, RoundedPath(new Rectangle(_calX, 0, w - 1, ClientSize.Height - 1), Scale(10)));
+                if (_cardOpen)
+                    g.DrawPath(pen, RoundedPath(
+                        new Rectangle(_cardRect.X, _cardRect.Y, _cardRect.Width - 1, ClientSize.Height - 1), Scale(10)));
+            }
+
+            // 头部：中国时间（右侧附本机时间，F2）+ 选中日期 + 农历干支（行距按字体行高排布）
+            CalendarData.DayInfo di = CalendarData.Get(_selected);
+            int x = _calX + _pad, y = _pad;
+            string timeText = Now().ToString("HH:mm:ss");
+            TextRenderer.DrawText(g, timeText, _fTime, new Point(x, y + Scale(12)), _cText);
+            if (_hasLocal)
+            {
+                // 本机时间贴在大时间右下角（底部基线对齐），小字弱化不抢焦点
+                Size tsz = TextRenderer.MeasureText(timeText, _fTime);
+                string localText = LocalClock.ShortText; // "本机 HH:mm"
+                Size lsz = TextRenderer.MeasureText(localText, _fInfo);
+                int lx = x + tsz.Width + Scale(10);
+                int ly = y + Scale(12) + tsz.Height - lsz.Height - Scale(1);
+                TextRenderer.DrawText(g, localText, _fInfo, new Point(lx, ly), _cSubLunar);
+            }
+            string dateLine = _selected.ToString("yyyy年M月d日 ") + WeekFull[(int)_selected.DayOfWeek]
+                + (_selected == Now().Date ? "　今天" : "");
+            TextRenderer.DrawText(g, dateLine, _fDate, new Point(x, y + _offDate), _cText);
+            string infoLine = "农历 " + di.LunarFullText + " · " + di.GanZhiYear + di.Animal + "年 · "
+                + di.GanZhiMonth + "月 · " + di.GanZhiDay + "日";
+            if (_selected == Now().Date)
+            {
+                string hp = Almanac.HourPillar(di.GanZhiDay, Now().Hour); // 查看今天时附当前时柱
+                if (hp != null) infoLine += " · " + hp + "时";
+            }
+            if (di.Badge != null) infoLine += "　" + di.Badge;
+            TextRenderer.DrawText(g, infoLine, _fInfo, new Point(x, y + _offInfo), _cSub);
+
+            // 中部：mode0 = 多月滚动卡片流（每月一块：月标题 + 周头 + 网格，块间间隔，
+            //   滚轮滚动 + 吸附对齐月界）；mode1/2 = 年月选择视图；mode3 = 近期日程列表。
+            // 选择器/列表覆盖整个视口（矩形均为窗内坐标，含 _calX）
+            int vy = _pad + _headerH + _titleH;
+            _viewport = new Rectangle(_calX, vy, _calW, _viewportH);
+            if (_pickMode == 0)
+            {
+                _todayCache = Now().Date; // 帧级缓存：DrawCell 每格比今天，Now() 是时区转换
+                g.SetClip(new Rectangle(_calX, vy, _calW, _viewportH + 1)); // GDI+ 元素裁剪（文字由格级判断兜底）
+                int step = ViewportStep();
+                for (int k = -2; k <= 2; k++)
+                {
+                    int top = BlockTop(k);
+                    if (top + step <= vy || top >= vy + _viewportH) continue; // 块不在视口内
+                    DrawBlock(g, k, top);
+                }
+                g.ResetClip();
+                // 月份提示浮层（优效日历同款）：滚动中/刚停下时提示视口顶块月份，帮助定位
+                if ((DateTime.Now - _lastWheel).TotalMilliseconds < 900 && _scrollOffset >= 0)
+                {
+                    string tip = _viewMonth.ToString("yyyy年M月");
+                    Size tsz = TextRenderer.MeasureText(tip, _fSection);
+                    int pw = tsz.Width + Scale(30), ph = Scale(32);
+                    int px = _viewport.X + (_viewport.Width - pw) / 2, py = vy + Scale(10);
+                    Color bg = P.Dark ? Color.FromArgb(235, 235, 235) : Color.FromArgb(72, 72, 72);
+                    Color fg = P.Dark ? Color.FromArgb(38, 38, 38) : Color.White;
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (SolidBrush b = new SolidBrush(bg))
+                        g.FillPath(b, UiDraw.RoundedPath(new Rectangle(px, py, pw, ph), ph / 2));
+                    TextRenderer.DrawText(g, tip, _fSection, new Rectangle(px, py, pw, ph), fg,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                }
+            }
+            else
+            {
+                DrawPicker(g);
+            }
+
+            // 底部：近期日程（N2） + 回到今天
+            int fy = _viewport.Bottom + Scale(6);
+            _btnAgenda = new Rectangle(_calX + _pad, fy, Scale(84), Scale(28));
+            _btnToday = new Rectangle(_calX + w - _pad - Scale(80), fy, Scale(80), Scale(28));
+            DrawMiniButton(g, _btnAgenda, "近期日程", _hot == 5);
+            DrawMiniButton(g, _btnToday, "回到今天", _hot == 4);
+
+            if (_cardOpen) DrawCard(g); // F1：详情卡片（窗内坐标）
+        }
+
+        // F1：日期详情卡片主体。头部已有 时间/日期/农历干支，卡片不重复，内容：
+        // 大字日期、节日/节气、休班原因、假期区间/倒计时、当天日程（可编辑）、
+        // 黄历（宜忌/冲煞/纳音/建星/值神）、年度进度（第几周/第几天/进度%）
+        private void DrawCard(Graphics g)
+        {
+            DateTime d = _cardDay;
+            CalendarData.DayInfo di = CalendarData.Get(d);
+            int x = _cardRect.X, cw = _cardRect.Width;
+            int pad = Scale(14);
+            int rx = x + pad, rw = cw - pad * 2;
+            int y = _cardRect.Y + pad;
+            // 溢出保护：日程/宜忌折行叠加时内容可能超过卡片高度（窗体全高），
+            // 裁剪到卡片矩形内，避免画到月历区/透明缝隙上
+            g.SetClip(_cardRect);
+
+            // 右上角：‹ › ×（逐日翻看 / 关闭）
+            _btnCardClose = new Rectangle(x + cw - Scale(26), _cardRect.Y + Scale(4), Scale(22), Scale(22));
+            _btnCardNext = new Rectangle(_btnCardClose.Left - Scale(26), _btnCardClose.Y, Scale(22), Scale(22));
+            _btnCardPrev = new Rectangle(_btnCardNext.Left - Scale(26), _btnCardClose.Y, Scale(22), Scale(22));
+            DrawGlyphButton(g, _btnCardPrev, "‹", _cardHot == 1);
+            DrawGlyphButton(g, _btnCardNext, "›", _cardHot == 2);
+            DrawGlyphButton(g, _btnCardClose, "×", _cardHot == 3);
+
+            // 大字日期（日 + 月 + 星期）；查看今天时大数字用强调色，与其他日期区分
+            // 注：雅黑 10.5pt 行高≈18.5px，旧矩形高 18/16px 会把 CJK 最底一笔裁掉（"三"变"二"），已加高矩形
+            y += Scale(4);
+            bool cardToday = d.Date == Now().Date;
+            TextRenderer.DrawText(g, d.Day.ToString(), _fTime, new Rectangle(rx, y, Scale(52), Scale(38)),
+                cardToday ? _cAccent : _cText, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, d.ToString("M月"), _fDate,
+                new Rectangle(rx + Scale(58), y + Scale(3), rw - Scale(58), Scale(19)),
+                _cText, TextFormatFlags.Left | TextFormatFlags.Top);
+            TextRenderer.DrawText(g, WeekFull[(int)d.DayOfWeek], _fDate,
+                new Rectangle(rx + Scale(58), y + Scale(23), rw - Scale(58), Scale(21)),
+                _cSub, TextFormatFlags.Left | TextFormatFlags.Top);
+            y += Scale(46);
+
+            // 农历 + 生肖年 + 月相
+            TextRenderer.DrawText(g, "农历 " + di.LunarFullText + " · " + di.GanZhiYear + di.Animal + "年 · " + CalendarData.MoonPhase(d), _fInfo,
+                new Rectangle(rx, y, rw, Scale(16)), _cSub,
+                TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+            y += Scale(21);
+
+            // 节日 / 节气
+            if (di.Festival != null || di.TermName != null)
+            {
+                bool isFest = di.Festival != null;
+                TextRenderer.DrawText(g, isFest ? di.Festival : di.TermName, _fInfo,
+                    new Rectangle(rx, y, rw, Scale(16)), isFest ? _cRed : _cBlue,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                y += Scale(21);
+            }
+
+            // 应季：数九/三伏（冬夏）或七十二候物候（全年）
+            string season = CalendarData.SanFu(d) ?? CalendarData.ShuJiu(d);
+            string hou = CalendarData.Hou(d);
+            string seasonal = season != null ? (hou != null ? season + " · " + hou : season)
+                : hou != null ? "物候 · " + hou : null;
+            if (seasonal != null)
+            {
+                TextRenderer.DrawText(g, seasonal, _fInfo,
+                    new Rectangle(rx, y, rw, Scale(16)), _cBlue,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                y += Scale(21);
+            }
+
+            // 休/班原因（"周末"这类日常角标不占行）
+            string reason = CalendarData.BadgeReason(d, di.Badge, di.Festival);
+            if (reason != null && reason != "周末")
+            {
+                bool work = di.Badge == "班";
+                TextRenderer.DrawText(g, reason + (work ? "（补班）" : "（休）"), _fInfo,
+                    new Rectangle(rx, y, rw, Scale(16)), work ? _cWorkFg : _cRestFg,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                y += Scale(21);
+            }
+
+            // 假期区间 / 倒计时：胶囊徽章（强调色浅底），头部信息区与正文区的视觉分界
+            string hol = HolidayLine(d);
+            if (hol != null)
+            {
+                y += DrawPill(g, hol, y, rx, rw, _cAccent);
+            }
+
+            // 倒数日胶囊（最近一个未到的倒数日；仅查看今天时显示，避免污染逐日翻看）
+            if (cardToday)
+            {
+                AgendaItem cd = AgendaStore.NextCountdown(Now().Date);
+                if (cd != null)
+                {
+                    int n = (int)(cd.Date - Now().Date).TotalDays;
+                    y += DrawPill(g, n == 0 ? "今天 " + cd.Text : "距 " + cd.Text + " 还有 " + n + " 天",
+                        y, rx, rw, _cAccent);
+                }
+            }
+
+            DrawSep(g, rx, y, rw);
+            y += Scale(11);
+
+            // 当天日程（最多 6 行，超出折叠）
+            y += DrawSectionTitle(g, "日程", y, rx, rw);
+            List<AgendaItem> items = AgendaStore.On(d);
+            if (items.Count == 0)
+            {
+                TextRenderer.DrawText(g, "暂无日程，点下方按钮添加", _fSmall,
+                    new Rectangle(rx, y, rw, Scale(15)), _cSubLunar,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                y += Scale(21);
+            }
+            else
+            {
+                int shown = 0;
+                foreach (AgendaItem it in items)
+                {
+                    if (shown >= 6)
+                    {
+                        TextRenderer.DrawText(g, "… 共 " + items.Count + " 项", _fSmall,
+                            new Rectangle(rx, y, rw, Scale(15)), _cSub,
+                            TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                        y += Scale(20);
+                        break;
+                    }
+                    string row = (it.Time != null ? it.Time + " " : "") + it.Text;
+                    TextRenderer.DrawText(g, "· " + row, _fWeek, new Rectangle(rx, y, rw, Scale(18)),
+                        _cText, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                    y += Scale(22);
+                    shown++;
+                }
+            }
+            // 添加/编辑日程：轻量"图标+文字"链接式按钮（悬停补圆角底），替代笨重的灰底块
+            bool emptyAgenda = items.Count == 0;
+            string btnText = emptyAgenda ? "添加日程" : "编辑日程";
+            string btnGlyph = emptyAgenda ? "\uE710" : "\uE70F";   // MDL2：加号 / 铅笔
+            Size btnTsz = TextRenderer.MeasureText(g, btnText, _fInfo);
+            int btnH = Scale(24), glyphW = Scale(16), btnPad = Scale(7);
+            _btnCardEdit = new Rectangle(rx, y, btnPad + glyphW + Scale(3) + btnTsz.Width + btnPad, btnH);
+            if (_cardHot == 4) FillHover(g, _btnCardEdit);
+            if (_fIcon != null)
+                TextRenderer.DrawText(g, btnGlyph, _fIcon,
+                    new Rectangle(rx + btnPad, y, glyphW, btnH), _cAccent,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            else
+                TextRenderer.DrawText(g, "+", _fWeek,
+                    new Rectangle(rx + btnPad, y, glyphW, btnH), _cAccent,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, btnText, _fInfo,
+                new Rectangle(rx + btnPad + glyphW + Scale(3), y, btnTsz.Width, btnH), _cAccent,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            y += Scale(34);
+            DrawSep(g, rx, y, rw);
+            y += Scale(11);
+
+            // 黄历
+            y += DrawSectionTitle(g, "黄历", y, rx, rw);
+            string officer = Almanac.Officer(di.GanZhiDay, di.GanZhiMonth);
+            y += DrawAlmanacRow(g, "宜", PanelPalette.Blend(P.Back, P.Good, 0.12f), _cGood,
+                Almanac.Yi(officer), y, rx, rw);
+            y += DrawAlmanacRow(g, "忌", PanelPalette.Blend(P.Back, P.Red, 0.09f), _cRed,
+                Almanac.Ji(officer), y, rx, rw);
+            TextRenderer.DrawText(g, Almanac.ChongSha(di.GanZhiDay) + " · " + CalendarData.Xiu(d), _fInfo,
+                new Rectangle(rx, y, rw, Scale(16)), _cSub,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            y += Scale(21);
+            bool yellow;
+            string zs = Almanac.ZhiShen(di.GanZhiDay, di.GanZhiMonth, out yellow);
+            TextRenderer.DrawText(g, Almanac.Nayin(di.GanZhiDay) + " · " + officer + "日 · " + zs + (yellow ? "（黄道）" : "（黑道）"),
+                _fInfo, new Rectangle(rx, y, rw, Scale(16)), _cSub,
+                TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+            y += Scale(21);
+            // 吉神方位 + 彭祖百忌（F5）
+            string xi = Almanac.XiShen(di.GanZhiDay), cai = Almanac.CaiShen(di.GanZhiDay), pz = Almanac.PengZu(di.GanZhiDay);
+            if (xi != null && cai != null)
+            {
+                TextRenderer.DrawText(g, "喜神 " + xi + " · 财神 " + cai, _fInfo,
+                    new Rectangle(rx, y, rw, Scale(16)), _cSub,
+                    TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+                y += Scale(21);
+            }
+            if (pz != null)
+            {
+                TextRenderer.DrawText(g, "百忌 " + pz, _fInfo,
+                    new Rectangle(rx, y, rw, Scale(16)), _cSubLunar,
+                    TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+                y += Scale(21);
+            }
+
+            // 每日一言（古典名句，按日期轮换；长句折两行）
+            string quote = CalendarData.DailyQuote(d);
+            if (quote != null)
+            {
+                bool qWrap = TextRenderer.MeasureText(g, quote, _fInfo).Width > rw;
+                TextRenderer.DrawText(g, quote, _fInfo,
+                    new Rectangle(rx, y, rw, qWrap ? Scale(34) : Scale(16)), _cSubLunar,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
+                y += qWrap ? Scale(38) : Scale(21);
+            }
+            DrawSep(g, rx, y, rw);
+            y += Scale(11);
+
+            // 底部进度区：内嵌浅色圆角底，把年度/今日两条进度聚合成独立信息区
+            // （溢出保护：内容极端拥挤时宁可整块不画，也不画出卡片下沿）
+            if (y > ClientSize.Height - Scale(96)) return;
+            Rectangle foot = new Rectangle(rx - Scale(7), y - Scale(6), rw + Scale(14), cardToday ? Scale(78) : Scale(40));
+            using (SolidBrush b = new SolidBrush(PanelPalette.Blend(P.Back, P.Text, 0.05f)))
+                g.FillPath(b, RoundedPath(foot, Scale(8)));
+            y += Scale(5);
+
+            // 年度进度（左：周/天，右：百分比，下：细进度条——优效日历同款信息，避免长文案被省略号截断）
+            int daysInYear = DateTime.IsLeapYear(d.Year) ? 366 : 365;
+            int pct = (int)Math.Round(d.DayOfYear * 100.0 / daysInYear);
+            TextRenderer.DrawText(g, "第" + CalendarData.IsoWeek(d) + "周 · 第" + d.DayOfYear + "天", _fSmall,
+                new Rectangle(rx, y, rw - Scale(84), Scale(15)), _cSubLunar,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            TextRenderer.DrawText(g, "年进度 " + pct + "%", _fSmall,
+                new Rectangle(rx + rw - Scale(84), y, Scale(84), Scale(15)), _cAccent,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+            y += Scale(19);
+            Rectangle track = new Rectangle(rx, y, rw, Scale(4));
+            using (SolidBrush tb = new SolidBrush(_cBorder))
+                g.FillPath(tb, RoundedPath(track, Scale(2)));
+            int fillW = Math.Max(Scale(4), (int)Math.Round(rw * (double)pct / 100.0));
+            Rectangle fillR = new Rectangle(rx, y, fillW, Scale(4));
+            using (SolidBrush fb = new SolidBrush(_cAccent))
+                g.FillPath(fb, RoundedPath(fillR, Scale(2)));
+
+            // 今日时间进度（仅查看今天时显示）：已过/剩余 HH:mm + 细进度条（蓝色区分年度条）
+            if (d.Date == Now().Date)
+            {
+                y += Scale(14);
+                TimeSpan gone = Now() - d.Date;
+                double frac = Math.Max(0.0, Math.Min(1.0, gone.TotalDays));
+                TimeSpan left = TimeSpan.FromDays(1) - gone;
+                if (left < TimeSpan.Zero) left = TimeSpan.Zero;
+                TextRenderer.DrawText(g, "今日已过 " + gone.ToString(@"hh\:mm"), _fSmall,
+                    new Rectangle(rx, y, rw - Scale(84), Scale(15)), _cSubLunar,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                TextRenderer.DrawText(g, "剩余 " + left.ToString(@"hh\:mm"), _fSmall,
+                    new Rectangle(rx + rw - Scale(84), y, Scale(84), Scale(15)), _cBlue,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+                y += Scale(19);
+                Rectangle dtrack = new Rectangle(rx, y, rw, Scale(4));
+                using (SolidBrush tb = new SolidBrush(_cBorder))
+                    g.FillPath(tb, RoundedPath(dtrack, Scale(2)));
+                int dfillW = Math.Max(Scale(4), (int)Math.Round(rw * frac));
+                Rectangle dfillR = new Rectangle(rx, y, dfillW, Scale(4));
+                using (SolidBrush fb = new SolidBrush(_cBlue))
+                    g.FillPath(fb, RoundedPath(dfillR, Scale(2)));
+            }
+            g.ResetClip();
+        }
+
+        // 卡片小图标字体：优先 Win11 的 Segoe Fluent Icons，回退 Win10 的 Segoe MDL2 Assets；都没有返回 null（画"+"代替）
+        private static Font MakeIconFont(float pt)
+        {
+            foreach (string name in new[] { "Segoe Fluent Icons", "Segoe MDL2 Assets" })
+            {
+                try { return new Font(new FontFamily(name), pt); }
+                catch { }
+            }
+            return null;
+        }
+
+        // 黄历宜/忌行：彩色小标签（chip）+ 中性色条目；条目放不下自动折两行带省略号，返回实际占用高度
+        private int DrawAlmanacRow(Graphics g, string label, Color chipBg, Color chipFg, string items, int y, int rx, int rw)
+        {
+            int chipW = Scale(18), chipH = Scale(15), gap = Scale(7);
+            int itemsX = rx + chipW + gap;
+            int itemsW = rw - chipW - gap;
+            bool wrap = TextRenderer.MeasureText(g, items, _fInfo).Width > itemsW;
+            Rectangle chip = new Rectangle(rx, y + Scale(1), chipW, chipH);
+            using (SolidBrush b = new SolidBrush(chipBg))
+                g.FillPath(b, RoundedPath(chip, Scale(4)));
+            TextRenderer.DrawText(g, label, _fSection, chip, chipFg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            if (!wrap)
+            {
+                TextRenderer.DrawText(g, items, _fInfo, new Rectangle(itemsX, y, itemsW, Scale(17)), _cText,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                return Scale(21);
+            }
+            TextRenderer.DrawText(g, items, _fInfo, new Rectangle(itemsX, y, itemsW, Scale(36)), _cText,
+                TextFormatFlags.Left | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
+            return Scale(38);
+        }
+
+        // 小节标题：强调色竖条 + 粗体标题 + 右侧延伸细线（信息区视觉锚点），返回行高
+        private int DrawSectionTitle(Graphics g, string text, int y, int rx, int rw)
+        {
+            Rectangle tick = new Rectangle(rx, y + Scale(3), Scale(3), Scale(11));
+            using (SolidBrush b = new SolidBrush(_cAccent))
+                g.FillPath(b, RoundedPath(tick, Scale(1)));
+            Size ts = TextRenderer.MeasureText(g, text, _fSection);
+            TextRenderer.DrawText(g, text, _fSection, new Rectangle(rx + Scale(9), y, ts.Width + Scale(4), Scale(17)), _cText,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            int lineX = rx + Scale(9) + ts.Width + Scale(9);
+            if (lineX < rx + rw - Scale(2))
+                using (Pen p = new Pen(_cBorder))
+                    g.DrawLine(p, lineX, y + Scale(8), rx + rw, y + Scale(8));
+            return Scale(22);
+        }
+
+        private void DrawSep(Graphics g, int x, int y, int w)
+        {
+            using (Pen p = new Pen(_cBorder))
+                g.DrawLine(p, x, y + Scale(3), x + w, y + Scale(3));
+        }
+
+        // 胶囊徽章（强调色浅底）：假期区间/倒数日共用，返回占用高度（26 或 0=画不下）
+        private int DrawPill(Graphics g, string text, int y, int rx, int rw, Color fg)
+        {
+            if (text == null) return 0;
+            Size hz = TextRenderer.MeasureText(g, text, _fInfo);
+            if (hz.Width > rw) return 0; // 超宽不画（防挤压/溢出）
+            Rectangle pill = new Rectangle(rx, y + Scale(1), hz.Width + Scale(16), Scale(19));
+            using (SolidBrush b = new SolidBrush(_cSelBg))
+                g.FillPath(b, RoundedPath(pill, pill.Height / 2 - 1));
+            TextRenderer.DrawText(g, text, _fInfo, pill, fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            return Scale(26);
+        }
+
+        // 年月选择视图：选月=当年 12 个月；选年=十年区 12 年（层级名在顶部标题栏）
+        private void DrawPicker(Graphics g)
+        {
+            if (_pickMode == 3) { DrawAgendaList(g); return; } // N2：近期日程列表
+            for (int i = 0; i < 12; i++) DrawPickCell(g, i);
+        }
+
+        // N2：近期日程列表（未来 14 天，滚轮滚动，点条目跳转当天）
+        private void DrawAgendaList(Graphics g)
+        {
+            Rectangle a = PickArea();
+            int rowH = Scale(26);
+            int top = a.Y + Scale(6);
+            if (_listItems.Count == 0)
+            {
+                Rectangle all = new Rectangle(a.X, a.Y, a.Width, a.Height);
+                TextRenderer.DrawText(g, "未来 14 天没有日程", _fWeek, all, _cSub,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                return;
+            }
+            g.SetClip(a);
+            int skip = _listScroll;
+            for (int i = skip; i < _listItems.Count; i++)
+            {
+                int row = i - skip;
+                int y = top + row * rowH;
+                if (y + rowH > a.Bottom) break;
+                AgendaItem it = _listItems[i];
+                Rectangle rr = new Rectangle(a.X + Scale(6), y, a.Width - Scale(12), rowH);
+                if (_hot == 200 + i)
+                    using (SolidBrush b = new SolidBrush(_cHover))
+                        g.FillPath(b, RoundedPath(rr, Scale(4)));
+                bool today = it.Date == Now().Date;
+                string chip = today ? "今天" : it.Date == Now().Date.AddDays(1) ? "明天"
+                    : it.Date.ToString("M/d ") + WeekNames[((int)it.Date.DayOfWeek + 6) % 7];
+                TextRenderer.DrawText(g, chip, _fSmall,
+                    new Rectangle(rr.X, rr.Y, Scale(64), rowH),
+                    it.Countdown ? _cAccent : (today ? _cAccent : _cSub),
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+                string rowText = (it.Time != null ? it.Time + " " : "") + it.Text; // 带上日程自带时间
+                TextRenderer.DrawText(g, rowText, _fWeek,
+                    new Rectangle(rr.X + Scale(72), rr.Y, rr.Width - Scale(72), rowH),
+                    it.Countdown ? _cAccent : _cText,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            }
+            g.ResetClip();
+        }
+
+        private void DrawPickCell(Graphics g, int i)
+        {
+            Rectangle r = PickCell(i);
+            string text; bool view, now, dim = false;
+            if (_pickMode == 1)
+            {
+                text = (i + 1) + "月";
+                view = _viewMonth.Year == _pickYear && _viewMonth.Month == i + 1;
+                now = Now().Year == _pickYear && Now().Month == i + 1;
+            }
+            else
+            {
+                int y = DecadeStart() - 1 + i;
+                text = y.ToString();
+                dim = i == 0 || i == 11;
+                view = _viewMonth.Year == y;
+                now = Now().Year == y;
+            }
+            if (view) // 当前查看的月/年：强调色浅底圆角
+                using (SolidBrush b = new SolidBrush(_cSelBg))
+                    g.FillPath(b, RoundedPath(r, Scale(8)));
+            else if (_hot == 10 + i)
+                FillHover(g, r);
+            Color c = dim ? _cDim : now ? _cAccent : _cText;
+            TextRenderer.DrawText(g, text, _fWeek, r, c,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+
+        // 悬停高亮底（圆角矩形）
+        private void FillHover(Graphics g, Rectangle r)
+        {
+            using (SolidBrush b = new SolidBrush(_cHover))
+                g.FillPath(b, RoundedPath(r, Scale(6)));
+        }
+
+        // 标题栏翻页按钮：平时仅 ‹ › 字形，悬停补圆角底（与主流日历一致）
+        private void DrawGlyphButton(Graphics g, Rectangle r, string glyph, bool hot)
+        {
+            if (hot) FillHover(g, r);
+            TextRenderer.DrawText(g, glyph, _fWeek, r, _cText,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+
+        // 月块绘制（多月滚动卡片流）：月标题（点击下钻选月）+ 周数列表头 + 周数列 + 6×7 网格。
+        // top 为该块顶部的窗内 y（已含滚动偏移）；块月 = _viewMonth.AddMonths(k)。
+        // 注意：TextRenderer(GDI) 不吃 GDI+ SetClip，滚动中的裁剪靠逐行/逐格与视口相交判断
+        private void DrawBlock(Graphics g, int k, int top)
+        {
+            DateTime month = _viewMonth.AddMonths(k);
+            if (month.Year < 1901 || month.Year > 2100) return;
+            int bx = _calX + _pad;
+            int bw = _cellW * 7;
+            Rectangle vp = new Rectangle(_calX, _viewport.Y, _calW, _viewportH);
+
+            // 月标题（优效日历式每块自带）：左对齐，点击下钻选月；查看月（吸附顶块）强调色
+            Rectangle tr = new Rectangle(bx, top, bw, Scale(22));
+            if (tr.Top >= vp.Top && tr.Bottom <= vp.Bottom) // 行级可见性（滚动裁剪）
+            {
+                bool isViewMonth = month.Year == _viewMonth.Year && month.Month == _viewMonth.Month;
+                TextRenderer.DrawText(g, month.ToString("yyyy年M月"), _fSection, tr,
+                    isViewMonth ? _cAccent : _cSub,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            }
+
+            // 周头行（周一起始）
+            int headY = top + Scale(22);
+            Rectangle headRow = new Rectangle(bx, headY, bw, Scale(22));
+            if (headRow.Top >= vp.Top && headRow.Bottom <= vp.Bottom)
+            {
+                for (int i = 0; i < 7; i++)
+                {
+                    Rectangle r = new Rectangle(bx + _wkCol + _cellW * i, headY, _cellW, Scale(22));
+                    TextRenderer.DrawText(g, WeekNames[i], _fWeek, r, i >= 5 ? _cRed : _cSub,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                }
+                if (_wkCol > 0)
+                    TextRenderer.DrawText(g, "周", _fSmall, new Rectangle(bx, headY, _wkCol - Scale(6), Scale(22)), _cSub,
+                        TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+            }
+
+            // 周数列（B2）：每行取该行周四的 ISO 周数
+            DateTime gridStart = GridStart(month);
+            int gridY = headY + Scale(22);
+            if (_wkCol > 0)
+            {
+                for (int row = 0; row < 6; row++)
+                {
+                    Rectangle rc = new Rectangle(bx, gridY + _cellH * row, _wkCol - Scale(6), _cellH);
+                    if (rc.Top < vp.Top || rc.Bottom > vp.Bottom) continue; // 行级可见性
+                    TextRenderer.DrawText(g, CalendarData.IsoWeek(gridStart.AddDays(row * 7 + 3)).ToString(),
+                        _fSmall, rc, _cSub,
+                        TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+                }
+            }
+
+            // 6×7 网格（块月判定：与本块年月不同的日期灰显——修复跨月串位）
+            for (int i = 0; i < 42; i++)
+            {
+                int col = i % 7, row = i / 7;
+                Rectangle cr = new Rectangle(bx + _wkCol + _cellW * col, gridY + _cellH * row, _cellW, _cellH);
+                if (cr.Bottom <= vp.Top || cr.Top >= vp.Bottom) continue; // 格级可见性（滚动裁剪）
+                DrawCell(g, bx + _wkCol, gridY, col, row, gridStart.AddDays(i), month);
+            }
+        }
+
+        private void DrawCell(Graphics g, int gx, int gy, int col, int row, DateTime d, DateTime blockMonth)
+        {
+            Rectangle r = new Rectangle(gx + _cellW * col, gy + _cellH * row, _cellW, _cellH);
+            bool other = d.Year != blockMonth.Year || d.Month != blockMonth.Month;
+            CalendarData.DayInfo di = CalendarData.Get(d);
+            bool weekend = d.DayOfWeek == DayOfWeek.Saturday || d.DayOfWeek == DayOfWeek.Sunday;
+            bool badge = !other && di.Badge != null;
+
+            // 悬停高亮（按日期比对：滚动后旧 _hot 编码会错位）
+            if (!other && _hotDate == d && d != _selected)
+                FillHover(g, r);
+
+            // 选中日：圆角底（与卡片/按钮的圆角语言一致，替代直角矩形）
+            if (d == _selected)
+                using (SolidBrush b = new SolidBrush(_cSelBg))
+                    g.FillPath(b, RoundedPath(r, Scale(6)));
+
+            bool workBadge = di.Badge == "班"; // 调休补班的周末按工作日着色
+            Color numColor = other ? _cDim : (workBadge ? _cText : (di.StatutoryRest || weekend ? _cRed : _cText));
+
+            Rectangle numRect = new Rectangle(r.X, r.Y + Scale(6), r.Width, Scale(22));
+            if (d == _todayCache)
+            {
+                int dsz = Scale(24);
+                Rectangle c = new Rectangle(r.X + (r.Width - dsz) / 2, r.Y + Scale(4), dsz, dsz);
+                using (SolidBrush b = new SolidBrush(_cAccent)) g.FillEllipse(b, c);
+                DrawInkCentered(g, d.Day.ToString(), _fDay, c, Color.White);
+            }
+            else
+            {
+                TextRenderer.DrawText(g, d.Day.ToString(), _fDay, numRect, numColor, TextFormatFlags.HorizontalCenter);
+            }
+
+            // 副信息两行：农历常显（此前节日/节气当天农历被整体顶掉），节日/节气着色第二行；
+            // 非本月仍单行灰显。角标占右上时节日行缩短，避免文字压进角标
+            if (other)
+            {
+                Rectangle subOther = new Rectangle(r.X, r.Y + Scale(30), r.Width, Scale(16));
+                TextRenderer.DrawText(g, di.LunarText, _fSmall, subOther, _cDimSub,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
+            }
+            else
+            {
+                Rectangle sub1 = new Rectangle(r.X, r.Y + Scale(29), r.Width, Scale(15));
+                TextRenderer.DrawText(g, di.LunarText, _fSmall, sub1, _cSubLunar,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
+                string fest = di.Festival ?? di.TermName;
+                if (fest != null)
+                {
+                    Rectangle sub2 = new Rectangle(r.X, r.Y + Scale(43), r.Width - (badge ? Scale(20) : 0), Scale(15));
+                    TextRenderer.DrawText(g, fest, _fSmall, sub2, di.Festival != null ? _cRed : _cBlue,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
+                }
+            }
+
+            if (badge)
+            {
+                bool work = di.Badge == "班";
+                Color bg = work ? _cWorkBg : _cRestBg;
+                Color fg = work ? _cWorkFg : _cRestFg;
+                Rectangle br = new Rectangle(r.Right - Scale(19), r.Y + Scale(2), Scale(17), Scale(15));
+                using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, RoundedPath(br, Scale(4)));
+                TextRenderer.DrawText(g, di.Badge, _fSmall, br, fg,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
+
+            // B4：有日程的日子画圆点（左上角，避让节日小字行）
+            if (!other && AgendaStore.Has(d))
+            {
+                int dsz = Scale(5);
+                using (SolidBrush b = new SolidBrush(_cDot))
+                    g.FillEllipse(b, r.X + Scale(6), r.Y + Scale(8), dsz, dsz);
+            }
+        }
+
+        // 按字形墨水边界精确居中绘制（GDI TextRenderer 的 VerticalCenter/HorizontalCenter
+        // 依据整行度量，单个数字会向左上偏 1~3px；这里用 GDI+ 实测墨水宽高后定位）
+        private void DrawInkCentered(Graphics g, string s, Font f, Rectangle rect, Color color)
+        {
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+            {
+                SizeF sz = g.MeasureString(s, f, rect.Size, sf);
+                float x = rect.X + (rect.Width - sz.Width) / 2f;
+                float y = rect.Y + (rect.Height - sz.Height) / 2f;
+                using (SolidBrush b = new SolidBrush(color))
+                    g.DrawString(s, f, b, x, y, sf);
+            }
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.SystemDefault;
+        }
+
+        private void DrawMiniButton(Graphics g, Rectangle r, string text, bool hot)
+        {
+            using (SolidBrush b = new SolidBrush(hot ? _cBtnHot : _cBtnBg))
+                g.FillPath(b, RoundedPath(r, Scale(6)));
+            TextRenderer.DrawText(g, text, _fFoot, r, _cText,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+
+        private static GraphicsPath RoundedPath(Rectangle r, int rad)
+        {
+            return UiDraw.RoundedPath(r, rad); // 公共实现（UiDraw）
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            _timer.Stop();
+            _timer.Dispose();
+            _anim.Stop();
+            _anim.Dispose();
+            _tipPanel.Dispose();
+            if (_editor != null && !_editor.IsDisposed) _editor.Dispose();
+            foreach (Font f in new[] { _fTime, _fDate, _fInfo, _fWeek, _fDay, _fSmall, _fFoot, _fIcon, _fSection })
+                if (f != null) f.Dispose();
+            base.OnFormClosed(e);
+        }
+    }
+}

@@ -61,19 +61,14 @@ function Get-IcoFrameLayout([byte[]]$Bytes) {
 Start-Transcript -Path (Join-Path $ArtifactDirectory 'verification.log') -Force | Out-Null
 Push-Location $repoRoot
 try {
-    $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    if (-not (Test-Path -LiteralPath $csc)) {
-        throw ('The .NET Framework compiler was not found: ' + $csc)
-    }
-
-    $iconPath = Join-Path $repoRoot 'TaskbarChinaClock.ico'
-    $committedIconBytes = if (Test-Path -LiteralPath $iconPath) { [IO.File]::ReadAllBytes($iconPath) } else { $null }
+    $committedIcon = Join-Path $repoRoot 'TaskbarChinaClock.ico'
+    $committedIconBytes = [IO.File]::ReadAllBytes($committedIcon)
+    $iconPath = Join-Path $ArtifactDirectory 'TaskbarChinaClock.ico'
     $iconPreviewDirectory = Join-Path $ArtifactDirectory 'icons'
     & (Join-Path $repoRoot 'make-ico.ps1') -OutputPath $iconPath -PreviewDirectory $iconPreviewDirectory
     if (-not (Test-Path -LiteralPath $iconPath)) {
         throw 'Icon generation did not produce TaskbarChinaClock.ico.'
     }
-    Copy-Item -LiteralPath $iconPath -Destination $ArtifactDirectory -Force
     $regeneratedIconBytes = [IO.File]::ReadAllBytes($iconPath)
     if ($committedIconBytes -ne $null -and (Get-FileHash -InputStream ([IO.MemoryStream]::new($committedIconBytes))).Hash -ne (Get-FileHash -InputStream ([IO.MemoryStream]::new($regeneratedIconBytes))).Hash) {
         # GDI+ 渲染随 Windows 版本/字体环境存在字节级差异（实测 Win11 26200 与
@@ -90,23 +85,7 @@ try {
         Write-Host 'ICO bytes differ by renderer environment (expected); frame structure matches.'
     }
 
-    $gacRoot = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL'
-    $references = @(
-        'System.dll',
-        'System.Drawing.dll',
-        'System.Windows.Forms.dll',
-        (Join-Path $gacRoot 'UIAutomationClient\v4.0_4.0.0.0__31bf3856ad364e35\UIAutomationClient.dll'),
-        (Join-Path $gacRoot 'UIAutomationTypes\v4.0_4.0.0.0__31bf3856ad364e35\UIAutomationTypes.dll'),
-        (Join-Path $gacRoot 'WindowsBase\v4.0_4.0.0.0__31bf3856ad364e35\WindowsBase.dll')
-    )
-    $mainArgs = @('-nologo', '-target:winexe', '-win32icon:TaskbarChinaClock.ico', '-out:TaskbarChinaClock.exe')
-    foreach ($reference in $references) { $mainArgs += '-r:' + $reference }
-    $mainArgs += 'TaskbarChinaClock.cs'
-    & $csc @mainArgs
-    if ($LASTEXITCODE -ne 0) { throw ('Main application compilation failed: ' + $LASTEXITCODE) }
-
-    & $csc -nologo -target:exe -out:ChinaClockMcpBridge.exe -r:System.dll ChinaClockMcpBridge.cs
-    if ($LASTEXITCODE -ne 0) { throw ('MCP bridge compilation failed: ' + $LASTEXITCODE) }
+    & (Join-Path $PSScriptRoot 'build.ps1') -IconPath $iconPath
     $mainExe = Join-Path $repoRoot 'TaskbarChinaClock.exe'
     $bridgeExe = Join-Path $repoRoot 'ChinaClockMcpBridge.exe'
     Copy-Item -LiteralPath $mainExe, $bridgeExe -Destination $ArtifactDirectory -Force

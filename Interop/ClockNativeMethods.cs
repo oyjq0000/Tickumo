@@ -1,0 +1,38 @@
+using System;
+using System.Runtime.InteropServices;
+
+namespace ChinaClock
+{
+    internal static class NativeMethods
+    {
+        [DllImport("user32.dll")]
+        internal static extern bool SetProcessDPIAware();
+    }
+
+    internal sealed partial class ClockForm
+    {
+        private const int HWND_TOPMOST = -1;
+        private const int SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOACTIVATE = 0x10, SWP_ASYNCWINDOWPOS = 0x4000, SWP_FRAMECHANGED = 0x20;
+        private const int EVENT_SYSTEM_FOREGROUND = 0x0003; // 前台窗口切换
+        private const int EVENT_OBJECT_REORDER = 0x8004;    // 窗口 Z 序变化
+        private const int WINEVENT_OUTOFCONTEXT = 0x0;
+
+        [DllImport("user32.dll")] private static extern IntPtr FindWindow(string cls, string title);
+        [DllImport("user32.dll")] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out RECT r);
+        [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, int after, int x, int y, int cx, int cy, int flags);
+        [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr h);  // C6：Win32 真实禁用位（Control.Enabled 是内部缓存位，感知不到外部 EnableWindow(false)）
+        [DllImport("user32.dll")] private static extern bool EnableWindow(IntPtr h, bool enable); // C6：配合上面做被误禁后的自愈
+        [DllImport("user32.dll")] private static extern uint RegisterWindowMessage(string name);
+        [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
+        [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr h, int id);
+
+        private delegate void WinEventDelegate(IntPtr hHook, int evt, IntPtr hwnd, int idObject, int idChild, int dwEventThread, int dwmsEventTime);
+        [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(int eventMin, int eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc, int idProcess, int idThread, int dwFlags);
+        [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT { public int Left, Top, Right, Bottom; }
+    }
+}

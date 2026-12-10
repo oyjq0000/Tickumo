@@ -1,16 +1,11 @@
 # Reflection test for F3 main-timezone feature: MainClock resolution + LocalClock.Distinct.
 # ASCII only (Windows PowerShell 5.1 reads BOM-less scripts as ANSI).
 # NOTE: never touches the real %APPDATA% settings.ini - FilePath is redirected to a temp file.
-# Build the library first (repo root):
-#   csc -nologo -target:library -out:"$env:TEMP\ctz-test\ChinaClockLib.dll" ^
-#     -r:System.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll ^
-#     -r:"C:\Windows\Microsoft.NET\assembly\GAC_MSIL\UIAutomationClient\v4.0_4.0.0.0__31bf3856ad364e35\UIAutomationClient.dll" ^
-#     -r:"C:\Windows\Microsoft.NET\assembly\GAC_MSIL\UIAutomationTypes\v4.0_4.0.0.0__31bf3856ad364e35\UIAutomationTypes.dll" ^
-#     -r:"C:\Windows\Microsoft.NET\assembly\GAC_MSIL\WindowsBase\v4.0_4.0.0.0__31bf3856ad364e35\WindowsBase.dll" ^
-#     TaskbarChinaClock.cs
+# Build from the repo root with .\scripts\build.ps1 first.
+param([string]$ExePath = (Join-Path $PSScriptRoot 'TaskbarChinaClock.exe'))
 $ErrorActionPreference = 'Stop'
 
-$a = [Reflection.Assembly]::LoadFrom("$env:TEMP\ctz-test\ChinaClockLib.dll")
+$a = [Reflection.Assembly]::LoadFrom([IO.Path]::GetFullPath($ExePath))
 
 function Get-Static([type]$t, [string]$name) {
     $b = [Reflection.BindingFlags]'Public,Static'
@@ -34,7 +29,10 @@ function Assert-Eq([string]$name, $actual, $expected) {
 $settings  = $a.GetType('ChinaClock.Settings')
 $mainClock = $a.GetType('ChinaClock.MainClock')
 $localClock = $a.GetType('ChinaClock.LocalClock')
-$localId = [TimeZoneInfo]::Local.Id   # Pacific Standard Time (UTC-8 winter) on this machine
+$local = [TimeZoneInfo]::Local
+$localId = $local.Id
+$nowUtc = [DateTime]::UtcNow
+$localOffset = $local.GetUtcOffset($nowUtc)
 
 # MainClock.ResetForTest is internal static: drop the zone cache so each case re-resolves
 $resetMethod = $mainClock.GetMethod('ResetForTest', [Reflection.BindingFlags]'Public,NonPublic,Static')
@@ -47,9 +45,9 @@ Set-Static $settings 'FilePath' $tmpIni
 # --- MainClock.Zone resolution ---
 Set-Static $settings 'MainTzId' 'China Standard Time'
 Assert-Eq 'zone default Beijing' (Get-Static $mainClock 'Zone').Id 'China Standard Time'
-Assert-Eq 'now year sane' (Get-Static $mainClock 'Now').Year ([DateTime]::UtcNow.ToLocalTime().Year)
+Assert-Eq 'now year sane' (Get-Static $mainClock 'Now').Year ([TimeZoneInfo]::ConvertTimeFromUtc($nowUtc, [TimeZoneInfo]::FindSystemTimeZoneById('China Standard Time'))).Year
 
-Set-Static $settings 'MainTzId' 'Pacific Standard Time'
+Set-Static $settings 'MainTzId' $localId
 Assert-Eq 'zone explicit local id' (Get-Static $mainClock 'Zone').Id $localId
 Assert-Eq 'Distinct main=local false' (Get-Static $localClock 'Distinct') 'False'
 
@@ -57,18 +55,25 @@ Set-Static $settings 'MainTzId' 'Local'
 Assert-Eq 'zone Local marker' (Get-Static $mainClock 'Zone').Id $localId
 Assert-Eq 'Distinct Local false' (Get-Static $localClock 'Distinct') 'False'
 
-# same UTC offset as local (both UTC-8 in November), different Id -> hidden
-Set-Static $settings 'MainTzId' 'Pacific Standard Time (Mexico)'
-Assert-Eq 'zone Mexico id kept' (Get-Static $mainClock 'Zone').Id 'Pacific Standard Time (Mexico)'
-Assert-Eq 'Distinct same-offset-diff-id false' (Get-Static $localClock 'Distinct') 'False'
+# Choose a matching offset for this machine and season.
+$peer = [TimeZoneInfo]::GetSystemTimeZones() | Where-Object {
+    $_.Id -ne $localId -and $_.GetUtcOffset($nowUtc) -eq $localOffset
+} | Select-Object -First 1
+if ($peer) {
+    Set-Static $settings 'MainTzId' $peer.Id
+    Assert-Eq 'matching-offset zone id kept' (Get-Static $mainClock 'Zone').Id $peer.Id
+    Assert-Eq 'Distinct same-offset-diff-id false' (Get-Static $localClock 'Distinct') 'False'
+} else {
+    Write-Host '[SKIP] No other installed zone matches the current local offset'
+}
 
 Set-Static $settings 'MainTzId' 'Tokyo Standard Time'
 Assert-Eq 'zone Tokyo' (Get-Static $mainClock 'Zone').Id 'Tokyo Standard Time'
-Assert-Eq 'Distinct Tokyo true' (Get-Static $localClock 'Distinct') 'True'
+Assert-Eq 'Distinct Tokyo matches offset difference' (Get-Static $localClock 'Distinct') ($localOffset -ne [TimeSpan]::FromHours(9))
 
 Set-Static $settings 'MainTzId' 'Bogus/Zone'
 Assert-Eq 'zone invalid falls back Beijing' (Get-Static $mainClock 'Zone').Id 'China Standard Time'
-Assert-Eq 'Distinct fallback true' (Get-Static $localClock 'Distinct') 'True'
+Assert-Eq 'Distinct fallback matches offset difference' (Get-Static $localClock 'Distinct') ($localOffset -ne [TimeSpan]::FromHours(8))
 
 # --- Z1 follow-system checkbox (MainTzFollowSystem) ---
 Reset-MainClock

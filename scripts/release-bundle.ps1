@@ -64,11 +64,30 @@ foreach ($name in $payloadNames) {
 $zipName = if ([string]::IsNullOrWhiteSpace($Tag)) { 'tickumo-windows' } else { 'tickumo-windows-' + $Tag }
 $zipPath = Join-Path $ArtifactDirectory ($zipName + '.zip')
 if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
-Compress-Archive -Path (Join-Path $ArtifactDirectory 'TaskbarChinaClock.exe'),
-                         (Join-Path $ArtifactDirectory 'ChinaClockMcpBridge.exe'),
-                         (Join-Path $ArtifactDirectory 'mcp-config-sample.json'),
-                         (Join-Path $ArtifactDirectory 'SHA256SUMS.txt') `
-    -DestinationPath $zipPath
+$bundleNames = $payloadNames + 'SHA256SUMS.txt'
+$bundleFiles = @($bundleNames | ForEach-Object { Join-Path $ArtifactDirectory $_ })
+Compress-Archive -LiteralPath $bundleFiles -DestinationPath $zipPath
+
+# Check the packaged files as well as the build outputs. The EXEs ship without
+# a managed DLL, and the sample/manifest must be in the zip root.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
+try {
+    if (Compare-Object @($bundleNames | Sort-Object) @($zip.Entries.FullName | Sort-Object)) {
+        throw 'Bundle entries differ from the distribution manifest.'
+    }
+    foreach ($entry in $zip.Entries) {
+        $stream = $entry.Open()
+        try {
+            $expected = (Get-FileHash -LiteralPath (Join-Path $ArtifactDirectory $entry.FullName)).Hash
+            if ((Get-FileHash -InputStream $stream).Hash -ne $expected) {
+                throw ('Bundle entry differs from the build output: ' + $entry.FullName)
+            }
+        }
+        finally { $stream.Dispose() }
+    }
+}
+finally { $zip.Dispose() }
 
 # The zip's own checksum, written as a separate .sha256 file (re-audit: printing it
 # to the log only means it never reaches the user; the file ships next to the zip).

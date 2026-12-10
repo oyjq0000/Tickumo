@@ -12,9 +12,10 @@
 //
 // 零第三方依赖（C# 5，与主程序同款系统自带编译器）：
 //   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:exe ^
-//     -out:ChinaClockMcpBridge.exe -r:System.dll ChinaClockMcpBridge.cs
+//     -out:ChinaClockMcpBridge.exe -r:System.dll ChinaClockMcpBridge.cs Shared\*.cs
 //
 // 自测：ChinaClockMcpBridge.exe --selftest（镜像解析/窗口展开/协议编解码/路径解析，结果打印 stdout）
+using ChinaClock;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -202,171 +203,6 @@ internal static class Program
         return d;
     }
     internal static Dictionary<string, object> P(string key, object val) { return Obj(key, val); }
-
-    // ============================ JSON（镜像主程序手写解析器，零依赖）============================
-
-    // 与 TaskbarChinaClock.cs 的 Json 类同源：Parse/Obj/Arr/Val/Str/Num/Encode
-    internal static class Json
-    {
-        public static object Parse(string s)
-        {
-            if (s == null) return null;
-            try
-            {
-                int i = 0;
-                object v = Value(s, ref i);
-                Ws(s, ref i);
-                return i == s.Length ? v : null; // 尾部有剩余内容 → 非法
-            }
-            catch { return null; }
-        }
-
-        public static Dictionary<string, object> Obj(object o) { return o as Dictionary<string, object>; }
-        public static List<object> Arr(object o) { return o as List<object>; }
-        public static object Val(Dictionary<string, object> d, string key)
-        {
-            if (d == null) return null;
-            object v;
-            return d.TryGetValue(key, out v) ? v : null;
-        }
-        public static string Str(Dictionary<string, object> d, string key) { return Val(d, key) as string; }
-        public static double Num(Dictionary<string, object> d, string key, double fallback)
-        {
-            object v = Val(d, key);
-            return v is double ? (double)v : fallback;
-        }
-
-        private static void Ws(string s, ref int i)
-        {
-            while (i < s.Length && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i++;
-        }
-
-        private static object Value(string s, ref int i)
-        {
-            Ws(s, ref i);
-            if (i >= s.Length) throw new FormatException("eof");
-            char c = s[i];
-            if (c == '{') return ObjVal(s, ref i);
-            if (c == '[') return ArrVal(s, ref i);
-            if (c == '"') return StrVal(s, ref i);
-            if (Match(s, ref i, "true")) return true;
-            if (Match(s, ref i, "false")) return false;
-            if (Match(s, ref i, "null")) return null;
-            return NumVal(s, ref i);
-        }
-
-        private static bool Match(string s, ref int i, string lit)
-        {
-            if (i + lit.Length <= s.Length && s.Substring(i, lit.Length) == lit) { i += lit.Length; return true; }
-            return false;
-        }
-
-        private static object ObjVal(string s, ref int i)
-        {
-            var d = new Dictionary<string, object>();
-            i++;
-            Ws(s, ref i);
-            if (i < s.Length && s[i] == '}') { i++; return d; }
-            while (true)
-            {
-                Ws(s, ref i);
-                if (i >= s.Length || s[i] != '"') throw new FormatException("key");
-                string k = StrVal(s, ref i);
-                Ws(s, ref i);
-                if (i >= s.Length || s[i] != ':') throw new FormatException("colon");
-                i++;
-                d[k] = Value(s, ref i);
-                Ws(s, ref i);
-                if (i >= s.Length) throw new FormatException("obj-eof");
-                if (s[i] == ',') { i++; continue; }
-                if (s[i] == '}') { i++; return d; }
-                throw new FormatException("obj-sep");
-            }
-        }
-
-        private static object ArrVal(string s, ref int i)
-        {
-            var list = new List<object>();
-            i++;
-            Ws(s, ref i);
-            if (i < s.Length && s[i] == ']') { i++; return list; }
-            while (true)
-            {
-                list.Add(Value(s, ref i));
-                Ws(s, ref i);
-                if (i >= s.Length) throw new FormatException("arr-eof");
-                if (s[i] == ',') { i++; continue; }
-                if (s[i] == ']') { i++; return list; }
-                throw new FormatException("arr-sep");
-            }
-        }
-
-        private static string StrVal(string s, ref int i)
-        {
-            i++; // 开引号
-            var sb = new StringBuilder();
-            while (true)
-            {
-                if (i >= s.Length) throw new FormatException("str-eof");
-                char c = s[i++];
-                if (c == '"') return sb.ToString();
-                if (c != '\\') { sb.Append(c); continue; }
-                if (i >= s.Length) throw new FormatException("esc-eof");
-                char e = s[i++];
-                switch (e)
-                {
-                    case '"': sb.Append('"'); break;
-                    case '\\': sb.Append('\\'); break;
-                    case '/': sb.Append('/'); break;
-                    case 'b': sb.Append('\b'); break;
-                    case 'f': sb.Append('\f'); break;
-                    case 'n': sb.Append('\n'); break;
-                    case 'r': sb.Append('\r'); break;
-                    case 't': sb.Append('\t'); break;
-                    case 'u':
-                        if (i + 4 > s.Length) throw new FormatException("u-eof");
-                        sb.Append((char)Convert.ToInt32(s.Substring(i, 4), 16));
-                        i += 4;
-                        break;
-                    default: throw new FormatException("esc");
-                }
-            }
-        }
-
-        private static object NumVal(string s, ref int i)
-        {
-            int start = i;
-            while (i < s.Length && (char.IsDigit(s[i]) || s[i] == '-' || s[i] == '+' || s[i] == '.' || s[i] == 'e' || s[i] == 'E')) i++;
-            double d;
-            if (!double.TryParse(s.Substring(start, i - start), NumberStyles.Float, CultureInfo.InvariantCulture, out d))
-                throw new FormatException("num");
-            return d;
-        }
-
-        // 字符串字面量编码（序列化用）
-        public static string Encode(string s)
-        {
-            var sb = new StringBuilder("\"");
-            if (s != null)
-                foreach (char c in s)
-                {
-                    switch (c)
-                    {
-                        case '"': sb.Append("\\\""); break;
-                        case '\\': sb.Append("\\\\"); break;
-                        case '\n': sb.Append("\\n"); break;
-                        case '\r': sb.Append("\\r"); break;
-                        case '\t': sb.Append("\\t"); break;
-                        default:
-                            if (c < 0x20) sb.Append("\\u" + ((int)c).ToString("x4"));
-                            else sb.Append(c);
-                            break;
-                    }
-                }
-            sb.Append('"');
-            return sb.ToString();
-        }
-    }
 
     // ============================ agenda.txt 镜像（与主程序 AgendaStore 同步维护）============================
 
@@ -657,35 +493,10 @@ internal static class Program
             return TryReadRawLines(out exists, out err) ?? new List<string>();
         }
 
-        // 与主程序共用的跨进程文件锁（审查 T01/R01）：读-改-写事务全程持锁。
-        private static System.Threading.Mutex _fileLock;
-        // 获取失败（超时/异常）acquired=false，调用方必须中止并报错——绝不 fail-open
-        // 无锁写盘（此前超时被忽略，两个写入口会在未持锁时互相覆盖）
         public static IDisposable TryAcquireFileLock(out bool acquired)
         {
-            if (_fileLock == null)
-            {
-                try { _fileLock = new System.Threading.Mutex(false, "Local\\ChinaClock_AgendaFile"); } catch { }
-            }
-            bool held = false;
-            try { if (_fileLock != null) held = _fileLock.WaitOne(2000); }
-            catch (System.Threading.AbandonedMutexException)
-            {
-                // 前一个持有者异常退出（审查 S05）：异常抛出时锁已授予本线程，
-                // 必须按"已持有"处理并在 Dispose 里释放，否则锁泄漏、后续写入全被堵死
-                held = true;
-            }
-            catch { held = false; }
-            if (!held) { acquired = false; return null; }
-            acquired = true;
-            return new LockGuard(_fileLock);
-        }
-
-        private sealed class LockGuard : IDisposable
-        {
-            private readonly System.Threading.Mutex _m;
-            public LockGuard(System.Threading.Mutex m) { _m = m; }
-            public void Dispose() { try { if (_m != null) _m.ReleaseMutex(); } catch { } }
+            bool abandoned;
+            return AgendaFileLock.TryAcquire(out acquired, out abandoned);
         }
 
         // 原子写：同目录唯一临时文件 + File.Replace；POSIX/特殊文件系统上 Replace

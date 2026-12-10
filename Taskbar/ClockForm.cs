@@ -1,0 +1,1413 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows.Automation;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace ChinaClock
+{
+    // ============================ 任务栏时钟 ============================
+    internal sealed partial class ClockForm : Form
+    {
+        private static readonly string[] Weekdays = { "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六" };
+        // 时钟元素的名字形态随系统版本/语言差异很大，不能锚定开头（internal 供自测回归）：
+        //   Win11 zh-CN（时间格式仍为 en-US 区域）：“时钟 5:33 PM\n11/19/2026”（带本地化“时钟”前缀，
+        //     实测 26200 显示语言切中文后出现——此前只认“系统时钟”，导致 UIA 匹配失败、
+        //     永久退回几何兜底，覆盖窗压住音量/网络图标，正是“切中文后图标重叠”的根源）
+        //   Win11 zh-TW：“時鐘 …”同形态（未实测，按对称规则一并放行）
+        //   Win11 en-US：“Clock 4:18 AM / 11/6/2026”（带本地化“Clock”前缀，实测 26200 en-US）
+        //   Win10 22H2 zh-CN：“系统时钟, 17:22, ?2026/?11/?6”（带“系统时钟”前缀）
+        //   Win10 en-US：“System clock, 17:22, 11/6/2026”
+        //   早期 Win10 / 时间开头形态：“17:22” “19:06:13 星期一”
+        // 故允许可选“Clock/System clock/时钟/系統时钟(繁)/系统时钟”标签和分隔符后接时间；
+        // 纯日期/通知文本不匹配
+        internal static readonly Regex TimeNameRx = new Regex(
+            @"^\s*(?:(?:system\s+)?clock|系统时钟|系統時鐘|时钟|時鐘)?\s*[,,;；]?\s*\d{1,2}:\d{2}",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        // 日期行沿用系统短日期格式（与原时钟显示格式一致）
+        private readonly string _datePattern = CultureInfo.CurrentCulture.DateTimeFormat.ShortDatePattern;
+
+        private readonly System.Windows.Forms.Timer _uiTimer = new System.Windows.Forms.Timer();  // 秒级刷新文字
+        private readonly System.Windows.Forms.Timer _fitTimer = new System.Windows.Forms.Timer(); // 定期重新定位/保持置顶
+        private readonly System.Windows.Forms.Timer _bgTimer = new System.Windows.Forms.Timer();  // 低频任务栏底色采样
+        // 保层不用 WinForms 定时器：WM_TIMER 是低优先级消息，点击任务栏的激活事件风暴中
+        // 会被饿死。改用后台线程心跳（ElevenClock 同款策略）：每 100ms 把窗口显示出来
+        // （无论被什么原因隐藏）并声明置顶。
+        private volatile bool _keepTopRunning;
+
+        private Rectangle _nativeRect;   // 系统时钟区域（物理像素）
+        private Rectangle _trayRect;     // 任务栏区域
+        private Rectangle _notifyRect;   // 托盘通知区（TrayNotifyWnd）区域：Win11 水平停靠时用作覆盖窗右缘锚点（取不到=空，走旧逻辑）
+        private DockEdge _dock = DockEdge.Bottom; // 任务栏停靠边（F1，随 EnsureTrayRect 刷新）
+        private Color _bg = SystemColors.Control;
+        private bool _lightTaskbar = true;
+        private string _timeText = "", _dateText = "", _tzText = "", _lastStamp = "";
+        private string _timeCore = "", _weekText = ""; // C1：纯时间 / 星期（"  星期X"）。Inline 形态仍拼成 _timeText；Stacked/NoWeek 分行绘制
+        private bool _hideDate, _hideTz; // 侧边窄栏放不下的行（F1 宽度自适应；本机时间不上任务栏，见 F2）
+        private float _fontScale = 1f, _fontScaleCache = -1f;       // 窄栏时间行缩字号
+        private ClockLineMode _lineMode = ClockLineMode.Inline;     // C3：FitToNativeClock 选定的排版形态（初始 Inline=旧行为）
+        private string _lastFitSig = "";   // 上次 fit 的输入签名（差值检测用：输入没变就不重算、不动 Bounds）
+        private Font _f1, _f2, _f3;
+        private ToolTip _tip;            // A2：悬停显示 农历/节日/倒计时
+        private string _lastTipText = "";
+        private TimeZoneInfo _tz2;       // A3：第二时区
+        private string _tz2Id = "";
+        private int _fontH = -1;
+        private DateTime _lastToggle = DateTime.MinValue;
+        private DateTime _panelClosedAt = DateTime.MinValue;
+        private CalendarPanel _panel;
+        private SettingsForm _settings;                 // C2：设置窗（非模态，单例）
+        private DateTime _lastFetchDay = DateTime.MinValue; // B1：每日一次自动更新
+        private NotifyIcon _icon;                       // N1：托盘图标（提醒气泡 + 备用菜单入口）
+        // 稍后提醒队列（审查 T09）：每条入队独立管理到期时间，后到的通知不会覆盖
+        // 先前的待提醒；单一 timer 只负责扫队，不再按气泡标题字符串判定类型
+        private sealed class SnoozeEntry { public string Text; public DateTime DueAt; }
+        private readonly List<SnoozeEntry> _snoozeQueue = new List<SnoozeEntry>();
+        private string _lastSnoozeText = "";            // 最近一条可稍后的提醒内容（点击气泡时入队）
+        private bool _lastSnoozable;                    // 最近气泡是否为日程提醒（区别于同步状态等）
+        private System.Windows.Forms.Timer _snoozeTimer; // 稍后提醒扫描 timer（10s 一拍，到期逐条重弹）
+        private const int HotkeyId = 0xB00C;            // 全局热键 Ctrl+Alt+C
+        private const int WM_HOTKEY = 0x0312;
+        private const int WM_TIMECHANGE = 0x001E;       // Z2：系统时间/时区被改的广播
+        private const int WM_SETTINGCHANGE = 0x001A;    // Z2：系统设置变更广播（含时区）
+        private DateTime _reminderDay = DateTime.MinValue;
+        private List<string> _fired = new List<string>(); // 已提醒过的 "日期|内容"
+        private WinEventDelegate _hookProc;  // 保持引用防 GC 回收，否则钩子会失效
+        private IntPtr _hookFore = IntPtr.Zero, _hookReorder = IntPtr.Zero;
+        private IntPtr _trayHwnd = IntPtr.Zero;
+        private readonly uint _msgTaskbarCreated; // explorer 重启广播：托盘图标需重建
+        private readonly bool _openPanel;
+        private readonly int _openSettingsPage; // Z5：启动直开设置窗的页号（-1=不开；--settings:N 调试入口）
+        private readonly bool _openAgendaDemo;
+        private readonly bool _openListDemo;
+        private readonly bool _openPickerDemo;
+        private readonly bool _openDayDetail;
+        private readonly bool _openFeishuDemo;
+        private readonly bool _openFeishuDemoMore; // V2：--feishu-demo:more
+
+        public ClockForm(bool openPanel, int openSettingsPage, bool openAgendaDemo, bool openListDemo, bool openPickerDemo, bool openDayDetail, bool openFeishuDemo, bool openFeishuDemoMore)
+        {
+            _openPanel = openPanel;
+            _openSettingsPage = openSettingsPage;
+            _openAgendaDemo = openAgendaDemo;
+            _openListDemo = openListDemo;
+            _openPickerDemo = openPickerDemo;
+            _openDayDetail = openDayDetail;
+            _openFeishuDemo = openFeishuDemo;
+            _openFeishuDemoMore = openFeishuDemoMore;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            DoubleBuffered = true;
+            Icon = AppIcon.Shared;          // Alt-Tab 处显示品牌图标
+
+            Settings.Load(); // 全局设置（settings.ini）
+            // 飞书同步（B10）UI 钩子：气泡走 ShowReminder（自动记录通知日志），
+            // 日程变更后重载缓存并刷新面板（面板开着时重开一次即生效）
+            FeishuSync.Notify = delegate(string title, string text) { ShowReminder(title, text); };
+            FeishuSync.ApplyUi = delegate
+            {
+                AgendaStore.Reload();
+                RefreshSettings();
+            };
+            BuildMenu();
+            _tip = new ToolTip { InitialDelay = 400, ReshowDelay = 1000, ShowAlways = true };
+            UpdateTime();
+            _msgTaskbarCreated = RegisterWindowMessage("TaskbarCreated");
+
+            // N1：托盘图标（提醒气泡、点击气泡打开面板、右键复用主菜单）
+            WireTrayIcon();
+
+            _uiTimer.Interval = 200;
+            _uiTimer.Tick += delegate { UpdateTime(); };
+            _fitTimer.Interval = 4000;
+            _fitTimer.Tick += delegate
+            {
+                PollSystemZoneFromUi(); // Z2：跟随系统时轮询 Windows 时区是否被改
+                FitToNativeClock(Rectangle.Empty);
+                if (!TaskbarLayout.PretendDock.HasValue) ReprobeAsync(false); // 失败自动重试/定期刷新
+            };
+            _bgTimer.Interval = 15000;
+            _bgTimer.Tick += delegate { SampleBackgroundAsync(); MaybeDailyFetch(); AgendaStore.CheckExternalChange(); CheckReminders(); FeishuSync.MaybePoll(this); };
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        // explorer 重启时系统广播 TaskbarCreated：旧托盘图标随之消失且 NotifyIcon
+        // 不会自动恢复，必须重建（此前无监听，重启 explorer 后托盘图标永久丢失）。
+        // 另处理全局热键 WM_HOTKEY（Ctrl+Alt+C 开/关日历面板），
+        // 以及 Z2 的 WM_TIMECHANGE/WM_SETTINGCHANGE（跟随系统时区变化）
+        protected override void WndProc(ref Message m)
+        {
+            // C6 自愈：时钟窗是 NOACTIVATE 速览入口，设计上永不参与模态链、永不
+            // 该被禁用——实测飞书弹窗链（设置窗 Show() 无 owner → 弹窗 ShowDialog
+            // 禁 owner）打开后本窗被外部 EnableWindow(false)（WinForms 模态禁用的
+            // 范围问题，代码内无任何显式禁用），禁用窗收不到全部鼠标消息 → 点时钟
+            // "没反应"。v1 用 Control.Enabled 判断失效：那是 WinForms 内部缓存位，
+            // 感知不到 Win32 层的外部禁用——必须查真实禁用位 IsWindowEnabled。
+            // 非输入消息（WM_TIMER/WM_PAINT，时钟每秒重绘）仍会送达禁用窗，
+            // 借它们检测恢复，延迟最多约 1 秒
+            if (!IsWindowEnabled(Handle) && !IsDisposed && !Disposing)
+            {
+                EnableWindow(Handle, true);
+            }
+            if (_msgTaskbarCreated != 0 && m.Msg == (int)_msgTaskbarCreated) RecreateTrayIcon();
+            else if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HotkeyId) SmartPanelToggle(); // C6：弹窗组开着优先拉回
+            else if (m.Msg == WM_TIMECHANGE || m.Msg == WM_SETTINGCHANGE) PollSystemZoneFromUi(); // Z2
+            base.WndProc(ref m);
+        }
+
+        // Z2：「跟随系统」勾选时感知 Windows 时区变化——两条系统广播即时触发 + 4 秒
+        // 定时器兜底轮询（广播不含时区变更的场合也覆盖）；检测到切换后 RefreshSettings
+        // 重算时钟文本/面板/提醒
+        private void PollSystemZoneFromUi()
+        {
+            if (!MainClock.FollowSystem) return; // 含旧版 MainTzId=Local 别名，与 Zone 判定同源
+            try
+            {
+                if (MainClock.PollSystemZone()) RefreshSettings();
+            }
+            catch { }
+        }
+
+        private void WireTrayIcon()
+        {
+            _icon = new NotifyIcon();
+            _icon.Icon = AppIcon.Shared;
+            _icon.Text = Brand.FullName + " · 日历";
+            _icon.Visible = true;
+            // C6：托盘图标左键单击 = 时钟左键同语义（经 DispatchClick：弹窗组开着
+            // 先拉回、否则按用户映射动作）。Win11 explorer 会对任务栏时钟区域的
+            // 左键做系统级抢占（打开通知中心），覆盖窗经常收不到——托盘图标由
+            // explorer 转发 Click 事件、不经任务栏时钟区域路由，100% 可达
+            _icon.Click += delegate { DispatchClick(Settings.ClickActionLeft); };
+            _icon.ContextMenuStrip = ContextMenuStrip;
+            _icon.BalloonTipClicked += delegate
+            {
+                // 日程提醒气泡点击 = 稍后提醒（5 分钟后重弹）；其余气泡打开日历面板。
+                // 用显式 snoozable 标记而非标题字符串匹配（审查 T09）
+                if (_lastSnoozable) SnoozeReminder();
+                else if (_panel == null || _panel.IsDisposed || !_panel.Visible) TogglePanel();
+            };
+        }
+
+        private void RecreateTrayIcon()
+        {
+            try
+            {
+                if (_icon != null) { _icon.Visible = false; _icon.Dispose(); }
+            }
+            catch { }
+            try { WireTrayIcon(); } catch { }
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x80;        // WS_EX_TOOLWINDOW：不进任务栏/Alt+Tab，Win+D 也不影响
+                cp.ExStyle |= 0x8;         // WS_EX_TOPMOST
+                cp.ExStyle |= 0x08000000;  // WS_EX_NOACTIVATE：点击不抢焦点
+                return cp;
+            }
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            // 先按几何估算立即定位显示（Empty 不入库，仅兜底展示）；实测矩形稍后在
+            // 后台线程补一次微调，失败时 fitTimer 周期重试，成功后每 5 分钟刷新
+            FitToNativeClock(Rectangle.Empty);
+            _uiTimer.Start();
+            _fitTimer.Start();
+            _bgTimer.Start();
+            SampleBackgroundAsync();
+            HolidayFeed.LoadCache(); // 离线先用缓存
+            MaybeDailyFetch();
+
+            if (!TaskbarLayout.PretendDock.HasValue) // 调试模式（--pretend-dock）跳过实测，纯几何验证
+                ReprobeAsync(true);
+
+            // 点击任务栏时 Windows 会把任务栏窗口顶到置顶层最前，盖住本时钟（原生时钟
+            // 露出，要等定位定时器 4 秒后才能顶回来）。挂系统事件钩子，前台切换或任务
+            // 栏 Z 序变化一到就立刻顶回最上层，让原生时钟来不及露出来。
+            _trayHwnd = FindWindow("Shell_TrayWnd", null);
+            _hookProc = WinEventProc;
+            _hookFore = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _hookProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+            _hookReorder = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, IntPtr.Zero, _hookProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+            ReapplyHotkey(); // A6：全局热键 Ctrl+Alt+C（设置可关，冲突时静默失败）
+
+            // 保层线程（ElevenClock 同款策略）：每 100ms 把窗口 show 出来（防任何原因
+            // 导致的隐藏）并声明置顶。后台线程调度、UI 线程执行，不受消息风暴影响。
+            _keepTopRunning = true;
+            System.Threading.Thread t = new System.Threading.Thread(KeepTopLoop);
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        private void KeepTopLoop()
+        {
+            while (_keepTopRunning)
+            {
+                System.Threading.Thread.Sleep(100);
+                try
+                {
+                    if (!IsHandleCreated) continue;
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (IsDisposed || Disposing || !IsHandleCreated) return;
+                        if (!Visible) Show(); // 无论被什么原因隐藏，100ms 内拉回显示
+                        AssertTopmost();
+                    });
+                }
+                catch { }
+            }
+        }
+
+        private void WinEventProc(IntPtr hHook, int evt, IntPtr hwnd, int idObject, int idChild, int dwEventThread, int dwmsEventTime)
+        {
+            // 前台切换（点任务栏、开关托盘浮层都会触发）或任务栏自身 Z 序变化
+            if (evt != EVENT_SYSTEM_FOREGROUND && hwnd != _trayHwnd) return;
+            AssertTopmost();
+        }
+
+        private void AssertTopmost()
+        {
+            if (!IsHandleCreated) return;
+            // 必须无条件 SetWindowPos：WS_EX_TOPMOST 只是样式位，窗口被任务栏在置顶
+            // 层内部压到下面时该位仍为 1，按位判断会永远跳过回顶（实测覆盖层被埋、
+            // 原生钟露出）。100ms 轮询的职责就是抢回置顶层内的 Z 序
+            SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            if (_openPanel) TogglePanel();
+            if (_openSettingsPage >= 0) ShowSettings(_openSettingsPage); // Z5：--settings:N 直开指定页
+            if (_openAgendaDemo)
+            {
+                TogglePanel(); // 日程编辑窗视觉测试入口：面板 + 当天编辑器
+                if (_panel != null)
+                    _panel.OpenAgenda(MainClock.Now.Date);
+            }
+            if (_openListDemo)
+            {
+                TogglePanel(); // 近期日程列表视觉测试入口
+                if (_panel != null) _panel.ToggleList();
+            }
+            if (_openPickerDemo)
+            {
+                TogglePanel(); // 年月选择器视觉测试入口
+                if (_panel != null) _panel.OpenPickerDemo();
+            }
+            if (_openDayDetail)
+            {
+                TogglePanel(); // 日期详情卡片视觉测试入口（F1）
+                if (_panel != null) _panel.OpenCard(MainClock.Now.Date);
+            }
+            if (_openFeishuDemo)
+            {
+                // U6：飞书同步弹窗视觉验证入口（scripts/feishu-shots.ps1 用）。非模态打开；
+                // 手动定位到主屏工作区中部——CenterParent 会把弹窗中心对到本时钟所在的任务栏
+                // 区域，置顶保持循环会把时钟画到弹窗上层，截图会被盖住
+                try
+                {
+                    FeishuSyncForm f = new FeishuSyncForm();
+                    if (_openFeishuDemoMore) f.OpenMore(); // V2：--feishu-demo:more 展开「更多」折叠区
+                    f.StartPosition = FormStartPosition.Manual;
+                    Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                    f.Location = new Point(wa.Left + (wa.Width - f.Width) / 2, wa.Top + Math.Max(0, (wa.Height - f.Height) / 2));
+                    f.Show(); // 非 owned：owned 弹窗不出现在 UIA 根子项里（截图脚本按窗口名查找会失败）
+                }
+                catch { }
+            }
+            CheckReminders(); // 启动即检查一次当天日程（带时间的到点后由 15s 定时器补发）
+            SampleBackgroundAsync(); // 首次显示后立刻按"可见状态"重新采底色（不等 15s 定时器）
+        }
+
+        // 全局热键注册（Ctrl+Alt+C，MOD_NOREPEAT）；被其他程序占用时静默跳过
+        private void ReapplyHotkey()
+        {
+            if (!IsHandleCreated) return;
+            try { UnregisterHotKey(Handle, HotkeyId); } catch { }
+            if (Settings.HotkeyEnabled)
+            {
+                try { RegisterHotKey(Handle, HotkeyId, 0x1 | 0x2 | 0x4000, (uint)'C'); } catch { } // ALT|CONTROL|NOREPEAT
+            }
+        }
+
+        // N1：当天日程提醒。无时间的条目合并成一条气泡（启动/跨天首次检查时）；
+        // 行首带 HH:mm 的条目到点（可提前 RemindAdvanceMinutes）单独提醒。
+        // 跨天重置，重启同日会重发（当作提醒）。
+        // 提前 N 天提醒独立扫描（审查 T06：此前"当天无日程"提前 return 会连带跳过它）
+        private void CheckReminders()
+        {
+            try
+            {
+                DateTime now = MainClock.Now; // 提醒按主时区的"今天/到点"判定（F3）
+                DateTime today = now.Date;
+                if (today != _reminderDay) { _reminderDay = today; _fired.Clear(); }
+                int nowMin = now.Hour * 60 + now.Minute;
+                int adv = Math.Max(0, Settings.RemindAdvanceMinutes); // 提前量（A6）
+                List<AgendaItem> items = AgendaStore.On(today);
+                List<string> banner = new List<string>();
+                foreach (AgendaItem it in items)
+                {
+                    string key = today.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + "|" + (it.Time ?? "") + "|" + it.Text;
+                    if (_fired.Contains(key)) continue;
+                    if (it.Time != null)
+                    {
+                        string[] hm = it.Time.Split(':');
+                        int th, tmin;
+                        if (hm.Length != 2 || !int.TryParse(hm[0], out th) || !int.TryParse(hm[1], out tmin))
+                            continue; // 时间串不合法不弹（与旧行为一致：仅作为文本显示）
+                        int target = th * 60 + tmin - adv;
+                        if (nowMin < target) continue; // 还没到点（含提前量）
+                        _fired.Add(key);
+                        bool early = nowMin < th * 60 + tmin; // 提前量窗口内
+                        string text = (adv > 0 && early ? it.Time + " " : "") + it.Text;
+                        ShowReminder(adv > 0 && early ? "即将开始 " + it.Time : "日程提醒",
+                            text.Length > 180 ? text.Substring(0, 180) : text, true);
+                    }
+                    else
+                    {
+                        _fired.Add(key);
+                        banner.Add(it.Text);
+                    }
+                }
+                if (banner.Count > 0)
+                {
+                    string text = banner.Count <= 4 ? string.Join("\n", banner.ToArray())
+                        : banner[0] + "\n" + banner[1] + "\n… 共 " + banner.Count + " 项";
+                    ShowReminder("今日日程 " + banner.Count + " 项", text.Length > 200 ? text.Substring(0, 200) : text, true);
+                }
+
+                // 提前 N 天提醒（A7）：今天恰为目标日前 N 天时弹横幅（"（3 天后）高考"）
+                foreach (AgendaItem it in AgendaStore.AdvanceDue(today))
+                {
+                    string key = today.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + "|adv|" + it.AdvanceDays + "|" + it.Text;
+                    if (_fired.Contains(key)) continue;
+                    _fired.Add(key);
+                    ShowReminder("提前提醒", "（" + it.AdvanceDays + " 天后）" + it.Text, true);
+                }
+            }
+            catch { }
+        }
+
+        // 稍后提醒：点击日程提醒气泡后 5 分钟重弹同一条内容。
+        // 独立队列（审查 T09）：相邻定时提醒分别推迟互不串内容；扫描 timer 10s 一拍
+        private void SnoozeReminder()
+        {
+            if (_lastSnoozeText.Length == 0) return;
+            _snoozeQueue.Add(new SnoozeEntry { Text = _lastSnoozeText, DueAt = DateTime.Now.AddMinutes(5) });
+            if (_snoozeTimer == null)
+            {
+                _snoozeTimer = new System.Windows.Forms.Timer();
+                _snoozeTimer.Tick += delegate
+                {
+                    DateTime due = DateTime.Now;
+                    List<SnoozeEntry> fired = _snoozeQueue.FindAll(delegate(SnoozeEntry e) { return e.DueAt <= due; });
+                    if (fired.Count == 0) return;   // 队列非空但还没到期，继续等下一拍
+                    _snoozeQueue.RemoveAll(delegate(SnoozeEntry e) { return e.DueAt <= due; });
+                    foreach (SnoozeEntry e in fired) ShowReminder("稍后提醒", e.Text, true);
+                    if (_snoozeQueue.Count == 0) _snoozeTimer.Stop();
+                };
+            }
+            if (!_snoozeTimer.Enabled) { _snoozeTimer.Interval = 10000; _snoozeTimer.Start(); }
+        }
+
+        private void ShowReminder(string title, string text)
+        {
+            ShowReminder(title, text, false);
+        }
+
+        // snoozable=true 的气泡（日程提醒类）点击后可"稍后"；同步状态等通知不进入该语义
+        private void ShowReminder(string title, string text, bool snoozable)
+        {
+            _lastSnoozeText = snoozable ? text : "";
+            _lastSnoozable = snoozable;
+            // 提醒历史（勿扰模式下横幅不弹，但通知中心/此日志可查）
+            try
+            {
+                File.AppendAllText(Path.Combine(AgendaStore.DataDir, "reminder-log.txt"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " [" + title + "] " + text.Replace("\n", " / ") + "\r\n");
+            }
+            catch { }
+            try
+            {
+                _icon.BalloonTipTitle = title;
+                _icon.BalloonTipIcon = ToolTipIcon.Info;
+                _icon.BalloonTipText = text;
+                _icon.ShowBalloonTip(6000);
+            }
+            catch { }
+        }
+
+        // N1：托盘图标——见 AppIcon（刻豆折角豆子，多尺寸 ICO）
+
+        // B1：每个自然日自动拉一次假日数据（后台线程，失败静默）。
+        // "今天"用主时区判定（与日历面板/提醒一致；本机时区≠主时区跨日时不误判）
+        private void MaybeDailyFetch()
+        {
+            if (!Settings.AutoFetchHolidays) return;
+            DateTime today = MainClock.Now.Date;
+            if (_lastFetchDay == today) return;
+            _lastFetchDay = today;
+            HolidayFeed.FetchAsync(null);
+        }
+
+        // C2：设置窗（非模态单例——模态会卡住 UI 线程上的秒级时钟刷新）
+        private void ShowSettings()
+        {
+            ShowSettings(0);
+        }
+
+        // Z5：可带初始页号（--settings:N 调试入口）；窗已开时仅激活，保持用户所在页
+        private void ShowSettings(int startPage)
+        {
+            HideTip(); // 设置窗盖住时钟上方区域，先收掉悬停提示避免叠在设置窗上
+            if (_settings == null || _settings.IsDisposed)
+            {
+                _settings = new SettingsForm(this, startPage);
+                _settings.Show();
+            }
+            else
+            {
+                RaiseSettings();
+            }
+        }
+
+        // C6：把弹窗组拉回最前。设置窗与弹窗已整体去置顶（可被浏览器等覆盖），
+        // 再点时钟必须能可靠带回——Activate 对"本进程非前台"可能只闪任务栏，
+        // 先临时置顶再撤回是最稳的 z 顶手段，拉回后仍保持可被覆盖的语义。
+        // 设置窗上有模态/owned 弹窗时（设置窗此时被禁用），沿 owned 链找到最末端
+        // 弹窗拉回：只拉设置窗的话弹窗会重新盖住它，看起来还是没响应
+        private void RaiseSettings()
+        {
+            if (_settings == null || _settings.IsDisposed) return;
+            Form f = _settings;
+            while (f.OwnedForms.Length > 0) f = f.OwnedForms[f.OwnedForms.Length - 1];
+            f.TopMost = true;  // 拉 TOPMOST 层级：必然到达所有普通窗口之上（不受前台锁定限制）
+            f.Activate();      // 拿前台（点击时钟已给本进程前台权限；拿不到也已在 z 顶）
+            f.TopMost = false; // 回普通层级顶部：仍保持可被其他应用覆盖
+        }
+
+        // C6：面板开关 + 弹窗组拉回二合一（热键 Ctrl+Alt+C 用）——弹窗组开着先拉回，
+        // 否则按原语义开/关日历面板
+        private void SmartPanelToggle()
+        {
+            if (_settings != null && !_settings.IsDisposed) { RaiseSettings(); return; }
+            TogglePanel();
+        }
+
+        // ---- 定位：找到系统时钟并覆盖 ----
+
+        // 供设置窗「时钟」页调用：重新对位覆盖窗并重探任务栏（原右键菜单「重新校准位置」）
+        internal void Recalibrate()
+        {
+            FitToNativeClock(Rectangle.Empty);
+            ReprobeAsync(true);
+        }
+
+        // r 为空时使用缓存位置或几何估算
+        private void FitToNativeClock(Rectangle r)
+        {
+            EnsureTrayRect();
+            if (TaskbarLayout.PretendDock.HasValue) r = GeometricGuess(); // 调试模式：纯几何定位，不用 UIA 实测
+            else if (r.IsEmpty) r = _nativeRect.IsEmpty ? GeometricGuess() : _nativeRect;
+            else _nativeRect = r;
+            if (r.IsEmpty || _trayRect.IsEmpty) return;
+
+            // 差值检测：输入没变就不重算。fitTimer 每 4s 调一次，绝大多数时候输入完全相同
+            // （矩形/任务栏/停靠边/右锚锚点/四段文本都没动），早退可省下 5 档字体测量。
+            // 签名必须覆盖所有影响结果的输入：实测矩形、任务栏矩形、停靠边、右锚锚点、
+            // 以及四段显示文本（设置项变化最终都体现在文本上，如 ShowWeekday/ShowDateLine/
+            // ShowSecondClock；PretendDock 变化体现在 _dock）——故无需额外钩子。
+            string sig = r.X + "," + r.Y + "," + r.Width + "," + r.Height
+                + "|" + _trayRect.X + "," + _trayRect.Y + "," + _trayRect.Width + "," + _trayRect.Height
+                + "|" + (int)_dock
+                + "|" + _notifyRect.X + "," + _notifyRect.Y + "," + _notifyRect.Width + "," + _notifyRect.Height
+                + "|" + _timeCore + "|" + _weekText + "|" + _timeText + "|" + _dateText + "|" + _tzText;
+            if (sig == _lastFitSig) { if (IsHandleCreated) AssertTopmost(); return; }
+
+            bool vertical = _dock == DockEdge.Left || _dock == DockEdge.Right;
+            // 侧边窄栏的可用宽度；Win11 水平停靠同样限宽——上限=原生钟左缘到屏幕右缘
+            // （内容过宽时向右扩盖铃带、不压左侧图标，见 FitTarget；放不下先缩字号/藏行）
+            int maxW;
+            if (vertical) maxW = _trayRect.Width - 6;
+            else if (!TaskbarLayout.Win10StyleTaskbar)
+                maxW = Math.Max(60, (_trayRect.Right - 2) - (r.Left - 4));
+            else maxW = int.MaxValue;
+
+            // F1：窄栏宽度自适应——放不下的行隐藏（时间行必须保留），仍超宽则缩字号。
+            // 缩字号/藏行的宽度阈值留白必须与下方 w 的 +16 完全一致：FitTarget 左移钳制的
+            // 容纳上限恰为 maxW（=屏幕右缘-2 减 原生钟左缘-4），若阈值用更小的 +14，
+            // 末轮字号可能比预算宽 2px，左移被拒回退右锚，正好压住音量按钮
+            // （实测 26200 zh-CN：s1=100 时 114≤115 过检 → w=116 被拒 → 左缘 1764 压音量）。
+            // C3：在此之上叠加“先缩字号、再换排版形态”的阶梯——原则：Inline（时间+星期
+            // 同一行，现状形态）在 scale∈{1.00,0.95,0.90,0.85,0.80} 任一档放得下就绝不
+            // 切换形态，宽槽位 1.00 直接命中、行为与旧版完全一致；只有 Inline 全部档位
+            // 都放不下才降级 Stacked（时间/星期/日期三行，优效日历 Win11 专家模式同款
+            // 思路：窄槽位优先保证可读而非把两行硬缩小），连 Stacked 都不行再 NoWeek
+            // （去星期两行，星期仍在悬停提示与日历面板），最后才回旧版“-0.08 逐步缩到
+            // 0.55”兜底——任何环境下都不比旧版差。
+            const int Pad = 16;
+            int h = r.Height + 4;
+            if (!vertical) h = Math.Min(h, _trayRect.Height - 2); // Win11 原生钟矩形=任务栏全高，+4 会顶出屏幕下缘
+            _hideDate = _hideTz = false;
+
+            // Stacked 的高度预算：水平停靠上下各留 2px（h-4）；垂直停靠按需加高、钳在
+            // 任务栏内（见下 total 分支），预算再扣 4px 边距（total+4 与钳制值对齐）
+            int maxHeight = vertical ? Math.Max(0, _trayRect.Height - 12) : Math.Max(0, h - 4);
+            float[] ladder = new float[] { 1.00f, 0.95f, 0.90f, 0.85f, 0.80f };
+            int inlineIdx = -1, stackedIdx = -1, noWeekIdx = -1;   // 各形态命中的最大 scale 档位
+            Size[] snapInline = new Size[ladder.Length];           // wInline：_timeText 整行
+            Size[] snapCore = new Size[ladder.Length];             // wTime：_timeCore 纯时间
+            Size[] snapWeek = new Size[ladder.Length];             // wWeek：星期单独一行（f2）
+            Size[] snapDate = new Size[ladder.Length];             // wDate：日期行（f2）
+            Size[] snapTz = new Size[ladder.Length];               // 第二时区行（f3）
+            for (int i = 0; i < ladder.Length; i++)
+            {
+                RecalcFonts(h, ladder[i]);
+                snapInline[i] = TextRenderer.MeasureText(_timeText, _f1);
+                snapCore[i] = TextRenderer.MeasureText(_timeCore, _f1);
+                string wk = _weekText.Trim();
+                snapWeek[i] = wk.Length > 0 ? TextRenderer.MeasureText(wk, _f2) : Size.Empty;
+                snapDate[i] = TextRenderer.MeasureText(_dateText, _f2);
+                snapTz[i] = TextRenderer.MeasureText(_tzText, _f3);
+                // 日期/第二时区放不下的隐藏判定与旧版一致（最终在选定档统一落 _hideDate/_hideTz）；
+                // 隐藏行不参与宽度约束 → PickLineMode 传 wDate=0
+                bool hd = _dateText.Length > 0 && snapDate[i].Width + Pad > maxW;
+                bool ht = _tzText.Length > 0 && snapTz[i].Width + Pad > maxW;
+                int wDate = hd ? 0 : snapDate[i].Width;
+                // Stacked 高度按实际将绘制的行集合（OnPaint 的 total 算法：每行间 1px、末行不加）
+                int stackH = snapCore[i].Height + snapWeek[i].Height;
+                int rows = 1 + (snapWeek[i].Height > 0 ? 1 : 0);
+                if (_dateText.Length > 0 && !hd) { stackH += snapDate[i].Height; rows++; }
+                if (_tzText.Length > 0 && !ht) { stackH += snapTz[i].Height; rows++; }
+                if (rows > 1) stackH += rows - 1;
+                ClockLineMode m = TaskbarLayout.PickLineMode(Settings.ShowWeekday,
+                    snapInline[i].Width, snapCore[i].Width, snapWeek[i].Width, wDate,
+                    maxW, Pad, stackH, maxHeight);
+                if (m == ClockLineMode.Inline) { inlineIdx = i; break; } // 档位从大到小，最先命中即最大可用档
+                if (m == ClockLineMode.Stacked && stackedIdx < 0) stackedIdx = i; // 仅备选：更小档仍优先找 Inline
+                if (m == ClockLineMode.NoWeek && noWeekIdx < 0) noWeekIdx = i;
+            }
+
+            ClockLineMode mode;
+            Size s1, s2, s4;
+            if (inlineIdx >= 0 || stackedIdx >= 0 || noWeekIdx >= 0)
+            {
+                // 阶段一/二命中：Inline 优先，其次 Stacked、NoWeek 各取最大 scale 档
+                int sel = inlineIdx >= 0 ? inlineIdx : (stackedIdx >= 0 ? stackedIdx : noWeekIdx);
+                mode = inlineIdx >= 0 ? ClockLineMode.Inline
+                    : (stackedIdx >= 0 ? ClockLineMode.Stacked : ClockLineMode.NoWeek);
+                _fontScale = ladder[sel];
+                RecalcFonts(h, _fontScale); // 确保当前字体对象就是选定档（循环可能停在更小档）
+                s1 = snapInline[sel];
+                s2 = snapDate[sel];
+                s4 = snapTz[sel];
+            }
+            else
+            {
+                // 阶段三兜底：五档连 NoWeek 都不行 → 旧版行为原样保留（内联文本 1.0 起
+                // 每步 -0.08 缩到 0.55 下限），模式记 Inline，保证不比旧版差
+                mode = ClockLineMode.Inline;
+                _fontScale = 1f;
+                RecalcFonts(h, 1f);
+                s1 = TextRenderer.MeasureText(_timeText, _f1);
+                while (s1.Width + Pad > maxW && _fontScale > 0.55f)
+                {
+                    _fontScale = Math.Max(0.55f, _fontScale - 0.08f);
+                    RecalcFonts(h, _fontScale);
+                    s1 = TextRenderer.MeasureText(_timeText, _f1);
+                }
+                s2 = TextRenderer.MeasureText(_dateText, _f2);
+                s4 = TextRenderer.MeasureText(_tzText, _f3);
+            }
+            _lineMode = mode;
+            if (_dateText.Length > 0 && s2.Width + Pad > maxW) _hideDate = true;
+            if (_tzText.Length > 0 && s4.Width + Pad > maxW) _hideTz = true;
+
+            // 内容宽度：Stacked/NoWeek 的时间行只画 _timeCore，预算用 wTime（非 wInline）；
+            // Stacked 的星期单独成行也参与预算（PickLineMode 已保证 wWeek+Pad≤maxW，不破钳制）
+            int timeW = mode == ClockLineMode.Inline ? s1.Width
+                : TextRenderer.MeasureText(_timeCore, _f1).Width;
+            string weekRow = mode == ClockLineMode.Stacked ? _weekText.Trim() : "";
+            int weekW = weekRow.Length > 0 ? TextRenderer.MeasureText(weekRow, _f2).Width : 0;
+            int w = Math.Max(r.Width + 10,
+                Math.Max(Math.Max(Math.Max(timeW, weekW), _hideDate ? 0 : s2.Width),
+                    _hideTz ? 0 : s4.Width) + Pad);
+            if (vertical)
+            {
+                // 侧边栏有多行叠放时按需加高（钳在任务栏内）；C3：Stacked 三行把星期行计入
+                int total = 0, lines = 0;
+                if (mode == ClockLineMode.Stacked)
+                {
+                    if (_timeCore.Length > 0) { total += TextRenderer.MeasureText(_timeCore, _f1).Height + 1; lines++; }
+                    if (weekRow.Length > 0) { total += TextRenderer.MeasureText(weekRow, _f2).Height + 1; lines++; }
+                }
+                else if (s1.Height > 0) { total += s1.Height + 1; lines++; }
+                if (_dateText.Length > 0 && !_hideDate) { total += s2.Height + 1; lines++; }
+                if (_tzText.Length > 0 && !_hideTz) { total += s4.Height + 1; lines++; }
+                if (lines > 0) total -= 1;
+                h = Math.Max(h, Math.Min(total + 4, _trayRect.Height - 8));
+            }
+
+            // 右锚（Win11 水平停靠）：覆盖窗右缘改用托盘通知区（TrayNotifyWnd）右缘锚定，
+            // 不再随实测矩形平移而切进原生钟文字；垂直停靠、Win10 式任务栏（时钟右侧是
+            // 操作中心按钮）、取不到通知区时一律走旧逻辑（rightAnchor=0）。
+            int rightAnchor = (!vertical && !TaskbarLayout.Win10StyleTaskbar && !_notifyRect.IsEmpty)
+                ? _notifyRect.Right : 0;
+            var target = TaskbarLayout.FitTarget(r, _trayRect, _dock, w, h, TaskbarLayout.Win10StyleTaskbar, rightAnchor);
+            if (Bounds != target) { Bounds = target; Invalidate(); }
+            if (IsHandleCreated) AssertTopmost();
+            _lastFitSig = sig;
+        }
+
+        // 刷新任务栏矩形与停靠边（FindWindow/GetWindowRect 很快，可在 UI 线程调用；
+        // explorer 重启、用户挪任务栏后 fitTimer 4 秒内自动跟上）
+        private void EnsureTrayRect()
+        {
+            IntPtr tray = FindWindow("Shell_TrayWnd", null);
+            if (tray == IntPtr.Zero) return;
+            _trayHwnd = tray;
+            RECT tr;
+            GetWindowRect(tray, out tr);
+            _trayRect = Rectangle.FromLTRB(tr.Left, tr.Top, tr.Right, tr.Bottom);
+            _dock = TaskbarLayout.PretendDock ?? TaskbarLayout.Detect(_trayRect, Screen.PrimaryScreen.Bounds);
+            // 托盘通知区（TrayNotifyWnd）：Win11 水平停靠时用它的右缘锚定覆盖窗右缘——
+            // 切虚拟桌面动画期间 UIA 报回的时钟矩形会整体平移（实测约 -26px），按实测
+            // 矩形的右缘定位会把覆盖窗右缘切进原生钟文字中间（原生钟露出右半截）。
+            // 取不到（部分 Win11 构建无此子窗口）时置空，回退旧的按实测矩形定位。
+            _notifyRect = Rectangle.Empty;
+            IntPtr notify = FindWindowEx(tray, IntPtr.Zero, "TrayNotifyWnd", null);
+            if (notify != IntPtr.Zero)
+            {
+                RECT nr;
+                if (GetWindowRect(notify, out nr))
+                {
+                    Rectangle n = Rectangle.FromLTRB(nr.Left, nr.Top, nr.Right, nr.Bottom);
+                    if (n.Width > 0 && n.Height > 0) _notifyRect = n;
+                }
+            }
+        }
+
+        // 仅在 UI 线程调用：后台线程实测系统时钟矩形（Win32 类名路径优先，UIA 兜底）。
+        // 旧版只在启动时探测一次，失败（如 UIA 阻塞超时、时钟名不认识）就永远停在
+        // 几何兜底上——Win10 zh-CN 下兜底整体右偏、原生钟半截外露，因此这里：
+        //   未实测到矩形时每 4 秒重试；实测到后每 5 分钟刷新一次（随日期文字变宽、
+        //   explorer 重启、用户挪任务栏等自动跟上）。force=true 忽略节流立即探测。
+        //   上一轮还没返回（UIA 阻塞）就不再排队，防止线程池堆积。
+        // 探测结果：时钟矩形 + 该次测得的任务栏矩形 + 是否来自 Win32 路径
+        // （任务栏矩形必须与探测同一时刻测量，才能判断“任务栏是否动过”）
+        private struct ProbeResult
+        {
+            public Rectangle Rect;
+            public Rectangle Tray;
+            public bool FromWin32;
+        }
+
+        private DateTime _lastProbeAt = DateTime.MinValue;
+        private int _probeInFlight;
+        private int _probeRetries;                            // 连续被拒次数（达 3 次后不再快探，等正常节奏）
+        private DateTime _probeRetryAt = DateTime.MinValue;   // 下次允许快探的时间（拒收后 800ms）
+
+        private void ReprobeAsync(bool force)
+        {
+            DateTime now = DateTime.UtcNow;
+            // 拒收后的快速重探：探测结果被判为不可信（多半是切虚拟桌面动画期的 UIA 瞬时
+            // 失真）时，800ms 后允许绕过 300s 节流再探一次；否则错误矩形会被 4s 的
+            // fitTimer 用缓存反复应用，而下一次真实重探又被 300s 节流 ⇒ 病态最长 5 分钟。
+            // 连续被拒 3 次后不再快探（避免真出问题时无休止重探）。
+            bool retry = _probeRetries > 0 && _probeRetries < 3 && now >= _probeRetryAt;
+            if (!force && !retry && (now - _lastProbeAt).TotalSeconds < (_nativeRect.IsEmpty ? 4 : 300)) return;
+            if (System.Threading.Interlocked.CompareExchange(ref _probeInFlight, 1, 0) != 0) return;
+            _lastProbeAt = now;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    ProbeResult pr = new ProbeResult();
+                    pr.Rect = TryWin32ClockRect();
+                    pr.FromWin32 = !pr.Rect.IsEmpty;
+                    if (pr.Rect.IsEmpty) pr.Rect = TryUiaRect();
+                    pr.Tray = TryTrayRect();
+                    if (!pr.Rect.IsEmpty && IsHandleCreated)
+                    {
+                        ProbeResult captured = pr;
+                        BeginInvoke((MethodInvoker)delegate { ApplyProbeResult(captured); });
+                    }
+                }
+                finally { System.Threading.Interlocked.Exchange(ref _probeInFlight, 0); }
+            });
+        }
+
+        // 仅在 UI 线程调用：探测结果的准入校验与采纳。不可信的结果一律拒收——不改
+        // _nativeRect、不动 Bounds（覆盖窗保持原位，不会被错误矩形带着左偏）；
+        // 拒收后安排一次 800ms 后的快探。采纳时清零重试计数。
+        private void ApplyProbeResult(ProbeResult pr)
+        {
+            if (pr.Rect.IsEmpty) return;
+            Rectangle tray = pr.Tray.IsEmpty ? _trayRect : pr.Tray;
+            if (!TaskbarLayout.ProbeRectPlausible(pr.Rect, tray, _dock, TaskbarLayout.Win10StyleTaskbar,
+                pr.FromWin32, _nativeRect, _trayRect))
+            {
+                _probeRetryAt = DateTime.UtcNow.AddMilliseconds(800);
+                _probeRetries++;
+                return;
+            }
+            _probeRetries = 0;
+            _probeRetryAt = DateTime.MinValue;
+            FitToNativeClock(pr.Rect);
+        }
+
+        // 仅在后台线程调用：取任务栏矩形（与探测同一时刻测量，便于比对“任务栏是否动过”）
+        private static Rectangle TryTrayRect()
+        {
+            try
+            {
+                IntPtr tray = FindWindow("Shell_TrayWnd", null);
+                if (tray == IntPtr.Zero) return Rectangle.Empty;
+                RECT tr;
+                if (!GetWindowRect(tray, out tr)) return Rectangle.Empty;
+                Rectangle r = Rectangle.FromLTRB(tr.Left, tr.Top, tr.Right, tr.Bottom);
+                if (r.Width <= 0 || r.Height <= 0) return Rectangle.Empty;
+                return r;
+            }
+            catch { return Rectangle.Empty; }
+        }
+
+        // 仅在后台线程调用：Win10 原生任务栏的经典定位——Shell_TrayWnd → TrayNotifyWnd →
+        // TrayClockWClass。窗口类名不随语言/主题变化，比 UIA 又快又稳（实测 Win10 22H2 zh-CN、
+        // DPI 150% 命中且矩形与 UIA 完全一致）；Win11 无 TrayClockWClass（时钟是 XAML 元素），
+        // 返回空、由 UIA 接手。ExplorerPatcher 装的 Win10 式任务栏同样有该类，也能命中。
+        private Rectangle TryWin32ClockRect()
+        {
+            try
+            {
+                IntPtr tray = FindWindow("Shell_TrayWnd", null);
+                if (tray == IntPtr.Zero) return Rectangle.Empty;
+                IntPtr notify = FindWindowEx(tray, IntPtr.Zero, "TrayNotifyWnd", null);
+                if (notify == IntPtr.Zero) return Rectangle.Empty;
+                IntPtr clock = FindWindowEx(notify, IntPtr.Zero, "TrayClockWClass", null);
+                if (clock == IntPtr.Zero) return Rectangle.Empty;
+                RECT cr;
+                if (!GetWindowRect(clock, out cr)) return Rectangle.Empty;
+                Rectangle r = Rectangle.FromLTRB(cr.Left, cr.Top, cr.Right, cr.Bottom);
+                if (r.Width <= 0 || r.Height <= 0) return Rectangle.Empty;
+                return r;
+            }
+            catch { return Rectangle.Empty; }
+        }
+
+        // 仅在后台线程调用：用 UI Automation 在任务栏里找时钟元素（名字为时间形态、位于托盘区，
+        // 匹配规则见 TimeNameRx——Win10 22H2 zh-CN 的名字带“系统时钟”前缀，不以时间开头）。
+        // F1：过滤条件按停靠轴向泛化——水平停靠时钟贴任务栏右端，垂直停靠时钟贴底端。
+        // 注意：explorer 偶尔会让 UIA 调用长时间阻塞，绝不能在 UI 线程上执行；
+        // 阻塞只会卡住这个后台线程，不影响小程序正常显示。
+        private Rectangle TryUiaRect()
+        {
+            try
+            {
+                IntPtr tray = FindWindow("Shell_TrayWnd", null);
+                if (tray == IntPtr.Zero) return Rectangle.Empty;
+
+                RECT tr;
+                GetWindowRect(tray, out tr);
+                Rectangle trayRect = Rectangle.FromLTRB(tr.Left, tr.Top, tr.Right, tr.Bottom);
+                if (trayRect.IsEmpty) return Rectangle.Empty;
+                DockEdge dock = TaskbarLayout.PretendDock ??
+                    TaskbarLayout.Detect(trayRect, Screen.PrimaryScreen.Bounds);
+                bool vertical = dock == DockEdge.Left || dock == DockEdge.Right;
+
+                AutomationElement root = AutomationElement.FromHandle(tray);
+                if (root == null) return Rectangle.Empty;
+                AutomationElementCollection els = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+                Rectangle best = Rectangle.Empty;
+                int bestEnd = int.MinValue; // 水平停靠比右缘，垂直停靠比下缘
+                foreach (AutomationElement el in els)
+                {
+                    try
+                    {
+                        string n = el.Current.Name;
+                        if (string.IsNullOrEmpty(n) || !TimeNameRx.IsMatch(n)) continue;
+                        System.Windows.Rect br = el.Current.BoundingRectangle;
+                        if (br.IsEmpty) continue;
+                        if (vertical)
+                        {
+                            if (br.Bottom < trayRect.Bottom - 320) continue;
+                            if (br.Left < trayRect.Left - 4 || br.Right > trayRect.Right + 4) continue;
+                            if (br.Bottom > bestEnd)
+                            {
+                                bestEnd = (int)br.Bottom;
+                                best = Rectangle.Truncate(new RectangleF((float)br.X, (float)br.Y, (float)br.Width, (float)br.Height));
+                            }
+                        }
+                        else
+                        {
+                            if (br.Right < trayRect.Right - 320) continue;
+                            if (br.Top < trayRect.Top - 4 || br.Bottom > trayRect.Bottom + 4) continue;
+                            if (br.Right > bestEnd)
+                            {
+                                bestEnd = (int)br.Right;
+                                best = Rectangle.Truncate(new RectangleF((float)br.X, (float)br.Y, (float)br.Width, (float)br.Height));
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                return best;
+            }
+            catch { return Rectangle.Empty; }
+        }
+
+        // 实测（Win32/UIA）不可用时的兜底：按任务栏几何位置估算时钟区域（F1：按停靠边分派）
+        private Rectangle GeometricGuess()
+        {
+            if (_trayRect.IsEmpty) return Rectangle.Empty;
+            return TaskbarLayout.GuessClockRect(_trayRect, _dock, TaskbarLayout.Win10StyleTaskbar);
+        }
+
+        // ---- 外观 ----
+
+        private void RecalcFonts(int h, float scale)
+        {
+            if (h == _fontH && scale == _fontScaleCache && _f1 != null) return;
+            _fontH = h;
+            _fontScaleCache = scale;
+            if (_f1 != null) _f1.Dispose();
+            if (_f2 != null) _f2.Dispose();
+            if (_f3 != null) _f3.Dispose();
+            // 窄栏缩字号（F1）：scale<1 时下限放宽到 7px，否则维持原下限
+            int min1 = scale < 1f ? 7 : 10, min2 = scale < 1f ? 6 : 8, min3 = scale < 1f ? 5 : 7;
+            _f1 = new Font("Segoe UI", Math.Max(min1, (int)Math.Round(h * 0.30f * scale)), FontStyle.Regular, GraphicsUnit.Pixel);
+            _f2 = new Font("Segoe UI", Math.Max(min2, (int)Math.Round(h * 0.22f * scale)), FontStyle.Regular, GraphicsUnit.Pixel);
+            _f3 = new Font("Segoe UI", Math.Max(min3, (int)Math.Round(h * 0.17f * scale)), FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+
+        // 任务栏底色采样：在后台线程用 CopyFromScreen 抓取任务栏像素条，取"均匀条"
+        // （条内极差小 = 无图标/边框/窗口干扰）的平均色作为背景。
+        // 两条铁律：
+        //  1. 优先在紧贴任务栏上/下边缘的细条采样——托盘图标都画在垂直居中一带，
+        //     贴边细条永远没有图标；旧版在垂直中线采样，图标密集时众数被带偏成
+        //     深色，覆盖窗就"变黑"了。
+        //  2. 干扰判定用"条内极差"，不能用"量化众数占比"：任务栏是 Mica 半透明
+        //     材质，颜色随壁纸横向缓慢渐变，8 级量化会把渐变切进相邻桶、众数占比
+        //     被稀释到阈值以下（实测只剩 52%），导致所有候选被误判失败、退回注册
+        //     表兜底色，时钟底色变成刺眼的纯白。极差判定对渐变免疫。
+        // 全部失败时退回注册表系统主题对应的任务栏标准色。
+        // 注意：绝不能在 UI 线程逐点 GetPixel，会卡住界面。
+        private void SampleBackgroundAsync()
+        {
+            IntPtr tray = FindWindow("Shell_TrayWnd", null);
+            if (tray == IntPtr.Zero) return;
+            RECT tr;
+            GetWindowRect(tray, out tr);
+            bool vertical = TaskbarLayout.PretendDock.HasValue
+                ? TaskbarLayout.PretendDock.Value == DockEdge.Left || TaskbarLayout.PretendDock.Value == DockEdge.Right
+                : tr.Right - tr.Left < tr.Bottom - tr.Top;
+            int trShort = vertical ? tr.Right - tr.Left : tr.Bottom - tr.Top;
+            if (trShort < 20) return;
+            // 任务栏自动隐藏收起后坐标已移出屏幕，采样会抓到无关窗口（如深色终端），直接跳过
+            Rectangle screen = Screen.PrimaryScreen.Bounds;
+            if (tr.Top >= screen.Bottom || tr.Bottom <= screen.Top || tr.Left >= screen.Right || tr.Right <= screen.Left) return;
+            bool vis = IsHandleCreated && Visible;
+            int wl = vis ? Bounds.Left : 0, wrt = vis ? Bounds.Right : 0;
+            int wt = vis ? Bounds.Top : 0, wb = vis ? Bounds.Bottom : 0;
+
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                Action<Color> apply = delegate(Color c)
+                {
+                    if (IsHandleCreated)
+                        BeginInvoke((MethodInvoker)delegate { ApplyBackground(c); });
+                };
+
+                Color col;
+                if (!vertical)
+                {
+                    // 水平停靠（顶/底）：贴上/下边缘横条 + 沿中线从时钟往左横扫（原逻辑）
+                    int off = Math.Max(5, Math.Min(10, trShort / 8)); // 贴边 5~10px：避开顶/底边框线与图标带
+                    int yb = tr.Bottom - off, yt = tr.Top + off, ym = tr.Top + (tr.Bottom - tr.Top) / 2;
+                    int[][] xsNear =
+                    {
+                        new[] { wl - 90, wl - 6 },       // 本窗口左侧附近（Mica 横向渐变时这里最接近）
+                        new[] { wl - 180, wl - 90 },     // 稍远一点的左侧
+                        new[] { wrt + 4, tr.Right - 8 }, // 右侧缝隙（避开最右"显示桌面"细条）
+                    };
+                    // 1) 上/下贴边细条（永远没有图标，最可靠）
+                    foreach (int y in new[] { yb, yt })
+                    {
+                        if (y <= screen.Top || y >= screen.Bottom) continue;
+                        foreach (int[] s in xsNear)
+                        {
+                            int x0 = Math.Max(tr.Left + 2, s[0]);
+                            int x1 = Math.Min(tr.Right - 8, s[1]);
+                            if (x1 - x0 + 1 < 30) continue;
+                            if (TrySampleStrip(x0, y, x1 - x0 + 1, 1, out col)) { apply(col); return; }
+                        }
+                    }
+                    // 2) 垂直中线从时钟往左按 48px 步进扫描（同一水平线的 Mica 色最一致；
+                    //    有图标/按钮的条极差巨大自动跳过，扫到第一个均匀条为止）
+                    if (ym > screen.Top && ym < screen.Bottom)
+                    {
+                        for (int x1 = Math.Min(wl - 6, tr.Right - 8); x1 > tr.Left + 60; x1 -= 48)
+                        {
+                            int x0 = Math.Max(tr.Left + 2, x1 - 48);
+                            if (TrySampleStrip(x0, ym, x1 - x0 + 1, 1, out col)) { apply(col); return; }
+                        }
+                    }
+                }
+                else
+                {
+                    // 垂直停靠（左/右，F1）：贴左/右边缘竖条 + 沿水平中线从时钟往上竖扫，
+                    // 与水平逻辑轴对称——图标带都在截面的中部，贴边条永远没有图标
+                    int off = Math.Max(5, Math.Min(10, trShort / 8));
+                    int xr = tr.Right - off, xl = tr.Left + off, xm = tr.Left + (tr.Right - tr.Left) / 2;
+                    int[][] ysNear =
+                    {
+                        new[] { wt - 90, wt - 6 },       // 本窗口上方附近（Mica 纵向渐变时这里最接近）
+                        new[] { wt - 180, wt - 90 },     // 稍远一点的上方
+                        new[] { wb + 4, tr.Bottom - 8 }, // 下方缝隙
+                    };
+                    foreach (int x in new[] { xl, xr })
+                    {
+                        if (x <= screen.Left || x >= screen.Right) continue;
+                        foreach (int[] s in ysNear)
+                        {
+                            int y0 = Math.Max(tr.Top + 2, s[0]);
+                            int y1 = Math.Min(tr.Bottom - 8, s[1]);
+                            if (y1 - y0 + 1 < 30) continue;
+                            if (TrySampleStrip(x, y0, 1, y1 - y0 + 1, out col)) { apply(col); return; }
+                        }
+                    }
+                    if (xm > screen.Left && xm < screen.Right)
+                    {
+                        for (int y1 = Math.Min(wt - 6, tr.Bottom - 8); y1 > tr.Top + 60; y1 -= 48)
+                        {
+                            int y0 = Math.Max(tr.Top + 2, y1 - 48);
+                            if (TrySampleStrip(xm, y0, 1, y1 - y0 + 1, out col)) { apply(col); return; }
+                        }
+                    }
+                }
+                // 3) 采样全部失败（如截屏被策略阻挡）时按系统主题取标准任务栏色
+                apply(ThemeBaseColor());
+            });
+        }
+
+        // 读注册表系统主题（SystemUsesLightTheme），返回对应的任务栏标准底色（采样失败时兜底）
+        private static Color ThemeBaseColor()
+        {
+            bool light = true;
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                {
+                    object v = k != null ? k.GetValue("SystemUsesLightTheme") : null;
+                    if (v is int) light = (int)v == 1;
+                }
+            }
+            catch { }
+            return light ? Color.FromArgb(243, 243, 243) : Color.FromArgb(32, 32, 32);
+        }
+
+        // 采样一条 w×h 像素细条（水平停靠 w>1,h=1；垂直停靠 w=1,h>1）：条内颜色
+        // 极差 ≤20 视为"均匀"（没有图标/边框线/窗口边缘等干扰），输出条内平均色。
+        // Mica 渐变在几十 px 内变化只有几个色阶，极差判定完全免疫；
+        // 而穿过图标的条极差动辄 200+，必然被拒。
+        private static bool TrySampleStrip(int x0, int y0, int w, int h, out Color col)
+        {
+            col = Color.Empty;
+            try
+            {
+                int minR = 255, maxR = 0, minG = 255, maxG = 0, minB = 255, maxB = 0;
+                long sumR = 0, sumG = 0, sumB = 0;
+                int n = w * h;
+                using (var bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                {
+                    using (var g = Graphics.FromImage(bmp))
+                        g.CopyFromScreen(x0, y0, 0, 0, new Size(w, h));
+                    var bd = bmp.LockBits(new Rectangle(0, 0, w, h),
+                        System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                        System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    var buf = new int[n];
+                    Marshal.Copy(bd.Scan0, buf, 0, n);
+                    bmp.UnlockBits(bd);
+                    foreach (int px in buf)
+                    {
+                        int r = (px >> 16) & 255, gg = (px >> 8) & 255, b = px & 255;
+                        if (r < minR) minR = r;
+                        if (r > maxR) maxR = r;
+                        if (gg < minG) minG = gg;
+                        if (gg > maxG) maxG = gg;
+                        if (b < minB) minB = b;
+                        if (b > maxB) maxB = b;
+                        sumR += r; sumG += gg; sumB += b;
+                    }
+                }
+                int range = Math.Max(maxR - minR, Math.Max(maxG - minG, maxB - minB));
+                if (range > 20) return false; // 条内有干扰，不可信
+                col = Color.FromArgb((int)(sumR / n), (int)(sumG / n), (int)(sumB / n));
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private void ApplyBackground(Color col)
+        {
+            if (col == _bg) return;
+            _bg = col;
+            BackColor = col;
+            double lum = 0.299 * col.R + 0.587 * col.G + 0.114 * col.B;
+            _lightTaskbar = lum > 140;
+            Invalidate();
+        }
+
+        // ---- 时间文字 ----
+
+        private void UpdateTime()
+        {
+            DateTime now = MainClock.Now; // F3：任务栏时钟显示主时区时间
+            string stamp = now.ToString("yyyyMMddHHmmss");
+            if (stamp == _lastStamp) return;
+            _lastStamp = stamp;
+
+            // A1：时间行格式——自定义格式串 > 系统 12/24 小时制预设（原为固定 24 小时制，
+            // en-US 系统下与原生钟"4:18 PM"形态不一致且更宽）
+            string tf = Settings.CustomTimeFormat;
+            if (tf == null || tf.Length == 0)
+            {
+                string sys = CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern;
+                tf = Settings.ShowSeconds
+                    ? (sys.Contains("ss") ? sys
+                        : sys.Contains("tt") ? sys.Replace(" tt", ":ss tt")
+                        : sys + ":ss")
+                    : sys;
+            }
+            string t;
+            try { t = now.ToString(tf); }
+            catch { t = now.ToString("HH:mm:ss"); }
+            // C1：拆分“纯时间”与“星期”两段文本——Inline 形态（默认）仍拼接为 _timeText
+            // （测量与绘制行为不变，BuildTipText 也不受影响）；Stacked/NoWeek 形态
+            // （C3/C4）用 _timeCore/_weekText 各自成行绘制。
+            _timeCore = t;
+            _weekText = Settings.ShowWeekday ? "  " + Weekdays[(int)now.DayOfWeek] : "";
+            _timeText = _timeCore + _weekText;
+            _dateText = Settings.ShowDateLine ? now.ToString(_datePattern) : "";
+            // F2：本机时间不上任务栏（字号太小看不清）——悬停提示与日历面板展示
+            _tzText = Settings.ShowSecondClock ? SecondClockText() : "";
+            UpdateTip(now);
+            Invalidate();
+        }
+
+        // A3：第二时区行 "标签 HH:mm"
+        private string SecondClockText()
+        {
+            try
+            {
+                if (_tz2 == null || _tz2Id != Settings.SecondTzId)
+                {
+                    _tz2 = TimeZoneInfo.FindSystemTimeZoneById(Settings.SecondTzId);
+                    _tz2Id = Settings.SecondTzId;
+                }
+                string label = Settings.SecondTzLabel.Length > 0 ? Settings.SecondTzLabel : Settings.SecondTzId;
+                return label + " " + TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, _tz2).ToString("HH:mm");
+            }
+            catch { return Settings.SecondTzLabel + " --:--"; }
+        }
+
+        // A2：悬停时钟气泡 = 完整日期 + 农历干支 + 今日节日/节气 + 假期倒计时；
+        // 内容只按分钟变化刷新，避免每秒重置气泡
+        private void UpdateTip(DateTime now)
+        {
+            string text = BuildTipText(now);
+            if (text == _lastTipText) return;
+            _lastTipText = text;
+            _tip.SetToolTip(this, text);
+        }
+
+        // 弹出菜单/面板/设置窗前收掉悬停提示：这些弹层都盖在时钟上方区域，
+        // tooltip 不主动隐藏时会叠在其上互相遮挡
+        private void HideTip()
+        {
+            if (_tip != null) _tip.Hide(this);
+        }
+
+        private string BuildTipText(DateTime now)
+        {
+            CalendarData.DayInfo di = CalendarData.Get(now);
+            List<string> lines = new List<string>();
+            lines.Add(now.ToString("yyyy年M月d日 ") + Weekdays[(int)now.DayOfWeek]);
+            string info = "农历 " + di.LunarFullText + " · " + di.GanZhiYear + di.Animal + "年 · "
+                + di.GanZhiMonth + "月 · " + di.GanZhiDay + "日";
+            if (di.Badge != null) info += "　" + di.Badge;
+            lines.Add(info);
+            if (di.Festival != null) lines.Add("今天 " + di.Festival);
+            else if (di.TermName != null) lines.Add("今天 " + di.TermName);
+            DateTime hd; string hn;
+            if (CalendarData.NextFestival(now.Date, out hd, out hn))
+            {
+                int cd = (int)(hd - now.Date).TotalDays;
+                lines.Add(cd == 0 ? "今天 " + hn : "距 " + hn + " 还有 " + cd + " 天");
+            }
+            DateTime td; string tn;
+            if (CalendarData.NextTerm(now.Date, out td, out tn) && td > now.Date) // 今日节气已在上面，避免重复
+                lines.Add("距 " + tn + " 还有 " + (int)(td - now.Date).TotalDays + " 天");
+            string season = CalendarData.SanFu(now.Date) ?? CalendarData.ShuJiu(now.Date);
+            if (season != null) lines.Add(season);
+            else
+            {
+                string hou = CalendarData.Hou(now.Date);
+                if (hou != null) lines.Add("物候 · " + hou);
+            }
+            if (LocalClock.Enabled) lines.Add(LocalClock.PanelText); // F2：本机时间
+            return string.Join("\n", lines.ToArray());
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            Color c1 = _lightTaskbar ? Color.FromArgb(26, 26, 26) : Color.FromArgb(242, 242, 242);
+            Color c2 = _lightTaskbar ? Color.FromArgb(96, 96, 96) : Color.FromArgb(197, 197, 197);
+
+            // 行集合按设置动态组装（A1/A3）：时间行 + 日期行 + 第二时区行，
+            // 整体垂直居中；侧边窄栏放不下的行已由 FitToNativeClock 置隐藏标记（F1）。
+            // 本机时间不上任务栏（F2）——字号太小看不清，悬停提示/日历面板展示。
+            // C4：行集合再按 FitToNativeClock 选定的排版形态（C3）组装——
+            // Inline=现状（时间+星期同一行）；Stacked=时间/星期/日期三行（窄槽位保可读）；
+            // NoWeek=去星期两行。空字符串行跳过，_hideDate/_hideTz 继续生效。
+            List<Line> ls = new List<Line>();
+            if (_lineMode == ClockLineMode.Stacked)
+            {
+                if (_timeCore.Length > 0) ls.Add(new Line(_timeCore, _f1, c1));
+                string wk = _weekText.Trim();
+                if (wk.Length > 0) ls.Add(new Line(wk, _f2, c2));
+                if (_dateText.Length > 0 && !_hideDate) ls.Add(new Line(_dateText, _f2, c2));
+                if (_tzText.Length > 0 && !_hideTz) ls.Add(new Line(_tzText, _f3, c2));
+            }
+            else if (_lineMode == ClockLineMode.NoWeek)
+            {
+                if (_timeCore.Length > 0) ls.Add(new Line(_timeCore, _f1, c1));
+                if (_dateText.Length > 0 && !_hideDate) ls.Add(new Line(_dateText, _f2, c2));
+                if (_tzText.Length > 0 && !_hideTz) ls.Add(new Line(_tzText, _f3, c2));
+            }
+            else
+            {
+                if (_timeText.Length > 0) ls.Add(new Line(_timeText, _f1, c1));
+                if (_dateText.Length > 0 && !_hideDate) ls.Add(new Line(_dateText, _f2, c2));
+                if (_tzText.Length > 0 && !_hideTz) ls.Add(new Line(_tzText, _f3, c2));
+            }
+
+            int total = 0;
+            foreach (Line ln in ls) total += TextRenderer.MeasureText(ln.Text, ln.Font).Height + 1;
+            if (ls.Count > 0) total -= 1;
+            int padX = 7;
+            int y = Math.Max(1, (ClientSize.Height - total) / 2);
+            foreach (Line ln in ls)
+            {
+                Size sz = TextRenderer.MeasureText(ln.Text, ln.Font);
+                TextRenderer.DrawText(g, ln.Text, ln.Font,
+                    new Rectangle(padX, y, ClientSize.Width - padX - 2, sz.Height), ln.Color,
+                    TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.SingleLine);
+                y += sz.Height + 1;
+            }
+
+            base.OnPaint(e);
+        }
+
+        private struct Line
+        {
+            public string Text; public Font Font; public Color Color;
+            public Line(string t, Font f, Color c) { Text = t; Font = f; Color = c; }
+        }
+
+        // 设置窗保存后调用：重置缓存并立即刷新
+        public void RefreshSettings()
+        {
+            _tz2 = null; _tz2Id = "";
+            _lastStamp = ""; // 强制 UpdateTime 重算文本
+            UpdateTime();
+            Invalidate();
+            ReapplyHotkey(); // 热键开关即时生效
+            // 主题/强调色在面板构造时读取：面板开着时关掉重开一次立即生效（原"下次打开才生效"）
+            if (_panel != null && !_panel.IsDisposed && _panel.Visible)
+            {
+                _panel.Close();
+                _panelClosedAt = DateTime.MinValue; // 绕过 600ms 防抖，允许立即重开
+                TogglePanel();
+            }
+        }
+
+        // ---- 交互 ----
+
+        // 点击行为分派（A6）：左键/中键各自映射到 面板/设置/新建日程/无操作
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button == MouseButtons.Left)
+            {
+                if ((DateTime.Now - _lastToggle).TotalMilliseconds > 600)
+                {
+                    _lastToggle = DateTime.Now;
+                    DispatchClick(Settings.ClickActionLeft);
+                }
+            }
+            else if (e.Button == MouseButtons.Middle)
+            {
+                DispatchClick(Settings.ClickActionMiddle);
+            }
+        }
+
+        private void DispatchClick(int action)
+        {
+            // C6：弹窗组（设置窗及其链上的模态/owned 弹窗）开着时，无论点击映射到
+            // 哪个动作，先把组拉回最前——弹窗已整体去置顶，被浏览器/编辑器盖住时
+            // 用户点时钟的意图就是"把弹窗还给我"；面板 toggle 等动作等下次点击
+            if (_settings != null && !_settings.IsDisposed)
+            {
+                RaiseSettings();
+                return;
+            }
+            switch (action)
+            {
+                case 1: ShowSettings(); break;
+                case 2: QuickNewAgenda(); break;
+                case 3: break; // 无操作
+                default: TogglePanel(); break;
+            }
+        }
+
+        // 中键/快捷新建日程：面板未开先开，再弹当天的日程编辑窗
+        private void QuickNewAgenda()
+        {
+            if (_panel == null || _panel.IsDisposed || !_panel.Visible)
+            {
+                _lastToggle = DateTime.Now;
+                TogglePanel();
+            }
+            if (_panel != null && !_panel.IsDisposed && _panel.Visible)
+                _panel.OpenAgenda(MainClock.Now.Date);
+        }
+
+        // 左键 = 打开/关闭日历面板
+        private void TogglePanel()
+        {
+            if (_panel != null && !_panel.IsDisposed && _panel.Visible)
+            {
+                _panel.Close();
+                return;
+            }
+            // 点击时钟的瞬间，面板可能先因"失焦自动关闭"关掉、随后本点击又把它
+            // 重新打开，导致看起来永远关不掉；忽略紧随关闭之后的这次点击。
+            if ((DateTime.Now - _panelClosedAt).TotalMilliseconds < 600) return;
+            HideTip(); // 面板盖住时钟上方区域，先收掉悬停提示避免叠在面板上
+            _panel = new CalendarPanel();
+            _panel.FormClosed += delegate { _panelClosedAt = DateTime.Now; };
+            _panel.Show();
+            _panel.Activate();
+            // 时钟本体是"不抢焦点"窗口（WS_EX_NOACTIVATE），点它不会改变前台焦点，
+            // 面板的 Activate 可能被系统拒绝 → 面板开着但没有键盘焦点，滚轮翻月/Esc
+            // 全部失效。这里显式把前台焦点交给面板（与系统日历 Win+N 弹出行为一致）。
+            SetForegroundWindow(_panel.Handle);
+        }
+
+        private ToolStripMenuItem _miAutoStart;
+
+        private void BuildMenu()
+        {
+            var miSettings = new ToolStripMenuItem("设置…");
+            miSettings.Click += delegate { ShowSettings(); };
+
+            var miPanel = new ToolStripMenuItem("打开日历面板");
+            miPanel.Click += delegate { TogglePanel(); };
+
+            // A6：直跳 Windows 日期时间设置（ElevenClock 同款入口；设置窗「时钟」页也有同款行）
+            var miTimeSettings = new ToolStripMenuItem("打开系统时间设置");
+            miTimeSettings.Click += delegate
+            {
+                try { Process.Start("ms-settings:dateandtime"); }
+                catch { try { Process.Start("control", "timedate.cpl"); } catch { } }
+            };
+
+            _miAutoStart = new ToolStripMenuItem("开机自启") { CheckOnClick = true, Checked = IsAutoStart() };
+            _miAutoStart.Click += delegate { SetAutoStart(_miAutoStart.Checked); };
+
+            var miExit = new ToolStripMenuItem("退出（恢复系统时钟）");
+            miExit.Click += delegate { Close(); };
+
+            var menu = new ContextMenuStrip();
+            menu.Items.Add(miSettings);
+            menu.Items.Add(miPanel);
+            menu.Items.Add(miTimeSettings);
+            menu.Items.Add(_miAutoStart);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(miExit);
+            // 精简：节假日配置与日程管理在设置窗（结构化弹窗编辑），重新校准位置在设置窗「时钟」页
+            ContextMenuStrip = menu;
+            // 菜单弹出（右键/Shift+F10）前收掉悬停提示：tooltip 不会随弹层自动隐藏，
+            // 会一直叠在菜单文字上（提示气泡与菜单互相遮挡）
+            menu.Opened += delegate { HideTip(); };
+        }
+
+        // ---- 开机自启（HKCU Run，无需管理员）----
+
+        private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string RunName = "ChinaClock";
+
+        internal static bool IsAutoStart()
+        {
+            using (var k = Registry.CurrentUser.OpenSubKey(RunKey))
+                return k != null && k.GetValue(RunName) != null;
+        }
+
+        internal static void SetAutoStart(bool on)
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
+                {
+                    if (on) k.SetValue(RunName, "\"" + Application.ExecutablePath + "\"");
+                    else k.DeleteValue(RunName, false);
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("设置开机自启失败：" + ex.Message, Brand.DisplayName,
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            _uiTimer.Stop();
+            _fitTimer.Stop();
+            _bgTimer.Stop();
+            _keepTopRunning = false;
+            try { UnregisterHotKey(Handle, HotkeyId); } catch { }
+            if (_snoozeTimer != null) { _snoozeTimer.Stop(); _snoozeTimer.Dispose(); _snoozeTimer = null; }
+            if (_hookFore != IntPtr.Zero) UnhookWinEvent(_hookFore);
+            if (_hookReorder != IntPtr.Zero) UnhookWinEvent(_hookReorder);
+            _hookProc = null;
+            if (_panel != null && !_panel.IsDisposed) _panel.Close();
+            if (_tip != null) _tip.Dispose();
+            if (_icon != null) { _icon.Visible = false; _icon.Dispose(); }
+            if (_f1 != null) _f1.Dispose();
+            if (_f2 != null) _f2.Dispose();
+            if (_f3 != null) _f3.Dispose();
+            base.OnFormClosed(e);
+        }
+    }
+}
