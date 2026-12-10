@@ -186,6 +186,7 @@ namespace ChinaClock
                 TestSubscription(service, client, calendar, report);
                 TestTimeZones(report);
                 TestFutureYearly(report);
+                TestFoldReminders(service, client, report);
                 service.VerifyHealthy();
             }
         }
@@ -211,8 +212,13 @@ namespace ChinaClock
             Expect<InvalidOperationException>(() => sync(null));
             File.WriteAllBytes(AgendaStore.FilePath, new byte[0]);
             var guard = Expect<CalendarDeleteGuardException>(() => sync(null));
+            bool copyPreserved = ReminderAuditTests.CopyOverAgendaWithoutChangingBytesOrWriteTime();
+            var copied = Expect<CalendarDeleteGuardException>(() => sync(guard.Approval));
+            Check(report, "R01 同字节同写入时间的文件复制使原确认失效，远端和映射不变",
+                copyPreserved && guard.Approval != copied.Approval && service.WriteCount == writes
+                && baseline.SequenceEqual(File.ReadAllBytes(state)));
             File.WriteAllText(AgendaStore.FilePath, "", Encoding.UTF8);
-            var refreshed = Expect<CalendarDeleteGuardException>(() => sync(guard.Approval));
+            var refreshed = Expect<CalendarDeleteGuardException>(() => sync(copied.Approval));
             string href = client.ReadAll(calendar.Url).Single().Href;
             string file = href.Substring(href.LastIndexOf('/') + 1);
             service.SetEvent(file, service.GetEvent(file).Replace("END:VEVENT", "DESCRIPTION:Added note\r\nEND:VEVENT"));
@@ -334,6 +340,89 @@ namespace ChinaClock
             Expect<CalDavException>(() => CalDavSubscription.Refresh(client, subscription, zone));
             CalDavSubscription.Load(subscription, zone);
             Check(report, "离线重载订阅缓存仍能显示重复实例", CalDavSubscription.Has(first) && CalDavSubscription.Has(first.AddDays(7)));
+        }
+
+        private static void TestFoldReminders(DavFixture service, CalDavClient client, List<string> report)
+        {
+            service.Offline = false;
+            Settings.FeishuEnabled = false;
+            Settings.MainTzFollowSystem = false;
+            TimeZoneInfo pacific = TimeZoneInfo.FindSystemTimeZoneById("Pacific Standard Time");
+            Settings.MainTzId = pacific.Id;
+            CalDavCalendar calendar = client.CreateCalendar(Brand.DisplayName);
+            var profile = CalDavSync.SaveProfile(new CalDavProfile(service.Endpoint, Account, DpCred.Protect(Password),
+                "", calendar.Url, pacific.Id));
+            const string fold = "2027-11-07|01:30 回拨实例", seconds = "2027-11-07|01:31 精确秒";
+            WriteAgenda(new[] { seconds, fold });
+            AgendaStore.RecordRestore();
+            byte[] original = File.ReadAllBytes(AgendaStore.FilePath);
+            service.SetEvent("first.ics", FoldBody("first", "回拨实例", "083000", "083500"));
+            service.SetEvent("second.ics", FoldBody("second", "回拨实例", "093000", "093500"));
+            service.SetEvent("seconds.ics", FoldBody("seconds", "精确秒", "093120", "093600"));
+
+            var notices = new List<string>();
+            ReminderSchedule schedule = ReminderAuditTests.Schedule(notices);
+            var first = new DateTime(2027, 11, 7, 8, 30, 0, DateTimeKind.Utc);
+            var second = first.AddHours(1);
+            schedule.Check(first, pacific, 0); // A manual fallback already used the first occurrence.
+            long before = AgendaStore.Revision;
+            CalDavRunResult synced = CalDavSync.SyncNow(null);
+            schedule.Check(first.AddSeconds(10), pacific, 0);
+            schedule.Check(second.AddSeconds(-1), pacific, 0);
+            bool firstOnly = notices.SequenceEqual(new[] { "回拨实例" });
+            schedule.Check(second, pacific, 0);
+            Check(report, "R12 CalDAV 两个 UID 共用一行，已发的首次 01:30 不重发，第二次按 UTC 提醒",
+                firstOnly && notices.SequenceEqual(new[] { "回拨实例", "回拨实例" })
+                && synced.Message.Contains("已同步") && AgendaStore.Revision > before
+                && File.ReadAllBytes(AgendaStore.FilePath).SequenceEqual(original)
+                && File.Exists(profile.StatePath + ".reminder-times") && AgendaStore.On(first.Date).Count == 2);
+            schedule.Check(second.AddMinutes(1), pacific, 0);
+            schedule.Check(second.AddMinutes(1).AddSeconds(15), pacific, 0);
+            bool quiet = notices.Count == 2;
+            schedule.Check(second.AddMinutes(1).AddSeconds(30), pacific, 0);
+            Check(report, "R12 同一分钟内按远端秒级起点触发，不在分钟开始时提前",
+                quiet && notices.SequenceEqual(new[] { "回拨实例", "回拨实例", "精确秒" }));
+
+            service.Offline = true;
+            DateTime tomorrow = first.Date.AddDays(1);
+            bool saved = AgendaStore.Set(tomorrow, new List<string> { "11:00 离线编辑" }, AgendaStore.EditableBaseline(tomorrow));
+            AgendaStore.Reload();
+            notices.Clear();
+            schedule = ReminderAuditTests.Schedule(notices);
+            schedule.Check(first.AddSeconds(-1), pacific, 0);
+            bool beforeFirst = notices.Count == 0;
+            schedule.Check(first, pacific, 0);
+            bool afterFirst = notices.Count == 1;
+            schedule.Check(second, pacific, 0);
+            Check(report, "R12 离线编辑无关行后重读，保留两个已验证时刻",
+                saved && beforeFirst && afterFirst && notices.SequenceEqual(new[] { "回拨实例", "回拨实例" }));
+
+            var unbound = new List<string>();
+            schedule = ReminderAuditTests.Schedule(unbound);
+            schedule.Check(first, pacific, 0);
+            Settings.CalDav = CalDavProfile.Empty;
+            schedule.Check(second, pacific, 0);
+            Check(report, "R12 已缓存的第二实例在解绑后不再使用，仅保留本地行的第一次提醒",
+                unbound.Count(text => text == "回拨实例") == 1);
+            Settings.CalDav = profile;
+
+            // A backup restore can replace the file and preserve its exact payload and write time.
+            string provenance = AgendaSyncSnapshot.Read().Fingerprint;
+            bool copied = ReminderAuditTests.CopyOverAgendaWithoutChangingBytesOrWriteTime();
+            bool external = AgendaStore.CheckExternalChange();
+            notices.Clear();
+            schedule = ReminderAuditTests.Schedule(notices);
+            schedule.Check(first, pacific, 0);
+            schedule.Check(second, pacific, 0);
+            Check(report, "R12 外部复制保留同样字节和写入时间时，旧来源记录仍失效",
+                external && copied && AgendaSyncSnapshot.Read().Fingerprint != provenance
+                && notices.Count(text => text == "回拨实例") == 1);
+        }
+
+        private static string FoldBody(string id, string title, string start, string end)
+        {
+            return CalendarBody("BEGIN:VEVENT", "UID:" + id + "@fixture", "DTSTAMP:20270101T000000Z", "SUMMARY:" + title,
+                "DTSTART:20271107T" + start + "Z", "DTEND:20271107T" + end + "Z", "END:VEVENT");
         }
 
         private static void WriteAgenda(IEnumerable<string> lines)

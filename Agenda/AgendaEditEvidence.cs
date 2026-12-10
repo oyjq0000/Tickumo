@@ -14,9 +14,10 @@ namespace ChinaClock
         private static readonly string PathName = Path.Combine(AgendaStore.DataDir, "agenda-sync-edits.txt");
 
         internal static void RecordManagerEdits(string binding, IList<string> before, IList<string> after,
-            List<AgendaStore.ManagerEdit> edits)
+            List<AgendaStore.ManagerEdit> edits, AgendaSyncSnapshot written)
         {
-            if (binding.Length == 0 || edits == null || binding != CalendarSync.FeishuBinding) return;
+            if (!written.HasVerifiedIdentity || binding.Length == 0 || edits == null || binding != CalendarSync.FeishuBinding)
+                return;
             try
             {
                 var oldCounts = Counts(before);
@@ -37,8 +38,7 @@ namespace ChinaClock
                         candidates.Add(new KeyValuePair<string, string>(from, to));
                 }
                 if (candidates.Count == 0) { LocalDataFile.DeleteTemp(PathName); return; }
-                AgendaSyncSnapshot written = AgendaSyncSnapshot.Read();
-                if (!written.Exists || !written.Lines.SequenceEqual(after)) return;
+                written.VerifyCurrent();
                 if (binding != CalendarSync.FeishuBinding) return;
                 var lines = new List<string> { Header, binding, written.Fingerprint };
                 foreach (var pair in candidates)
@@ -48,11 +48,13 @@ namespace ChinaClock
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             catch (System.Text.DecoderFallbackException) { }
+            catch (InvalidOperationException) { }
         }
 
         internal static Dictionary<string, string> Read(AgendaSyncSnapshot snapshot, string binding)
         {
             var edits = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (!snapshot.HasVerifiedIdentity) return edits;
             try
             {
                 string[] records = File.ReadAllLines(PathName, LocalDataFile.Utf8);

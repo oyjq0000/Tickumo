@@ -22,6 +22,9 @@ namespace ChinaClock
                 return false;
             }
 
+            if (!snapshot.HasVerifiedIdentity)
+                throw new InvalidOperationException("无法确认本地日程文件的版本，已暂停需要确认的删除。");
+
             var evidence = new List<string> { "delete approval v1", binding, context, snapshot.Fingerprint };
             AddEntries(evidence, previous, previousRevisions);
             AddEntries(evidence, remote, remoteRevisions);

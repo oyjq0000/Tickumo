@@ -10,6 +10,7 @@ namespace ChinaClock
     {
         public string Uid;
         public string Line = "";
+        public DateTime? StartUtc;
         public bool CanWrite;
         public bool CanDelete;
     }
@@ -39,6 +40,7 @@ namespace ChinaClock
             AgendaItem check = AgendaStore.ParseLine(line);
             if (check == null || check.Text != item.Text || check.Time != item.Time) return result;
             result.Line = line;
+            result.StartUtc = item.ReminderStartUtc;
             result.CanWrite = result.CanDelete = !evt.Has("ATTENDEE", "ORGANIZER") && !doc.Root.Has("METHOD");
             return result;
         }
@@ -154,6 +156,7 @@ namespace ChinaClock
                 {
                     string pattern = evt.Value(HourWidth) == "1" ? "H:mm" : "HH:mm";
                     item.Time = times.DisplayStart.ToString(pattern, Invariant);
+                    if (!times.Start.Floating) item.ReminderStartUtc = times.StartUtc;
                 }
                 if (annual) { item.SolarMonth = item.Date.Month; item.SolarDay = item.Date.Day; }
                 if (times.LastDay > item.Date) item.EndDate = times.LastDay;

@@ -60,6 +60,7 @@ namespace ChinaClock
                 TestManagerIdentity(server, report);
                 TestSettingsPersistence(server, report);
                 TestCredentialSwitch(server, report);
+                TestFoldReminders(server, report);
                 server.VerifyHealthy();
             }
         }
@@ -249,6 +250,51 @@ namespace ChinaClock
             Check(report, "部分旧版备份省略飞书凭据或绑定时，运行状态和重读均无旧值",
                 cleared && !Settings.FeishuEnabled && Settings.FeishuAppId == "app-legacy"
                 && Settings.FeishuSecretEnc == "" && Settings.FeishuOpenId == "" && Settings.FeishuCalId == "");
+        }
+
+        private static void TestFoldReminders(Fixture server, List<string> report)
+        {
+            Reset(server);
+            Settings.CalDav = CalDavProfile.Empty;
+            Settings.MainTzFollowSystem = false;
+            TimeZoneInfo pacific = TimeZoneInfo.FindSystemTimeZoneById("Pacific Standard Time");
+            Settings.MainTzId = pacific.Id;
+            const string line = "2027-11-07|01:30 飞书回拨";
+            WriteAgenda(line);
+            AgendaStore.RecordRestore();
+            string firstId = server.Seed(Calendar, "2027-11-07|08:30 飞书回拨");
+            server.Seed(Calendar, "2027-11-07|09:30 飞书回拨");
+            var first = new DateTime(2027, 11, 7, 8, 30, 0, DateTimeKind.Utc);
+            var second = first.AddHours(1);
+            server.SetField(Calendar, firstId, "start_time", new Dictionary<string, object>
+            {
+                { "timestamp", new DateTimeOffset(first.AddSeconds(20)).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture) },
+                { "timezone", "America/Los_Angeles" }
+            });
+
+            var notices = new List<string>();
+            ReminderSchedule schedule = ReminderAuditTests.Schedule(notices);
+            schedule.Check(first, pacific, 0);
+            Sync();
+            schedule.Check(first.AddSeconds(30), pacific, 0);
+            bool firstOnly = notices.Count == 1;
+            schedule.Check(second, pacific, 0);
+            Check(report, "R12 飞书两个 ID 保留两个回拨时刻，首次的秒级信息不会重复手输提醒",
+                firstOnly && notices.Count == 2 && server.Writes().Length == 0
+                && AgendaStore.On(first.Date).Count == 1 && File.ReadAllLines(AgendaStore.FilePath).SequenceEqual(new[] { line }));
+
+            AgendaStore.Reload();
+            notices.Clear();
+            schedule = ReminderAuditTests.Schedule(notices);
+            schedule.Check(first, pacific, 0);
+            schedule.Check(first.AddSeconds(15), pacific, 0);
+            bool quiet = notices.Count == 0;
+            schedule.Check(first.AddSeconds(20), pacific, 0);
+            bool firstExact = notices.Count == 1;
+            schedule.Check(second.AddSeconds(-1), pacific, 0);
+            schedule.Check(second, pacific, 0);
+            Check(report, "R12 从磁盘重读飞书同步记录，在 08:30:20Z 与 09:30Z 分别提醒",
+                quiet && firstExact && notices.SequenceEqual(new[] { "飞书回拨", "飞书回拨" }));
         }
 
         private static bool HasIdentity(FixtureHttpRequest[] requests, string appId, string secret, string path)

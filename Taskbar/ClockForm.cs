@@ -115,7 +115,7 @@ namespace ChinaClock
             Icon = AppIcon.Shared;          // Alt-Tab 处显示品牌图标
 
             Settings.Load(); // 全局设置（settings.ini）
-            _reminders = new ReminderSchedule(AgendaStore.ReadOccurrences, AgendaStore.AdvanceDue,
+            _reminders = new ReminderSchedule(AgendaStore.ReadReminderOccurrences, AgendaStore.AdvanceDue,
                 delegate(string title, string text) { ShowReminder(title, text, true); });
             CalDavSync.Initialize();
             CalDavSync.ApplyUi = delegate
@@ -451,14 +451,14 @@ namespace ChinaClock
         {
             bool changed = AgendaStore.CheckExternalChange();
             if (changed && _panel != null && !_panel.IsDisposed) _panel.RefreshAgenda();
-            CheckReminders(changed);
+            CheckReminders();
         }
 
-        private void CheckReminders(bool agendaChanged = false)
+        private void CheckReminders()
         {
             try
             {
-                _reminders.Check(DateTime.UtcNow, MainClock.Zone, Settings.RemindAdvanceMinutes, agendaChanged);
+                _reminders.Check(DateTime.UtcNow, MainClock.Zone, Settings.RemindAdvanceMinutes);
             }
             catch { }
         }

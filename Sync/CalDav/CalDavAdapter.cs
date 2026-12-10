@@ -29,6 +29,7 @@ namespace ChinaClock
                 bool revision = CalDavClient.IsStrongETag(resource.ETag);
                 entries.Add(item.Uid, new CalendarSyncEntry {
                     Line = item.CanWrite ? item.Line : "", Revision = resource.ETag,
+                    StartUtc = item.StartUtc,
                     CanUpdate = item.CanWrite && revision, CanDelete = item.CanDelete && revision
                 });
                 _wire.Add(item.Uid, resource);

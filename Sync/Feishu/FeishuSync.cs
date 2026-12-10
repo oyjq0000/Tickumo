@@ -210,10 +210,18 @@ namespace ChinaClock
 
             TimeZoneInfo zone = MainClock.Zone;
             DateTime today = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, zone).Date;
-            AgendaSyncSnapshot snapshot = AgendaSyncSnapshot.Read();
-            if (!snapshot.Exists) throw new IOException("未找到本地日程文件，已暂停同步。");
-            string[] raw = snapshot.Lines;
             string binding = CalendarSync.FeishuBinding;
+            AgendaSyncSnapshot snapshot;
+            Dictionary<string, string> edits;
+            bool agendaHeld;
+            using (AgendaStore.TryAcquireFileLock(out agendaHeld))
+            {
+                if (!agendaHeld) throw new IOException("日程文件正在使用，请稍后重试。");
+                snapshot = AgendaSyncSnapshot.Read();
+                if (!snapshot.Exists) throw new IOException("未找到本地日程文件，已暂停同步。");
+                edits = AgendaEditEvidence.Read(snapshot, binding);
+            }
+            string[] raw = snapshot.Lines;
             var local = AgendaStore.CanonicalLines(AgendaStore.FilterLines(raw));
             var revisions = new Dictionary<string, string>(StringComparer.Ordinal);
             var owned = new HashSet<string>(StringComparer.Ordinal);
@@ -225,8 +233,7 @@ namespace ChinaClock
                 FeishuErrorKind kind = ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode);
                 return SetFatal(out fatal, DecorateLoadError(FeishuApi.LastError, kind), kind);
             }
-            CalendarReconciler.CalPlan plan = CalendarReconciler.Reconcile(local, remote.Rows, state,
-                trustedEdits: AgendaEditEvidence.Read(snapshot, binding));
+            CalendarReconciler.CalPlan plan = CalendarReconciler.Reconcile(local, remote.Rows, state, trustedEdits: edits);
 
             var patchTargets = new Dictionary<string, string>(StringComparer.Ordinal);
             var touched = new HashSet<string>(StringComparer.Ordinal);
@@ -345,8 +352,23 @@ namespace ChinaClock
 
             // Reuse the raw snapshot transaction so comments and malformed/unrelated
             // rows survive import, deletion and the user's concurrent file edits.
-            changed = AgendaStore.ApplySyncChanges(snapshot, plan.RemoveLocal, plan.AddLocal) || changed;
-            if (!WriteCalState(CalStatePath, plan.NewState, calId, remote.Revisions, owned))
+            var starts = remote.Starts.Where(row =>
+            {
+                string expected;
+                return plan.NewState.TryGetValue(row.Key, out expected) && expected == row.Value.Key;
+            }).Select(row => row.Value);
+            bool applied = false, saved = false;
+            try
+            {
+                AgendaStore.ApplySyncChanges(snapshot, plan.RemoveLocal, plan.AddLocal, agenda =>
+                {
+                    saved = WriteCalState(CalStatePath, plan.NewState, calId, remote.Revisions, owned);
+                    return saved && binding.Length != 0
+                        && AgendaReminderTimes.Publish(agenda, AgendaReminderSource.Feishu(binding), zone.Id, starts);
+                }, out applied);
+            }
+            finally { changed = changed || applied; }
+            if (!saved)
                 return SetFatal(out fatal, "同步已应用，但映射状态写入失败，稍后会重新对账。", FeishuErrorKind.Other);
 
             Settings.FeishuLastSync = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
@@ -371,6 +393,8 @@ namespace ChinaClock
             public readonly Dictionary<string, string> Lines = new Dictionary<string, string>(StringComparer.Ordinal);
             public readonly Dictionary<string, string> Revisions = new Dictionary<string, string>(StringComparer.Ordinal);
             public readonly Dictionary<string, Dictionary<string, object>> Events = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
+            public readonly Dictionary<string, KeyValuePair<string, DateTime>> Starts =
+                new Dictionary<string, KeyValuePair<string, DateTime>>(StringComparer.Ordinal);
             public int LegacySpans;
         }
 
@@ -412,6 +436,11 @@ namespace ChinaClock
                 line = prior;
                 readable = false;
                 snapshot.LegacySpans++;
+            }
+            else if (!string.IsNullOrEmpty(line))
+            {
+                DateTime? start = FeishuCalMap.AbsoluteStart(ev);
+                if (start.HasValue) snapshot.Starts.Add(id, new KeyValuePair<string, DateTime>(line, start.Value));
             }
             line = line ?? prior ?? "";
             snapshot.Lines.Add(id, line);

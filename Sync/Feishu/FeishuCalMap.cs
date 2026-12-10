@@ -342,6 +342,14 @@ namespace ChinaClock
             return DateTime.TryParseExact(text, "yyyy-MM-dd", Invariant, DateTimeStyles.None, out date);
         }
 
+        internal static DateTime? AbsoluteStart(Dictionary<string, object> ev)
+        {
+            var start = Json.Obj(Json.Val(ev, "start_time"));
+            DateTime day, utc;
+            if (TryDate(Json.Str(start, "date"), out day)) return null;
+            return TryReadUtc(start, out utc) ? utc : (DateTime?)null;
+        }
+
         private static bool TryReadUtc(Dictionary<string, object> time, out DateTime utc)
         {
             utc = default(DateTime);

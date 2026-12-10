@@ -16,7 +16,10 @@ namespace ChinaClock
         private DateTime _cachedDate = DateTime.MinValue;
         private TimeZoneInfo _zone;
         private int _lead;
+        private long _revision = -1;
+        private string _binding;
         private DateTime? _lastCheckUtc;
+        private DateTime? _nextDueUtc;
 
         private struct Occurrence
         {
@@ -33,25 +36,32 @@ namespace ChinaClock
             _notify = notify;
         }
 
-        internal void Check(DateTime utcNow, TimeZoneInfo zone, int leadMinutes, bool agendaChanged)
+        internal void Check(DateTime utcNow, TimeZoneInfo zone, int leadMinutes)
         {
             // 设置界面的分钟提前量至多 30。手写配置允许更长的窗口，超过一天用按天提醒。
             int lead = Math.Max(0, Math.Min(24 * 60, leadMinutes));
             DateTime today = TimeZoneInfo.ConvertTimeFromUtc(utcNow, zone).Date;
             DateTime yesterday = today.AddDays(-1);
-            bool refresh = agendaChanged || _zone != zone || _lead != lead || _cachedDate != today;
+            long revision = AgendaStore.Revision;
+            string binding = AgendaReminderSource.CurrentKey();
+            bool refresh = _revision != revision || _binding != binding
+                || _zone != zone || _lead != lead || _cachedDate != today;
             if (refresh)
             {
                 _days.Clear();
                 _advance = null;
+                _nextDueUtc = null;
                 _cachedDate = today;
                 _zone = zone;
                 _lead = lead;
+                _revision = revision;
+                _binding = binding;
                 foreach (DateTime date in new List<DateTime>(_notified.Keys))
                     if (date < yesterday || date > today.AddDays(2)) _notified.Remove(date);
             }
-            if (!refresh && _lastCheckUtc.HasValue && utcNow >= _lastCheckUtc.Value
-                && utcNow.Ticks / TimeSpan.TicksPerMinute == _lastCheckUtc.Value.Ticks / TimeSpan.TicksPerMinute)
+            if (!refresh && _advance != null && _lastCheckUtc.HasValue && utcNow >= _lastCheckUtc.Value
+                && utcNow.Ticks / TimeSpan.TicksPerMinute == _lastCheckUtc.Value.Ticks / TimeSpan.TicksPerMinute
+                && (!_nextDueUtc.HasValue || utcNow < _nextDueUtc.Value))
                 return;
 
             // 唤醒跨午夜时补查昨天本应触发的提醒，避免长时间休眠后补发陈旧日程。
@@ -66,18 +76,40 @@ namespace ChinaClock
                 List<AgendaItem> items = _occurrences(date);
                 if (items == null) return; // 文件暂时不可读，保留上次成功检查的时刻。
                 var occurrences = new List<Occurrence>(items.Count);
+                Dictionary<string, DateTime> firstStarts = null;
                 foreach (AgendaItem item in items)
                 {
-                    DateTime start = DateTime.MinValue;
-                    if (item.Time != null && !TryStartUtc(date, item.Time, zone, out start)) continue;
+                    DateTime? start = item.ReminderStartUtc;
+                    string key = Key(item);
+                    if (item.Time != null)
+                    {
+                        DateTime fallback;
+                        bool hasFallback = TryStartUtc(date, item.Time, zone, out fallback);
+                        if (!start.HasValue)
+                        {
+                            if (!hasFallback) continue;
+                            start = fallback;
+                        }
+                        else if (!hasFallback || MinuteOf(start.Value) != MinuteOf(fallback)
+                            || !UsesLocalKey(key, start.Value, ref firstStarts))
+                        {
+                            key += "\0" + start.Value.Ticks.ToString(CultureInfo.InvariantCulture);
+                        }
+                    }
                     occurrences.Add(new Occurrence
                     {
-                        Item = item, StartUtc = item.Time == null ? (DateTime?)null : start, Key = Key(item)
+                        Item = item, StartUtc = start, Key = key
                     });
                 }
                 _days.Add(date, occurrences);
             }
 
+            if (_advance == null) _advance = _advanceByDay(today);
+            // A worker can publish between loading two cached dates. Retry the whole set
+            // next time rather than delivering a notice from a mixed revision.
+            if (_advance == null || AgendaStore.Revision != revision || AgendaReminderSource.CurrentKey() != binding) return;
+
+            _nextDueUtc = null;
             var allDay = new List<string>();
             for (DateTime date = from; date <= through; date = date.AddDays(1))
             {
@@ -91,7 +123,12 @@ namespace ChinaClock
                     }
                     DateTime start = occurrence.StartUtc.Value;
                     DateTime due = start.AddMinutes(-lead);
-                    if (due > utcNow || (date < today && due <= _lastCheckUtc.Value)
+                    if (due > utcNow)
+                    {
+                        if (!_nextDueUtc.HasValue || due < _nextDueUtc.Value) _nextDueUtc = due;
+                        continue;
+                    }
+                    if ((date < today && due <= _lastCheckUtc.Value)
                         || !Mark(date, occurrence.Key)) continue;
                     bool early = utcNow < start;
                     string text = (early ? item.Time + " " : "") + item.Text;
@@ -106,7 +143,6 @@ namespace ChinaClock
                 _notify("今日日程 " + allDay.Count + " 项", Limit(text, 200));
             }
 
-            if (_advance == null) _advance = _advanceByDay(today);
             foreach (AgendaItem item in _advance)
                 if (Mark(today, "advance|" + Key(item)))
                     _notify("提前提醒", "（" + item.AdvanceDays + " 天后）" + item.Text);
@@ -127,6 +163,19 @@ namespace ChinaClock
         private static string Key(AgendaItem item)
         {
             return item.SourceLine == null ? AgendaStore.BuildLine(item) : AgendaStore.CanonicalLine(item.SourceLine);
+        }
+
+        private static long MinuteOf(DateTime utc) { return utc.Ticks / TimeSpan.TicksPerMinute; }
+
+        // Keep the existing dedup key for the first instant that matches the manual wall time.
+        // Additional instants with the same displayed minute have their own keys.
+        private static bool UsesLocalKey(string key, DateTime start, ref Dictionary<string, DateTime> firstStarts)
+        {
+            if (firstStarts == null) firstStarts = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+            DateTime first;
+            if (firstStarts.TryGetValue(key, out first)) return start == first;
+            firstStarts.Add(key, start);
+            return true;
         }
 
         private static bool TryStartUtc(DateTime date, string time, TimeZoneInfo zone, out DateTime start)

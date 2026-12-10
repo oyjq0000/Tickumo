@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Text.RegularExpressions;
 
 namespace ChinaClock
@@ -27,6 +28,7 @@ namespace ChinaClock
         public DateTime EndDate;                    // 跨天日程的结束日（"开始 结束|内容"）；=MinValue 表示单日
         public int Seq;                             // 排序辅助（同日多条保持文件顺序）
         public string SourceLine;                   // 加载时的 agenda.txt 原始行（Trim 后）= 行级编辑身份；null=内存新建
+        internal DateTime? ReminderStartUtc;         // 远端事件的准确起点，仅用于提醒。
 
         public bool Yearly { get { return LunarMonth > 0 || SolarMonth > 0; } }
 
@@ -53,6 +55,11 @@ namespace ChinaClock
     {
         private static readonly object CacheGate = new object();
         private static volatile List<AgendaItem> _items;
+        private static long _revision;
+        private static long _reminderTimesRevision = -1;
+        private static string _reminderBinding, _reminderZone;
+        private static Dictionary<string, List<DateTime>> _reminderTimes;
+        internal static long Revision { get { return Interlocked.Read(ref _revision); } }
         private static readonly Regex TimeRx = new Regex("^(\\d{1,2}:\\d{2})\\s*", RegexOptions.Compiled);
         private static readonly Regex QuickEditTimePrefix = new Regex(@"^\d{1,2}\s*[:：](?:\s*\d|$)", RegexOptions.Compiled);
         // 提前 N 天前缀：中文 提前 / 英文 advance（大小写不敏感；英文别名供 AI/跨平台脚本生成，见 MCP bridge）
@@ -185,7 +192,11 @@ namespace ChinaClock
 
         public static void Reload()
         {
-            lock (CacheGate) _items = null;
+            lock (CacheGate)
+            {
+                _items = null;
+                _reminderTimesRevision = -1;
+            }
         }
 
         // 构建完成后才发布快照。后台同步可使缓存失效，已取到快照的 UI 枚举仍然有效。
@@ -221,20 +232,50 @@ namespace ChinaClock
         }
 
         // 外部变更检测（MCP bridge / 手编辑器直改 agenda.txt）：提醒扫描（15s）前比对
-        // LastWriteTime，变了才重读——文件为中心的接入协议（见 README「MCP 接入」）不需要
-        // 常驻 IPC；内部写入也会触发一次无害的即时重读
-        private static DateTime _lastSeenWrite = DateTime.MinValue;
+        // 文件标识和修改时间，变了才重读——文件为中心的接入协议（见 README「MCP 接入」）不需要
+        // 常驻 IPC。应用写入成功后和检测到外部写入时都递增内容版本。
+        private static string _lastSeenVersion;
         public static bool CheckExternalChange()
         {
-            try
+            lock (CacheGate)
             {
-                DateTime w = File.GetLastWriteTimeUtc(FilePath);
-                if (w == _lastSeenWrite) return false;
-                _lastSeenWrite = w;
-                Reload();
+                try
+                {
+                    string version = AgendaSyncSnapshot.ReadFileVersion();
+                    if (version == _lastSeenVersion) return false;
+                    RecordChange(version);
+                }
+                catch (IOException) { return InvalidateUnreadableAgenda(); }
+                catch (UnauthorizedAccessException) { return InvalidateUnreadableAgenda(); }
                 return true;
             }
-            catch { return false; }
+        }
+
+        private static bool InvalidateUnreadableAgenda()
+        {
+            if (_lastSeenVersion == null && _items == null) return false;
+            RecordChange(null);
+            return true;
+        }
+
+        internal static void RecordRestore()
+        {
+            lock (CacheGate)
+            {
+                string version = null;
+                try { version = AgendaSyncSnapshot.ReadFileVersion(); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                RecordChange(version);
+            }
+        }
+
+        // Call with CacheGate held, after publishing the agenda and its reminder times.
+        private static void RecordChange(string version)
+        {
+            _lastSeenVersion = version;
+            _items = null;
+            Interlocked.Increment(ref _revision);
         }
 
         // 某条日程是否发生在 d（农历条目不匹配闰月；倒数日不是日程，走 On/Upcoming 单独路径）。
@@ -324,6 +365,29 @@ namespace ChinaClock
             return list;
         }
 
+        internal static List<AgendaItem> ReadReminderOccurrences(DateTime d)
+        {
+            lock (CacheGate)
+            {
+                List<AgendaItem> rows = ReadOccurrences(d);
+                if (rows == null || rows.Count == 0) return rows;
+                AgendaReminderSource source = AgendaReminderSource.Current();
+                if (source == null) return rows;
+                TimeZoneInfo zone = MainClock.Zone;
+                if (_reminderTimesRevision != _revision || _reminderBinding != source.Binding || _reminderZone != zone.Id)
+                {
+                    try { _reminderTimes = AgendaReminderTimes.Read(AgendaSyncSnapshot.Read(), source, zone.Id); }
+                    catch (IOException) { return rows; }
+                    catch (UnauthorizedAccessException) { return rows; }
+                    catch (DecoderFallbackException) { return rows; }
+                    _reminderTimesRevision = _revision;
+                    _reminderBinding = source.Binding;
+                    _reminderZone = zone.Id;
+                }
+                return AgendaReminderTimes.Expand(rows, _reminderTimes, d, zone);
+            }
+        }
+
         // 最近一个未到的倒数日（供详情卡片胶囊）：无则返回 null
         public static AgendaItem NextCountdown(DateTime from)
         {
@@ -343,8 +407,8 @@ namespace ChinaClock
         public static List<AgendaItem> AdvanceDue(DateTime today)
         {
             List<AgendaItem> items = ItemsOrNull();
+            if (items == null) return null;
             List<AgendaItem> list = new List<AgendaItem>();
-            if (items == null) return list;
             foreach (AgendaItem it in items)
             {
                 if (it.AdvanceDays <= 0) continue;
@@ -466,10 +530,10 @@ namespace ChinaClock
             using (IDisposable lk = TryAcquireFileLock(out acquired))
             {
                 if (!acquired) { _loadError = "agenda.txt 被其他写入方占用，未能获取写锁"; return false; }
-                List<string> raw;
-                try { raw = new List<string>(File.ReadAllLines(FilePath)); }
+                AgendaSyncSnapshot snapshot;
+                try { snapshot = ReadForEditing(); }
                 catch (Exception ex) { _loadError = ex.Message; return false; }
-                if (!File.Exists(FilePath) && raw.Count == 0) raw = HeaderLines();
+                string[] raw = snapshot.Lines;
 
                 var targetSet = new HashSet<string>(target);
 
@@ -516,9 +580,7 @@ namespace ChinaClock
                 foreach (string c in target)
                     if (!present.Contains(c)) { next.Add(c); present.Add(c); }
 
-                if (!WriteLinesAtomic(next)) return false;
-                Reload(); // 下次访问按新文件重载
-                return true;
+                return next.SequenceEqual(raw) || SaveEdit(snapshot, next, null);
             }
         }
 
@@ -573,13 +635,22 @@ namespace ChinaClock
 
         internal static bool ApplySyncChanges(AgendaSyncSnapshot snapshot, List<string> remove, List<string> add)
         {
+            bool changed;
+            ApplySyncChanges(snapshot, remove, add, null, out changed);
+            return changed;
+        }
+
+        // Publish provider state and verified reminder times with the local commit.
+        // The callback only performs local file operations.
+        internal static void ApplySyncChanges(AgendaSyncSnapshot snapshot, List<string> remove, List<string> add,
+            Func<AgendaSyncSnapshot, bool> publish, out bool changed)
+        {
+            changed = false;
             bool acquired;
             using (TryAcquireFileLock(out acquired))
             {
                 if (!acquired) throw new IOException("日程文件正在使用，请稍后重试。");
-                snapshot.VerifyCurrent();
                 string[] raw = snapshot.Lines;
-                if (remove.Count == 0 && add.Count == 0) return false;
                 var drop = new HashSet<string>(remove, StringComparer.Ordinal);
                 var seen = new HashSet<string>(StringComparer.Ordinal);
                 var next = new List<string>();
@@ -592,10 +663,27 @@ namespace ChinaClock
                 }
                 foreach (string line in add)
                     if (seen.Add(line)) next.Add(line);
-                if (next.SequenceEqual(raw)) return false;
-                if (!WriteLinesAtomic(next)) throw new IOException("未能写入日程文件。");
-                Reload();
-                return true;
+                lock (CacheGate)
+                {
+                    snapshot.VerifyCurrent();
+                    AgendaSyncSnapshot committed = snapshot;
+                    bool timesChanged = false;
+                    try
+                    {
+                        if (!next.SequenceEqual(raw))
+                        {
+                            if (!WriteLinesAtomic(next)) throw new IOException("未能写入日程文件。");
+                            changed = true;
+                            committed = AgendaReminderTimes.CaptureWrite(next);
+                            if (committed == null) throw new IOException("同步写入后日程文件被其他程序修改。");
+                        }
+                        if (publish != null) timesChanged = publish(committed);
+                    }
+                    finally
+                    {
+                        if (changed || timesChanged) RecordChange(committed == null ? null : committed.FileVersion);
+                    }
+                }
             }
         }
 
@@ -677,19 +765,61 @@ namespace ChinaClock
             using (IDisposable lk = TryAcquireFileLock(out acquired))
             {
                 if (!acquired) return "agenda.txt 被其他写入方占用，未能获取写锁，未保存。";
-                List<string> raw;
-                try { raw = new List<string>(File.ReadAllLines(FilePath)); }
+                AgendaSyncSnapshot snapshot;
+                try { snapshot = ReadForEditing(); }
                 catch (Exception ex) { return "读取日程文件失败，未保存：" + ex.Message; }
+                var raw = new List<string>(snapshot.Lines);
 
                 // 用户已确认过冲突（或无冲突）：二次合并遇到新冲突按追加处理，不再弹窗
                 List<string> conflicts;
                 List<string> next = MergeManagerEdits(raw, edits, out conflicts);
-                if (!WriteLinesAtomic(next)) return "写盘失败，原文件未改动。";
-                AgendaEditEvidence.RecordManagerEdits(binding, raw, next, edits);
-                Reload(); // 下次访问按新文件重载
-                return null;
+                var changedRows = ChangedManagerRows(raw, edits);
+                if (changedRows.Count == 0 && next.SequenceEqual(raw)) return null;
+                return SaveEdit(snapshot, next, changedRows,
+                    written => AgendaEditEvidence.RecordManagerEdits(binding, raw, next, edits, written))
+                    ? null : "写盘失败，原文件未改动。";
             }
         }
+
+        private static HashSet<string> ChangedManagerRows(List<string> raw, List<ManagerEdit> edits)
+        {
+            var changed = new HashSet<string>(StringComparer.Ordinal);
+            if (edits == null || edits.Count == 0) return changed;
+            var existing = new HashSet<string>(raw.Select(line => line.Trim()), StringComparer.Ordinal);
+            foreach (ManagerEdit edit in edits)
+                if (edit != null && edit.OrigLine != null && existing.Contains(edit.OrigLine)
+                    && (edit.Item == null || BuildLine(edit.Item) != edit.OrigLine))
+                    changed.Add(CanonicalLine(edit.OrigLine));
+            return changed;
+        }
+
+        private static AgendaSyncSnapshot ReadForEditing()
+        {
+            AgendaSyncSnapshot snapshot = AgendaSyncSnapshot.Read();
+            if (!snapshot.Exists) throw new FileNotFoundException("未找到日程文件。", FilePath);
+            return snapshot;
+        }
+
+        private static bool SaveEdit(AgendaSyncSnapshot before, List<string> next, HashSet<string> changedRows,
+            Action<AgendaSyncSnapshot> recordManagerEdits = null)
+        {
+            lock (CacheGate)
+            {
+                try { before.VerifyCurrent(); }
+                catch (Exception ex) { _loadError = ex.Message; return false; }
+                if (!WriteLinesAtomic(next)) return false;
+                AgendaSyncSnapshot written = null;
+                try
+                {
+                    written = AgendaReminderTimes.CaptureWrite(next);
+                    if (written != null && recordManagerEdits != null) recordManagerEdits(written);
+                    AgendaReminderTimes.Preserve(before, written, AgendaReminderSource.Current(), MainClock.Zone.Id, changedRows);
+                }
+                finally { RecordChange(written == null ? null : written.FileVersion); }
+                return true;
+            }
+        }
+
 
         // 供 UI 注入的冲突确认回调（避免存储层依赖 WinForms）：返回 true=继续（冲突行按新增追加）
         internal static Func<List<string>, bool> _confirmManagerConflict;
@@ -803,7 +933,6 @@ namespace ChinaClock
                 }
                 catch (PlatformNotSupportedException) { FallBackCopy(tmp, bak); }
                 catch (IOException) { FallBackCopy(tmp, bak); }
-                try { _lastSeenWrite = File.GetLastWriteTimeUtc(FilePath); } catch { } // 自写后不必触发外部变更重读
                 return true;
             }
             catch { return false; }

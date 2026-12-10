@@ -252,6 +252,7 @@ namespace ChinaClock
                     {
                         string recovery = ReplaceFiles(sections, new[] { Settings.FilePath, CalendarData.OverrideFilePath, AgendaStore.FilePath }, preview);
                         Settings.LoadLines(settings);
+                        AgendaStore.RecordRestore();
                         return recovery;
                     }
                 }

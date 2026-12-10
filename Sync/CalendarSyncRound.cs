@@ -20,6 +20,7 @@ namespace ChinaClock
     {
         public string Line;
         public string Revision;
+        public DateTime? StartUtc;
         public bool CanUpdate;
         public bool CanDelete;
     }
@@ -161,8 +162,15 @@ namespace ChinaClock
             else current = remote;
 
             if (requireWriteContext != null) requireWriteContext();
-            localChanged = AgendaStore.ApplySyncChanges(snapshot, plan.RemoveLocal, plan.AddLocal);
-            CalendarSyncState.Write(statePath, binding, current, context);
+            Dictionary<string, CalendarSyncEntry> committed = current;
+            var starts = committed.Values.Where(row => row.Line.Length != 0 && row.StartUtc.HasValue)
+                .Select(row => new KeyValuePair<string, DateTime>(row.Line, row.StartUtc.Value));
+            AgendaStore.ApplySyncChanges(snapshot, plan.RemoveLocal, plan.AddLocal, agenda =>
+            {
+                CalendarSyncState.Write(statePath, binding, committed, context);
+                return context.Length != 0 && AgendaReminderTimes.Publish(agenda,
+                    AgendaReminderSource.CalDav(binding, statePath), context, starts);
+            }, out localChanged);
             return "已同步，上载 " + uploaded + " 条，更新 " + (touched.Count - uploaded) + " 条，导入 "
                 + plan.AddLocal.Count + " 条，删除 " + plan.DeleteIds.Count + " 条远端日程。";
         }

@@ -837,7 +837,6 @@ namespace ChinaClock
                                 return;
                             }
                             CalendarData.ReloadOverrides();
-                            AgendaStore.Reload();
                             CalDavSync.Initialize();
                             if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
                             Retheme();

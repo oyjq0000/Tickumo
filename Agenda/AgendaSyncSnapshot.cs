@@ -12,14 +12,16 @@ namespace ChinaClock
     internal sealed class AgendaSyncSnapshot
     {
         private readonly byte[] _bytes;
-        internal readonly long LastWriteUtcTicks;
+        internal readonly string FileVersion;
+        internal readonly bool HasVerifiedIdentity;
         internal readonly string[] Lines;
         internal bool Exists { get { return _bytes != null; } }
 
-        private AgendaSyncSnapshot(byte[] bytes, long stamp)
+        private AgendaSyncSnapshot(byte[] bytes, string version, bool verified)
         {
             _bytes = bytes;
-            LastWriteUtcTicks = stamp;
+            FileVersion = version;
+            HasVerifiedIdentity = verified;
             var lines = new List<string>();
             using (var reader = new StringReader(LocalDataFile.ReadText(bytes)))
             {
@@ -36,8 +38,25 @@ namespace ChinaClock
             {
                 using (var file = Open(path)) return Read(file, path);
             }
-            catch (FileNotFoundException) { return new AgendaSyncSnapshot(null, 0); }
-            catch (DirectoryNotFoundException) { return new AgendaSyncSnapshot(null, 0); }
+            catch (FileNotFoundException) { return new AgendaSyncSnapshot(null, "missing", false); }
+            catch (DirectoryNotFoundException) { return new AgendaSyncSnapshot(null, "missing", false); }
+        }
+
+        // The periodic external-change check reads handle metadata without loading agenda contents.
+        internal static string ReadFileVersion()
+        {
+            string path = AgendaStore.FilePath;
+            try
+            {
+                using (var file = new FileStream(path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete, 1))
+                {
+                    bool verified;
+                    return AgendaFileIdentity.Read(file, path, out verified);
+                }
+            }
+            catch (FileNotFoundException) { return "missing"; }
+            catch (DirectoryNotFoundException) { return "missing"; }
         }
 
         private static FileStream Open(string path)
@@ -50,7 +69,9 @@ namespace ChinaClock
             using (var buffer = new MemoryStream(checked((int)file.Length)))
             {
                 file.CopyTo(buffer);
-                return new AgendaSyncSnapshot(buffer.ToArray(), File.GetLastWriteTimeUtc(path).Ticks);
+                bool verified;
+                string version = AgendaFileIdentity.Read(file, path, out verified);
+                return new AgendaSyncSnapshot(buffer.ToArray(), version, verified);
             }
         }
 
@@ -60,14 +81,18 @@ namespace ChinaClock
             {
                 if (!Exists) return "missing";
                 using (var sha = SHA256.Create())
-                    return LastWriteUtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":"
-                        + BitConverter.ToString(sha.ComputeHash(_bytes)).Replace("-", "");
+                    return FileVersion + ":" + BitConverter.ToString(sha.ComputeHash(_bytes)).Replace("-", "");
             }
         }
 
         internal void VerifyCurrent()
         {
             Verify(Read());
+        }
+
+        internal bool MatchesBytes(byte[] bytes)
+        {
+            return Exists && _bytes.SequenceEqual(bytes);
         }
 
         // Hold the inspected file against writes/replacement while sending DELETE.
@@ -86,7 +111,7 @@ namespace ChinaClock
 
         private void Verify(AgendaSyncSnapshot current)
         {
-            if (current.Exists != Exists || current.LastWriteUtcTicks != LastWriteUtcTicks
+            if (current.Exists != Exists || current.FileVersion != FileVersion
                 || (Exists && !_bytes.SequenceEqual(current._bytes)))
                 throw new InvalidOperationException("日程文件在同步期间被修改，稍后会重新对账。");
         }

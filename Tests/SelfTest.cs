@@ -1257,6 +1257,7 @@ namespace ChinaClock
             };
             FileAuditTests.Run(report);
             UiAuditTests.Run(report);
+            ReminderAuditTests.Run(report);
 
             lines.Add(fails == 0 ? "RESULT: ALL PASS (" + lines.Count + " checks)" : "RESULT: " + fails + " FAILURES");
             string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "selftest-result.txt");

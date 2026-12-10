@@ -38,42 +38,42 @@ namespace ChinaClock
             DateTime newYear = new DateTime(2027, 1, 1);
             var notices = new List<string>();
             ReminderSchedule scheduler = ForDay(newYear, notices, "2027-01-01|00:05 元旦值班");
-            scheduler.Check(Utc(2026, 12, 31, 15, 54), china, 10, false);
+            scheduler.Check(Utc(2026, 12, 31, 15, 54), china, 10);
             bool quiet = notices.Count == 0;
-            scheduler.Check(Utc(2026, 12, 31, 15, 55), china, 10, false);
+            scheduler.Check(Utc(2026, 12, 31, 15, 55), china, 10);
             bool early = notices.Count == 1 && notices[0] == "即将开始 00:05|00:05 元旦值班";
-            scheduler.Check(Utc(2026, 12, 31, 16, 0), china, 10, false);
-            scheduler.Check(Utc(2026, 12, 31, 16, 5), china, 10, false);
+            scheduler.Check(Utc(2026, 12, 31, 16, 0), china, 10);
+            scheduler.Check(Utc(2026, 12, 31, 16, 5), china, 10);
             check("B04 23:55 提醒次年 00:05，午夜后不重复", quiet && early && notices.Count == 1, string.Join(", ", notices));
 
             notices.Clear();
             scheduler = ForDay(newYear.AddDays(-1), notices, "2026-12-31|23:58 休眠期间到点");
-            scheduler.Check(Utc(2026, 12, 31, 15, 57), china, 0, false);
+            scheduler.Check(Utc(2026, 12, 31, 15, 57), china, 0);
             quiet = notices.Count == 0;
-            scheduler.Check(Utc(2026, 12, 31, 16, 20), china, 0, false);
-            scheduler.Check(Utc(2026, 12, 31, 16, 21), china, 0, false);
+            scheduler.Check(Utc(2026, 12, 31, 16, 20), china, 0);
+            scheduler.Check(Utc(2026, 12, 31, 16, 21), china, 0);
             check("B04 模拟休眠跨日跳时，补发上一日到点提醒一次",
                 quiet && notices.Count == 1 && notices[0] == "日程提醒|休眠期间到点", string.Join(", ", notices));
 
             notices.Clear();
             scheduler = ForDay(new DateTime(2028, 2, 29), notices, "每年 02-29|0:05 闰日");
-            scheduler.Check(Utc(2028, 2, 28, 15, 55), china, 10, false);
+            scheduler.Check(Utc(2028, 2, 28, 15, 55), china, 10);
             check("B04 闰日重复日程提前跨午夜，兼容一位数小时",
                 notices.Count == 1 && notices[0] == "即将开始 0:05|0:05 闰日", string.Join(", ", notices));
 
             TimeZoneInfo pacific = TimeZoneInfo.FindSystemTimeZoneById("Pacific Standard Time");
             notices.Clear();
             scheduler = ForDay(new DateTime(2027, 3, 14), notices, "2027-03-14|03:05 夏令时");
-            scheduler.Check(Utc(2027, 3, 14, 9, 54), pacific, 10, false);
+            scheduler.Check(Utc(2027, 3, 14, 9, 54), pacific, 10);
             quiet = notices.Count == 0;
-            scheduler.Check(Utc(2027, 3, 14, 9, 55), pacific, 10, false);
+            scheduler.Check(Utc(2027, 3, 14, 9, 55), pacific, 10);
             check("B04 夏令时跳过一小时仍按实际提前 10 分钟",
                 quiet && notices.Count == 1 && notices[0] == "即将开始 03:05|03:05 夏令时", string.Join(", ", notices));
 
             notices.Clear();
             scheduler = ForDay(new DateTime(2027, 11, 7), notices, "2027-11-07|01:30 重叠时刻");
-            scheduler.Check(Utc(2027, 11, 7, 8, 20), pacific, 10, false);
-            scheduler.Check(Utc(2027, 11, 7, 9, 20), pacific, 10, false);
+            scheduler.Check(Utc(2027, 11, 7, 8, 20), pacific, 10);
+            scheduler.Check(Utc(2027, 11, 7, 9, 20), pacific, 10);
             check("B04 夏令时回拨后，同一日程只在第一次 01:30 前提醒",
                 notices.Count == 1 && notices[0] == "即将开始 01:30|01:30 重叠时刻", string.Join(", ", notices));
 
@@ -88,8 +88,8 @@ namespace ChinaClock
                 advanceReads++;
                 return new List<AgendaItem> { new AgendaItem { Date = d.AddDays(3), AdvanceDays = 3, Text = "复诊" } };
             }, (title, text) => notices.Add(title + "|" + text));
-            scheduler.Check(Utc(2027, 1, 1, 1, 0), china, 10, false);
-            scheduler.Check(Utc(2027, 1, 1, 1, 1), china, 10, false);
+            scheduler.Check(Utc(2027, 1, 1, 1, 0), china, 10);
+            scheduler.Check(Utc(2027, 1, 1, 1, 1), china, 10);
             check("B04 全天与按天提前提醒分别触发，稳定日程复用当天读取",
                 dayReads == 1 && advanceReads == 1 && notices.Count == 2
                 && notices[0] == "今日日程 1 项|全天值班" && notices[1] == "提前提醒|（3 天后）复诊",
