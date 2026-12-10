@@ -281,10 +281,12 @@ internal static class Program
         // 读取并解析全部条目（文件顺序；坏行跳过计数而非整体失败——学 mcp-calendar）
         public static List<Item> LoadAll()
         {
+            return ParseLines(ReadRawLines());
+        }
+
+        public static List<Item> ParseLines(IEnumerable<string> raw)
+        {
             var list = new List<Item>();
-            string[] raw;
-            try { raw = File.ReadAllLines(AgendaPath()); }
-            catch { return list; } // 文件不存在/被占用 → 空集（读侧永远可用）
             var seen = new HashSet<string>();
             int seq = 0;
             foreach (string r in raw)
@@ -484,18 +486,20 @@ internal static class Program
         // 当成空文件去覆盖真实数据）。失败返回 null
         public static List<string> TryReadRawLines(out bool exists, out string error)
         {
-            exists = File.Exists(AgendaPath());
+            exists = true;
             error = null;
-            if (!exists) return new List<string>();
             try { return new List<string>(File.ReadAllLines(AgendaPath())); }
+            catch (FileNotFoundException) { exists = false; return new List<string>(); }
+            catch (DirectoryNotFoundException) { exists = false; return new List<string>(); }
             catch (Exception ex) { error = ex.Message; return null; }
         }
 
-        // 兼容旧调用：读侧（不写盘）失败时按空集展示，读侧永远可用
         public static List<string> ReadRawLines()
         {
             bool exists; string err;
-            return TryReadRawLines(out exists, out err) ?? new List<string>();
+            List<string> lines = TryReadRawLines(out exists, out err);
+            if (lines == null) throw new IOException("读取 agenda.txt 失败，请检查文件占用或权限后重试：" + err);
+            return lines;
         }
 
         public static IDisposable TryAcquireFileLock(out bool acquired)
@@ -1120,7 +1124,7 @@ internal static class Program
                 return hits;
             }
             // query：在解析后的条目里按内容找（含倒数日）
-            List<AgendaCore.Item> items = AgendaCore.LoadAll();
+            List<AgendaCore.Item> items = AgendaCore.ParseLines(raw);
             string q = query.Trim();
             List<AgendaCore.Item> cand = items.FindAll(delegate(AgendaCore.Item it2) { return it2.Text.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0; });
             if (cand.Count == 0) { err = "无匹配日程：\"" + q + "\"。"; return null; }
@@ -1163,9 +1167,12 @@ internal static class Program
             {
                 if (!lockOk) { err = true; return "agenda.txt 正被其他写入方占用，本次操作未执行，请稍后重试。"; }
 
+                bool exists; string readErr;
+                List<string> raw = AgendaCore.TryReadRawLines(out exists, out readErr);
+                if (raw == null) { err = true; return "读取 agenda.txt 失败，未写入：" + readErr; }
                 // 语义去重（别名/补位差异视为同一条）
                 string id = AgendaCore.Identity(it);
-                foreach (AgendaCore.Item old in AgendaCore.LoadAll())
+                foreach (AgendaCore.Item old in AgendaCore.ParseLines(raw))
                 {
                     if (AgendaCore.Identity(old) == id)
                     {
@@ -1177,10 +1184,6 @@ internal static class Program
 
                 if (dry) return "dry_run 预览（未写入）：\n行：" + line + "\nref=" + line;
 
-                // 审查 T02：读取失败 ≠ 空文件——中止写入而不是拿表头覆盖真实数据
-                bool exists; string readErr;
-                List<string> raw = AgendaCore.TryReadRawLines(out exists, out readErr);
-                if (raw == null) { err = true; return "读取 agenda.txt 失败，未写入：" + readErr; }
                 bool fresh = !exists;
                 if (fresh) raw.AddRange(AgendaCore.FreshFileHeader);
                 raw.Add(line);
@@ -1269,7 +1272,7 @@ internal static class Program
 
                 // 与“其他”条目的语义去重（自己除外）
                 string id = AgendaCore.Identity(it);
-                foreach (AgendaCore.Item other in AgendaCore.LoadAll())
+                foreach (AgendaCore.Item other in AgendaCore.ParseLines(raw))
                 {
                     if (other.Raw == oldLine) continue;
                     if (AgendaCore.Identity(other) == id)
@@ -1471,6 +1474,8 @@ internal static class Program
                 && AgendaCore.ReadRawLines().Contains("# 日程备忘"), "");
             string tmp2 = tmp + "-fresh";
             Environment.SetEnvironmentVariable("CHINA_CLOCK_DATA_DIR", tmp2);
+            var emptyRead = (Dictionary<string, object>)AgendaTools.Call(Multi("name", "agenda_list"));
+            Check(ref fails, "日程文件缺失时查询仍成功", !(bool)emptyRead["isError"], "");
             string w18 = AgendaTools.CallText("agenda_add", Multi("date", "2027-07-01", "text", "首条"));
             List<string> freshLines = AgendaCore.ReadRawLines();
             Check(ref fails, "缺文件自动新建带表头", w18.Contains("已按格式规范新建")
@@ -1515,6 +1520,15 @@ internal static class Program
                     Check(ref fails, "读取失败返回 null 而非空集", locked == null && ex2 && !string.IsNullOrEmpty(err2), err2 ?? "(no err)");
                     string addOut = AgendaTools.CallText("agenda_add", Multi("date", "2027-01-01", "text", "不该写入"));
                     Check(ref fails, "读取失败时 add 中止不落盘", addOut.Contains("未写入"), addOut);
+                    foreach (string name in new[] { "agenda_list", "agenda_search", "agenda_next" })
+                    {
+                        Dictionary<string, object> call = Multi("name", name, "arguments", Obj("query", "站会"));
+                        var result = (Dictionary<string, object>)AgendaTools.Call(call);
+                        var content = (List<object>)result["content"];
+                        string message = Json.Str((Dictionary<string, object>)content[0], "text");
+                        Check(ref fails, name + " 读取失败时返回 isError", (bool)result["isError"]
+                            && message.Contains("读取 agenda.txt 失败"), message);
+                    }
                 }
                 List<string> afterLock = new List<string>(File.ReadAllLines(Path.Combine(tmp3, "agenda.txt")));
                 Check(ref fails, "锁定解除后文件未被破坏", afterLock.Contains("2026-12-01|站会") && !afterLock.Contains("2027-01-01|不该写入"), "");
