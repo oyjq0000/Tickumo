@@ -28,10 +28,12 @@ namespace ChinaClock
     {
         public readonly string Approval;
 
-        public CalendarDeleteGuardException(string approval, int local, int remote, bool invalidRows)
-            : base("已暂停删除（本地移除 " + local + " 条，远端删除 " + remote + " 条）。"
+        public CalendarDeleteGuardException(string approval, int local, int remote, bool invalidRows, bool empty, bool stale)
+            : base((stale ? "同步范围已变化，先前确认已失效。" : "")
+                + "已暂停同步（本地移除 " + local + " 条，远端删除 " + remote + " 条）。"
+                + (empty ? "本地没有可同步的日程。" : "")
                 + (invalidRows ? "本地日程有无法解析的行，请先核对。"
-                    : "请核对两端日程后重试。"))
+                    : "请核对两端日程后确认。"))
         {
             Approval = approval;
         }
@@ -45,12 +47,13 @@ namespace ChinaClock
         {
             localChanged = false;
             current = null;
-            string[] raw = File.ReadAllLines(AgendaStore.FilePath);
+            AgendaSyncSnapshot snapshot = AgendaSyncSnapshot.Read();
+            if (!snapshot.Exists) throw new InvalidOperationException("未找到本地日程文件，已暂停同步。");
+            string[] raw = snapshot.Lines;
             List<string> local = AgendaStore.CanonicalLines(AgendaStore.FilterLines(raw));
             Dictionary<string, CalendarSyncEntry> previous = CalendarSyncState.Read(statePath, binding, context);
             Dictionary<string, CalendarSyncEntry> remote = adapter.Read();
-            var baseline = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var row in previous) baseline.Add(row.Key, row.Value.Line);
+            var baseline = previous.ToDictionary(row => row.Key, row => row.Value.Line, StringComparer.Ordinal);
             var input = new List<CalendarReconciler.RemoteEvent>();
             foreach (var row in remote)
             {
@@ -105,20 +108,15 @@ namespace ChinaClock
                 string text = line.Trim();
                 return text.Length > 0 && !text.StartsWith("#", StringComparison.Ordinal) && AgendaStore.ParseLine(text) == null;
             });
-            if (plan.GuardTripped || invalidRows)
+            var localSet = new HashSet<string>(local, StringComparer.Ordinal);
+            bool hasEligibleLocal = writes.Count > 0 || previous.Values.Any(row => localSet.Contains(row.Line))
+                || remote.Values.Any(row => localSet.Contains(row.Line));
+            if (CalendarDeleteApproval.Require(snapshot, binding, context, baseline,
+                previous.ToDictionary(row => row.Key, row => row.Value.Revision, StringComparer.Ordinal),
+                remote.ToDictionary(row => row.Key, row => row.Value.Line, StringComparer.Ordinal),
+                remote.ToDictionary(row => row.Key, row => row.Value.Revision, StringComparer.Ordinal),
+                plan, hasEligibleLocal, invalidRows, approval))
             {
-                var evidence = new List<string> { binding };
-                evidence.AddRange(raw);
-                foreach (string id in remote.Keys.OrderBy(id => id, StringComparer.Ordinal))
-                {
-                    evidence.Add(id);
-                    evidence.Add(remote[id].Revision);
-                }
-                evidence.AddRange(plan.DeleteIds.OrderBy(id => id, StringComparer.Ordinal));
-                evidence.AddRange(plan.RemoveLocal.OrderBy(row => row, StringComparer.Ordinal));
-                string fingerprint = CalendarSyncState.Fingerprint(evidence);
-                if (approval != fingerprint)
-                    throw new CalendarDeleteGuardException(fingerprint, plan.RemoveLocal.Count, plan.DeleteIds.Count, invalidRows);
                 if (!Matches(adapter.Read(), remote))
                     throw new InvalidOperationException("两次远端列表有差异，已暂停删除，请重新同步。");
             }
@@ -130,7 +128,7 @@ namespace ChinaClock
 
             if (writes.Count > 0 || plan.DeleteIds.Count > 0)
             {
-                AgendaStore.VerifySyncSnapshot(raw);
+                snapshot.VerifyCurrent();
                 foreach (Action write in writes)
                 {
                     if (requireWriteContext != null) requireWriteContext();
@@ -142,7 +140,7 @@ namespace ChinaClock
                     using (AgendaStore.TryAcquireFileLock(out held))
                     {
                         if (!held) throw new IOException("日程文件正在使用，请稍后重试。");
-                        AgendaStore.VerifySyncSnapshot(raw);
+                        using (snapshot.VerifyAndHold())
                         foreach (string id in plan.DeleteIds)
                         {
                             if (requireWriteContext != null) requireWriteContext();
@@ -163,7 +161,7 @@ namespace ChinaClock
             else current = remote;
 
             if (requireWriteContext != null) requireWriteContext();
-            localChanged = AgendaStore.ApplySyncChanges(raw, plan.RemoveLocal, plan.AddLocal);
+            localChanged = AgendaStore.ApplySyncChanges(snapshot, plan.RemoveLocal, plan.AddLocal);
             CalendarSyncState.Write(statePath, binding, current, context);
             return "已同步，上载 " + uploaded + " 条，更新 " + (touched.Count - uploaded) + " 条，导入 "
                 + plan.AddLocal.Count + " 条，删除 " + plan.DeleteIds.Count + " 条远端日程。";

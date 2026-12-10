@@ -9,6 +9,15 @@ namespace ChinaClock
         internal const string RestorePaused = "恢复备份后已暂停双向同步。请核对两端日程，再在同步设置中确认恢复。";
         internal const string ResumePrompt = "恢复双向同步后，备份中的本地日程将按原规则与远端对账，可能产生更新或删除。请核对两端日程。";
         internal static bool WritesPaused { get { return Settings.CalendarSyncPausedAfterRestore; } }
+        internal static string FeishuBinding
+        {
+            get
+            {
+                string appId = Settings.FeishuAppId, calendarId = Settings.FeishuCalId;
+                return appId.Length == 0 || calendarId.Length == 0 ? ""
+                    : CalendarSyncState.Fingerprint(new[] { "feishu", appId, calendarId });
+            }
+        }
 
         // A hand-edited/imported INI that enables both falls back to Feishu.
         internal static bool UseCalDavWriter { get { return Settings.CalDav.Writes && !Settings.FeishuEnabled; } }
@@ -26,14 +35,19 @@ namespace ChinaClock
             }
         }
 
-        internal static bool SetFeishuAutomatic(bool enabled)
+        internal static bool SetFeishuAutomatic(bool enabled, out string failure)
         {
+            lock (WriteGate)
             lock (SelectionGate)
             {
-                if (enabled && Settings.CalDav.Writes) return false;
+                failure = null;
+                if (enabled && Settings.CalDav.Writes) { failure = CalDavActive; return false; }
+                bool previous = Settings.FeishuEnabled;
                 Settings.FeishuEnabled = enabled;
-                Settings.Save();
-                return true;
+                if (Settings.TrySave()) return true;
+                Settings.FeishuEnabled = previous;
+                failure = "无法保存飞书自动同步设置，请检查 settings.ini 后重试。";
+                return false;
             }
         }
 

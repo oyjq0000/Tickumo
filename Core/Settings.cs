@@ -90,12 +90,17 @@ namespace ChinaClock
         private static void LoadMissingFile()
         {
             ResetPanelPosition();
+            ResetFeishu();
+            FeishuApi.InvalidateToken();
             CalDav = CalDavProfile.Empty;
+            CalendarSyncPausedAfterRestore = false;
         }
 
         internal static void LoadLines(IEnumerable<string> lines)
         {
             ResetPanelPosition();
+            string oldAppId = FeishuAppId, oldSecret = FeishuSecretEnc;
+            ResetFeishu();
             CalendarSyncPausedAfterRestore = false;
             var calDav = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (string raw in lines)
@@ -108,7 +113,16 @@ namespace ChinaClock
             }
             CalDavProfile loaded = CalDavProfile.Load(calDav);
             if (!CalDav.SameAs(loaded)) CalDav = loaded;
+            if (FeishuAppId != oldAppId || FeishuSecretEnc != oldSecret) FeishuApi.InvalidateToken();
             FinishLoad();
+        }
+
+        private static void ResetFeishu()
+        {
+            FeishuEnabled = false;
+            FeishuAppId = FeishuSecretEnc = FeishuCalId = FeishuOpenId = FeishuLastSync = "";
+            FeishuLastError = FeishuLastErrorAt = FeishuLastErrorKind = "";
+            FeishuPollMinutes = 10;
         }
 
         // Z1：settings.ini 单行解析（Load 的循环体提出来，--selftest 可直接喂键值，
@@ -175,10 +189,11 @@ namespace ChinaClock
         {
             get
             {
-                if (FeishuSecretEnc.Length == 0) return "";
-                if (_secretCacheFrom == FeishuSecretEnc && _secretCache != null) return _secretCache;
-                _secretCache = DpCred.Unprotect(FeishuSecretEnc);
-                _secretCacheFrom = FeishuSecretEnc;
+                string encrypted = FeishuSecretEnc;
+                if (encrypted.Length == 0) return "";
+                if (_secretCacheFrom == encrypted && _secretCache != null) return _secretCache;
+                _secretCache = DpCred.Unprotect(encrypted);
+                _secretCacheFrom = encrypted;
                 return _secretCache;
             }
         }

@@ -181,12 +181,52 @@ namespace ChinaClock
                 service.ClearEvents();
                 WriteAgenda(new string[0]);
 
+                TestEmptyAgendaGuard(service, client, calendar, directory, report);
                 TestWriterZone(service, client, calendar, report);
                 TestSubscription(service, client, calendar, report);
                 TestTimeZones(report);
                 TestFutureYearly(report);
                 service.VerifyHealthy();
             }
+        }
+
+        private static void TestEmptyAgendaGuard(DavFixture service, CalDavClient client, CalDavCalendar calendar,
+            string directory, List<string> report)
+        {
+            string state = Path.Combine(directory, "empty-agenda-guard-state.txt");
+            const string row = "2030-06-08|最后一条";
+            File.WriteAllLines(AgendaStore.FilePath, new[] { row });
+            Func<string, Dictionary<string, CalendarSyncEntry>> sync = approval =>
+            {
+                bool changed;
+                Dictionary<string, CalendarSyncEntry> current;
+                CalendarSyncRound.Run(new CalDavAdapter(client, calendar.Url, TimeZoneInfo.Utc), state, "fixture-guard",
+                    approval, out changed, out current, "UTC");
+                return current;
+            };
+            string id = sync(null).Single().Key;
+            byte[] baseline = File.ReadAllBytes(state);
+            int writes = service.WriteCount;
+            File.Delete(AgendaStore.FilePath);
+            Expect<InvalidOperationException>(() => sync(null));
+            File.WriteAllBytes(AgendaStore.FilePath, new byte[0]);
+            var guard = Expect<CalendarDeleteGuardException>(() => sync(null));
+            File.WriteAllText(AgendaStore.FilePath, "", Encoding.UTF8);
+            var refreshed = Expect<CalendarDeleteGuardException>(() => sync(guard.Approval));
+            string href = client.ReadAll(calendar.Url).Single().Href;
+            string file = href.Substring(href.LastIndexOf('/') + 1);
+            service.SetEvent(file, service.GetEvent(file).Replace("END:VEVENT", "DESCRIPTION:Added note\r\nEND:VEVENT"));
+            var remote = Expect<CalendarDeleteGuardException>(() => sync(refreshed.Approval));
+            Check(report, "CalDAV 缺少日程及字节、远端 ETag 变化不动映射，旧确认无法删除",
+                guard.Approval != refreshed.Approval && refreshed.Approval != remote.Approval
+                && service.WriteCount == writes && baseline.SequenceEqual(File.ReadAllBytes(state)));
+            File.WriteAllLines(AgendaStore.FilePath, new[] { row });
+            sync(null);
+            Check(report, "CalDAV 过期确认失效后原日程及远端属性仍保留",
+                service.WriteCount == writes && ICalendar.Parse(service.GetEvent(file), TimeZoneInfo.Utc).Uid == id
+                && service.GetEvent(file).Contains("DESCRIPTION:Added note"));
+            service.ClearEvents();
+            WriteAgenda(new string[0]);
         }
 
         private static void TestTimeZones(List<string> report)
@@ -206,8 +246,9 @@ namespace ChinaClock
             string originalZone = Settings.MainTzId;
             var zoneProfile = new CalDavProfile(service.Endpoint, Account, DpCred.Protect(Password),
                 service.Subscription, calendar.Url, "China Standard Time");
-            Settings.MainTzId = "UTC";
+            Settings.MainTzId = "China Standard Time";
             zoneProfile = CalDavSync.SaveProfile(zoneProfile);
+            Settings.MainTzId = "UTC";
             const string pending = "2030-05-09|10:00 固定时区";
             WriteAgenda(new[] { pending });
             int writes = service.WriteCount;
@@ -233,6 +274,18 @@ namespace ChinaClock
             Check(report, "恢复绑定时区并确认恢复后，上传时刻与刻豆提醒一致",
                 item.Body.Contains("DTSTART:20300509T020000Z") && AgendaEquals(pending) && !CalendarSync.WritesPaused
                 && service.WriteCount == writes + 1);
+            CalDavSync.SaveProfile(new CalDavProfile(service.Endpoint, Account, zoneProfile.PasswordEnc, "", "", ""));
+            Settings.MainTzId = "Tokyo Standard Time";
+            var alternate = new CalDavProfile(service.Endpoint, Account, zoneProfile.PasswordEnc, "", service.Endpoint + "other/", "");
+            CalDavProfile tokyo = CalDavSync.SaveProfile(alternate);
+            Settings.Load();
+            bool newPin = Settings.CalDav.WriteZoneId == "Tokyo Standard Time" && CalDavSync.WriteBlock(Settings.CalDav) == null;
+            CalDavProfile beijing = CalDavSync.SaveProfile(zoneProfile);
+            Settings.MainTzId = "UTC";
+            CalDavProfile tokyoAgain = CalDavSync.SaveProfile(alternate);
+            Check(report, "相同账号首次绑定新日历采用东京，重新绑定分别恢复各自北京和东京时区",
+                newPin && tokyo.WriteZoneId == "Tokyo Standard Time" && beijing.WriteZoneId == "China Standard Time"
+                && tokyoAgain.WriteZoneId == "Tokyo Standard Time");
             service.ClearEvents();
             Settings.MainTzId = originalZone;
             WriteAgenda(new string[0]);
@@ -386,7 +439,7 @@ namespace ChinaClock
                             connection.ReceiveTimeout = connection.SendTimeout = 4000;
                             using (NetworkStream stream = connection.GetStream())
                             {
-                                Request request = Request.Read(stream);
+                                FixtureHttpRequest request = FixtureHttpRequest.Read(stream);
                                 lock (_gate) Handle(stream, request);
                             }
                         }
@@ -396,7 +449,7 @@ namespace ChinaClock
                 catch (Exception ex) { _error = ex; }
             }
 
-            private void Handle(NetworkStream stream, Request request)
+            private void Handle(NetworkStream stream, FixtureHttpRequest request)
             {
                 if (request.Header("Authorization") != Authorization)
                 {
@@ -425,7 +478,7 @@ namespace ChinaClock
                 }
             }
 
-            private void Change(NetworkStream stream, Request request)
+            private void Change(NetworkStream stream, FixtureHttpRequest request)
             {
                 if (_calendar == null || !request.Path.StartsWith(_calendar, StringComparison.Ordinal)) { Reply(stream, 403); return; }
                 CalDavResource existing;
@@ -481,7 +534,7 @@ namespace ChinaClock
                         new XElement(D + "privilege", new XElement(D + (write ? "write" : "read")))));
             }
 
-            private void Report(NetworkStream stream, Request request)
+            private void Report(NetworkStream stream, FixtureHttpRequest request)
             {
                 if (request.Path == Sub)
                 {
@@ -530,57 +583,6 @@ namespace ChinaClock
                     + body.Length.ToString(CultureInfo.InvariantCulture) + "\r\n" + extra + "\r\n");
                 stream.Write(header, 0, header.Length);
                 if (body.Length > 0) stream.Write(body, 0, body.Length);
-            }
-
-            private sealed class Request
-            {
-                public string Method, Path, Body;
-                private readonly Dictionary<string, string> _headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-                public string Header(string name)
-                {
-                    string value;
-                    return _headers.TryGetValue(name, out value) ? value : "";
-                }
-
-                public static Request Read(NetworkStream stream)
-                {
-                    var header = new List<byte>();
-                    int end = 0;
-                    do
-                    {
-                        int b = stream.ReadByte();
-                        if (b < 0 || header.Count >= 16384) throw new InvalidDataException("HTTP 请求头无效。");
-                        header.Add((byte)b);
-                        end = (end << 8) | b;
-                    } while (end != 0x0d0a0d0a);
-                    string[] lines = Encoding.ASCII.GetString(header.ToArray()).Split(new[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries);
-                    string[] start = lines[0].Split(' ');
-                    var request = new Request { Method = start[0], Path = start[1] };
-                    foreach (string line in lines.Skip(1))
-                    {
-                        int colon = line.IndexOf(':');
-                        request._headers.Add(line.Substring(0, colon), line.Substring(colon + 1).Trim());
-                    }
-                    if (string.Equals(request.Header("Expect"), "100-continue", StringComparison.OrdinalIgnoreCase))
-                    {
-                        byte[] ack = Encoding.ASCII.GetBytes("HTTP/1.1 100 Continue\r\n\r\n");
-                        stream.Write(ack, 0, ack.Length);
-                    }
-                    int length;
-                    int.TryParse(request.Header("Content-Length"), NumberStyles.None, CultureInfo.InvariantCulture, out length);
-                    if (length < 0 || length > 1048576) throw new InvalidDataException("HTTP 请求体超出限制。");
-                    byte[] body = new byte[length];
-                    int offset = 0;
-                    while (offset < length)
-                    {
-                        int count = stream.Read(body, offset, length - offset);
-                        if (count == 0) throw new EndOfStreamException();
-                        offset += count;
-                    }
-                    request.Body = Encoding.UTF8.GetString(body);
-                    return request;
-                }
             }
         }
     }

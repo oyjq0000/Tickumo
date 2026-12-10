@@ -571,19 +571,14 @@ namespace ChinaClock
             return set;
         }
 
-        internal static void VerifySyncSnapshot(string[] raw)
-        {
-            if (!File.ReadAllLines(FilePath).SequenceEqual(raw))
-                throw new InvalidOperationException("日程文件在同步期间被修改，稍后会重新对账。");
-        }
-
-        internal static bool ApplySyncChanges(string[] raw, List<string> remove, List<string> add)
+        internal static bool ApplySyncChanges(AgendaSyncSnapshot snapshot, List<string> remove, List<string> add)
         {
             bool acquired;
             using (TryAcquireFileLock(out acquired))
             {
                 if (!acquired) throw new IOException("日程文件正在使用，请稍后重试。");
-                VerifySyncSnapshot(raw);
+                snapshot.VerifyCurrent();
+                string[] raw = snapshot.Lines;
                 if (remove.Count == 0 && add.Count == 0) return false;
                 var drop = new HashSet<string>(remove, StringComparer.Ordinal);
                 var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -668,6 +663,8 @@ namespace ChinaClock
         // 2s 超时）；取锁后重读最新内容再合并——等待期间文件再变也按最新状态处理
         internal static string SaveManagerEdits(List<ManagerEdit> edits)
         {
+            string binding;
+            lock (CalendarSync.SelectionGate) { binding = CalendarSync.FeishuBinding; }
             List<string> peek;
             try { peek = new List<string>(File.ReadAllLines(FilePath)); }
             catch (Exception ex) { return "读取日程文件失败，未保存：" + ex.Message; }
@@ -688,6 +685,7 @@ namespace ChinaClock
                 List<string> conflicts;
                 List<string> next = MergeManagerEdits(raw, edits, out conflicts);
                 if (!WriteLinesAtomic(next)) return "写盘失败，原文件未改动。";
+                AgendaEditEvidence.RecordManagerEdits(binding, raw, next, edits);
                 Reload(); // 下次访问按新文件重载
                 return null;
             }

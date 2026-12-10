@@ -1,0 +1,88 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
+namespace ChinaClock
+{
+    // Only the structured editor knows whether it changed an existing row or
+    // removed one and added another. The sidecar is accepted solely for its own
+    // committed agenda version and calendar, and is safe to ignore when stale.
+    internal static class AgendaEditEvidence
+    {
+        private const string Header = "# Tickumo agenda edits v1";
+        private static readonly string PathName = Path.Combine(AgendaStore.DataDir, "agenda-sync-edits.txt");
+
+        internal static void RecordManagerEdits(string binding, IList<string> before, IList<string> after,
+            List<AgendaStore.ManagerEdit> edits)
+        {
+            if (binding.Length == 0 || edits == null || binding != CalendarSync.FeishuBinding) return;
+            try
+            {
+                var oldCounts = Counts(before);
+                var newCounts = Counts(after);
+                var touched = edits.Where(edit => edit != null && edit.OrigLine != null)
+                    .GroupBy(edit => AgendaStore.CanonicalLine(edit.OrigLine), StringComparer.Ordinal);
+                var candidates = new List<KeyValuePair<string, string>>();
+                foreach (var group in touched)
+                {
+                    if (group.Count() != 1) continue;
+                    AgendaStore.ManagerEdit edit = group.Single();
+                    if (edit.Item == null || !before.Any(row => row.Trim() == edit.OrigLine)) continue;
+                    string from = group.Key;
+                    string to = AgendaStore.CanonicalLine(AgendaStore.BuildLine(edit.Item));
+                    int n;
+                    if (from != to && oldCounts.TryGetValue(from, out n) && n == 1 && !newCounts.ContainsKey(from)
+                        && !oldCounts.ContainsKey(to) && newCounts.TryGetValue(to, out n) && n == 1)
+                        candidates.Add(new KeyValuePair<string, string>(from, to));
+                }
+                if (candidates.Count == 0) { LocalDataFile.DeleteTemp(PathName); return; }
+                AgendaSyncSnapshot written = AgendaSyncSnapshot.Read();
+                if (!written.Exists || !written.Lines.SequenceEqual(after)) return;
+                if (binding != CalendarSync.FeishuBinding) return;
+                var lines = new List<string> { Header, binding, written.Fingerprint };
+                foreach (var pair in candidates)
+                    lines.Add(Encode(pair.Key) + "\t" + Encode(pair.Value));
+                CalendarSyncState.WriteAtomic(PathName, lines);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (System.Text.DecoderFallbackException) { }
+        }
+
+        internal static Dictionary<string, string> Read(AgendaSyncSnapshot snapshot, string binding)
+        {
+            var edits = new Dictionary<string, string>(StringComparer.Ordinal);
+            try
+            {
+                string[] records = File.ReadAllLines(PathName, LocalDataFile.Utf8);
+                if (records.Length < 3 || records[0] != Header || records[1] != binding
+                    || records[2] != snapshot.Fingerprint) return edits;
+                var targets = new HashSet<string>(StringComparer.Ordinal);
+                for (int i = 3; i < records.Length; i++)
+                {
+                    string[] fields = records[i].Split('\t');
+                    if (fields.Length != 2) throw new FormatException();
+                    string from = Decode(fields[0]), to = Decode(fields[1]);
+                    if (AgendaStore.ParseLine(from) == null || AgendaStore.ParseLine(to) == null
+                        || edits.ContainsKey(from) || !targets.Add(to)) throw new FormatException();
+                    edits.Add(from, to);
+                }
+            }
+            catch (IOException) { edits.Clear(); }
+            catch (UnauthorizedAccessException) { edits.Clear(); }
+            catch (FormatException) { edits.Clear(); }
+            catch (System.Text.DecoderFallbackException) { edits.Clear(); }
+            return edits;
+        }
+
+        private static Dictionary<string, int> Counts(IEnumerable<string> rows)
+        {
+            return rows.Select(AgendaStore.CanonicalLine).GroupBy(row => row, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
+        }
+
+        private static string Encode(string line) { return Convert.ToBase64String(LocalDataFile.Utf8.GetBytes(line)); }
+        private static string Decode(string field) { return LocalDataFile.Utf8.GetString(Convert.FromBase64String(field)); }
+    }
+}

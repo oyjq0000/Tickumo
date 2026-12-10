@@ -74,15 +74,21 @@ namespace ChinaClock
             lock (CalendarSync.WriteGate)
             lock (CalendarSync.SelectionGate)
             {
-                if (profile.Writes && Settings.FeishuEnabled) throw new InvalidOperationException(CalendarSync.FeishuActive);
-                if (profile.Writes)
-                {
-                    string pinned = CalendarSyncState.ReadContext(profile.StatePath, profile.Binding(profile.WriteUrl));
-                    if (pinned.Length > 0 && pinned != profile.WriteZoneId)
-                        profile = new CalDavProfile(profile.Endpoint, profile.Account, profile.PasswordEnc,
-                            profile.SubscriptionUrl, profile.WriteUrl, pinned);
-                }
                 CalDavProfile old = Settings.CalDav;
+                bool writes = profile.IsConfigured && profile.WriteUrl.Length > 0;
+                if (writes && Settings.FeishuEnabled) throw new InvalidOperationException(CalendarSync.FeishuActive);
+                string oldBinding = old.Writes ? old.Binding(old.WriteUrl) : "";
+                string binding = writes ? profile.Binding(profile.WriteUrl) : "";
+                bool sameWriter = binding.Length > 0 && binding == oldBinding;
+                if (old.Writes && !sameWriter)
+                    CalendarSyncState.RememberContext(old.StatePath, oldBinding, old.WriteZoneId);
+                if (writes)
+                {
+                    string pinned = CalendarSyncState.ReadContext(profile.StatePath, binding);
+                    string zone = pinned.Length > 0 ? pinned : (sameWriter ? old.WriteZoneId : MainClock.Zone.Id);
+                    profile = new CalDavProfile(profile.Endpoint, profile.Account, profile.PasswordEnc,
+                        profile.SubscriptionUrl, profile.WriteUrl, zone);
+                }
                 Settings.CalDav = profile;
                 if (!Settings.TrySave())
                 {

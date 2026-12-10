@@ -18,7 +18,7 @@ namespace ChinaClock
         private static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
         private static readonly Regex Marker = new Regex(
-            @"(?:^|\r?\n)\[刻豆\](?<countdown>倒数)?(?:提前(?<advance>[1-9][0-9]?))?(?<annual>每年)?(?<short>时宽1)?(?:同步)?(?=\r?\n|$)",
+            @"(?:^|\r?\n)\[刻豆\](?<countdown>倒数)?(?:提前(?<advance>[1-9][0-9]?))?(?<annual>每年)?(?<short>时宽1)?(?<synced>同步)?(?=\r?\n|$)",
             RegexOptions.Compiled | RegexOptions.CultureInvariant);
         private static readonly HashSet<string> KnownEventFields = new HashSet<string>(StringComparer.Ordinal)
         {
@@ -236,6 +236,21 @@ namespace ChinaClock
             return first.SequenceEqual(second);
         }
 
+        internal static bool SamePatchSource(Dictionary<string, object> listed, Dictionary<string, object> fresh)
+        {
+            // The detail endpoint may include fields that the list omits.
+            // Require agreement on the overlapping revision used for reconciliation.
+            var projected = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (string key in listed.Keys)
+            {
+                if (key == "app_link") continue;
+                object value;
+                if (!fresh.TryGetValue(key, out value)) return false;
+                projected.Add(key, value);
+            }
+            return Revision(listed) == Revision(projected);
+        }
+
         private static bool DefaultText(Dictionary<string, object> ev, string field, string expected)
         {
             object value = Json.Val(ev, field);
@@ -264,11 +279,11 @@ namespace ChinaClock
         internal static bool LikelyLegacyShortSpan(Dictionary<string, object> ev, string prior, string current)
         {
             AgendaItem old = AgendaStore.ParseLine(prior), observed = AgendaStore.ParseLine(current);
-            if (old == null || observed == null || !old.IsMultiDay || old.Time == null || observed.Time == null || observed.IsMultiDay
+            if (old == null || observed == null || !old.IsMultiDay || old.Time == null || observed.Time == null
+                || observed.Yearly || (observed.IsMultiDay ? observed.EndDate : observed.Date) >= old.EndDate
                 || old.Date != observed.Date || old.Time.TrimStart('0') != observed.Time.TrimStart('0') || old.Text != observed.Text) return false;
             string desc = (Json.Str(ev, "description") ?? "").Trim();
-            Match marker = Marker.Match(desc);
-            if (marker.Success && marker.Value == desc && desc.EndsWith(MarkSync, StringComparison.Ordinal)) return false;
+            if (Marker.Matches(desc).Cast<Match>().Any(marker => marker.Groups["synced"].Success)) return false;
             DateTime start, end;
             return TryReadUtc(Json.Obj(Json.Val(ev, "start_time")), out start) && TryReadUtc(Json.Obj(Json.Val(ev, "end_time")), out end)
                 && end - start == TimeSpan.FromHours(1);

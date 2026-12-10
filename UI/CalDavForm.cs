@@ -206,11 +206,7 @@ namespace ChinaClock
             string write = ((CalDavCalendar)_writer.SelectedItem).Url;
             if (read.Length > 0 && read == write) { _feedback.Text = "请选择不同的订阅和同步日历。"; return; }
             if (write.Length > 0 && Settings.FeishuEnabled) { _feedback.Text = CalendarSync.FeishuActive; return; }
-            string zone = old.Account == credentials.Account && (old.WriteUrl == write || old.WriteUrl.Length == 0) && old.WriteZoneId.Length > 0
-                ? old.WriteZoneId : MainClock.Zone.Id;
-            // Keep the dedicated calendar's established wall-clock zone on a pause.
-            string writeZone = write.Length == 0 ? old.WriteZoneId : zone;
-            var profile = new CalDavProfile(credentials.Endpoint, credentials.Account, credentials.PasswordEnc, read, write, writeZone);
+            var profile = new CalDavProfile(credentials.Endpoint, credentials.Account, credentials.PasswordEnc, read, write, "");
             Run("正在保存配置…", delegate
             {
                 if (tested != null)

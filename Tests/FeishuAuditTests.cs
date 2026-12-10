@@ -113,6 +113,22 @@ namespace ChinaClock
             check("飞书旧版一小时截断形状可识别，带新同步标记的主动缩短不按旧故障处理",
                 FeishuCalMap.LikelyLegacyShortSpan(oldSpan, span, oldProjection)
                 && !FeishuCalMap.LikelyLegacyShortSpan(Obj(FeishuCalMap.LineToEventBody(oldProjection, zone, today)), span, oldProjection), "");
+            bool allHours = true;
+            foreach (string time in new[] { "09:00", "23:00", "23:30" })
+            {
+                string prior = "2030-01-10 2030-01-12|" + time + " 出差";
+                var old = Obj(FeishuCalMap.LineToEventBody("2030-01-10|" + time + " 出差", TimeZoneInfo.Utc, today));
+                var from = Json.Obj(Json.Val(old, "start_time"));
+                long end = long.Parse(Json.Str(from, "timestamp"), CultureInfo.InvariantCulture) + 3600;
+                Json.Obj(Json.Val(old, "end_time"))["timestamp"] = end.ToString(CultureInfo.InvariantCulture);
+                old["description"] = "旧版附注";
+                string current = FeishuCalMap.EventToLine(old, TimeZoneInfo.Utc, today);
+                allHours &= FeishuCalMap.LikelyLegacyShortSpan(old, prior, current)
+                    && AgendaStore.ParseLine(current).IsMultiDay == (time == "23:30");
+                old["description"] = "说明\r\n[刻豆]同步\r\n保留的用户备注";
+                allHours &= !FeishuCalMap.LikelyLegacyShortSpan(old, prior, current);
+            }
+            check("飞书旧版 09:00、23:00、23:30 一小时截断保护跨午夜，保留带备注的新标记事件", allHours, "");
 
             const string original = "2027-01-10|09:00 会议";
             long begin = EpochSeconds(new DateTime(2027, 1, 10, 9, 0, 0, DateTimeKind.Utc));

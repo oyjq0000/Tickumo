@@ -40,6 +40,7 @@ namespace ChinaClock
         private bool _more;       // 「更多 ▾」折叠区展开（已连接三态）
         private string _sig = ""; // U4：上次重绘的状态签名（状态五元组任一变化才重排）
         private string _fbText = "";
+        private string _approval;
         private int _fbKind;      // 0=info 1=success 2=error
         private Label _fb;        // 底部唯一反馈标签（Rebuild 里重建，SetFeedback 直接改它）
         private readonly List<Control> _ui = new List<Control>();              // 本轮布局的控件（重排时整体换掉）
@@ -420,11 +421,7 @@ namespace ChinaClock
                     // 断开清的是本机凭据/映射状态，云端日历与本地日程都不动
                     if (MessageBox.Show("断开飞书同步并清除已保存的凭据？\n本地日程文件不受影响；云端日历保留（重新填入凭据可复用）。",
                         Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                    RunAsync("正在断开…", delegate
-                    {
-                        FeishuSync.Disconnect();
-                        return new FeishuOutcome { Ok = true, Message = "已断开。云端日历仍保留，随时可重新连接。" };
-                    }, false, delegate { _more = false; });
+                    RunAsync("正在断开…", FeishuSync.Disconnect, false, delegate { _more = false; });
                 };
                 _ui.Add(btnOff);
                 Controls.Add(btnOff);
@@ -533,7 +530,10 @@ namespace ChinaClock
 
         private void RunSyncNow(object s, EventArgs e)
         {
-            RunAsync("正在同步…", delegate { return FeishuSync.SyncNow(); });
+            string approval = _approval;
+            if (approval != null && MessageBox.Show(this, "确认应用上一轮提示的同步变更？请先核对两端日程。",
+                Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            RunAsync("正在同步…", delegate { return FeishuSync.SyncNow(approval); });
         }
 
         private void RunRepair(object s, EventArgs e)
@@ -543,18 +543,13 @@ namespace ChinaClock
 
         private void SetAutomatic(bool enabled)
         {
-            if (enabled && CalendarSync.WritesPaused)
+            RunAsync(enabled ? "正在开启自动同步…" : "正在暂停自动同步…", delegate
             {
-                RunAsync("正在恢复自动同步…", delegate
-                {
-                    bool ok = CalendarSync.SetFeishuAutomatic(true);
-                    return new FeishuOutcome { Ok = ok, Message = ok ? "已开启自动同步" : CalendarSync.CalDavActive };
-                });
-                return;
-            }
-            bool saved = CalendarSync.SetFeishuAutomatic(enabled);
-            SetFeedback(saved ? (enabled ? "已开启自动同步" : "已暂停自动同步") : CalendarSync.CalDavActive, saved ? 1 : 2);
-            BeginInvoke((MethodInvoker)delegate { if (!IsDisposed) Rebuild(); });
+                string failure;
+                bool saved = CalendarSync.SetFeishuAutomatic(enabled, out failure);
+                return new FeishuOutcome { Ok = saved,
+                    Message = saved ? (enabled ? "已开启自动同步" : "已暂停自动同步") : failure };
+            }, enabled);
         }
 
         // 网络操作统一入口：禁用操作按钮 → 线程池执行 → BeginInvoke 回 UI 写反馈。
@@ -598,6 +593,7 @@ namespace ChinaClock
             if (IsDisposed || Disposing) return;
             _busy = false;
             EnableActions(true);
+            _approval = outcome.GuardApproval;
             SetFeedback(outcome.Message, outcome.Ok ? 1 : 2);
             if (outcome.Ok)
             {

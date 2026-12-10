@@ -1,5 +1,5 @@
 # Build and verify on Windows with the inbox .NET Framework compiler.
-# CalDAV tests use a loopback HTTP fixture. Verification does not start the
+# CalDAV and Feishu tests use loopback HTTP fixtures. Verification does not start the
 # interactive app, deploy, fetch holidays or contact external calendar services.
 # ASCII source keeps this compatible with Windows PowerShell 5.1.
 param(
@@ -110,6 +110,15 @@ try {
     if ($davTest.ExitCode -ne 0) { throw ('CalDAV self-test exited with code ' + $davTest.ExitCode) }
     Assert-PassingReport 'CalDAV self-test' $davReport 26
 
+    $feishuReportPath = Join-Path $ArtifactDirectory 'feishu-selftest-result.txt'
+    if (Test-Path -LiteralPath $feishuReportPath) { Remove-Item -LiteralPath $feishuReportPath -Force }
+    $feishuTest = Start-Process -FilePath $mainExe -ArgumentList '--feishu-selftest' -WindowStyle Hidden -Wait -PassThru
+    if (-not (Test-Path -LiteralPath $feishuReportPath)) { throw 'Feishu self-test did not write a result.' }
+    $feishuReport = [IO.File]::ReadAllText($feishuReportPath, [Text.Encoding]::UTF8)
+    Save-Report 'feishu-selftest.txt' $feishuReport
+    if ($feishuTest.ExitCode -ne 0) { throw ('Feishu self-test exited with code ' + $feishuTest.ExitCode) }
+    Assert-PassingReport 'Feishu self-test' $feishuReport 14
+
     # The existing bridge self-test always returns zero; its text is the verdict.
     $bridgeLines = @(& $bridgeExe --selftest)
     $bridgeExit = $LASTEXITCODE
@@ -125,7 +134,7 @@ try {
     Save-Report 'mcp-protocol-test.txt' $protocolReport
     Assert-PassingReport 'MCP protocol test' $protocolReport 26
 
-    Write-Host 'Windows build and all four verification suites passed.'
+    Write-Host 'Windows build and all five verification suites passed.'
 }
 finally {
     Pop-Location

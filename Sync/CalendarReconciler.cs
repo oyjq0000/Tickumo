@@ -47,7 +47,8 @@ namespace ChinaClock
         //   ⑨ 同一展示行对应的多个远端 ID 均保留，任何编辑和删除不猜身份
         //   ⑩ 误删守卫：待删事件 > max(5, 远端一半) 且状态非空 → 拒绝本轮
         public static CalPlan Reconcile(List<string> local, List<RemoteEvent> remote,
-            Dictionary<string, string> state, bool preserveRemoteIdentity = false)
+            Dictionary<string, string> state, bool preserveRemoteIdentity = false,
+            Dictionary<string, string> trustedEdits = null)
         {
             var plan = new CalPlan();
             var localSet = new HashSet<string>(local ?? new List<string>());
@@ -84,19 +85,17 @@ namespace ChinaClock
             bool localHasNewRows = addedLocal.Count > 0;
             var removedTitles = new HashSet<string>(StringComparer.Ordinal);
             var ambiguousTitles = new HashSet<string>(StringComparer.Ordinal);
-            int removedCount = 0;
+            var removedLines = new HashSet<string>(StringComparer.Ordinal);
+            var duplicateLines = new HashSet<string>(StringComparer.Ordinal);
             if (localHasNewRows && state != null)
                 foreach (string row in state.Values)
                 {
                     if (localSet.Contains(row)) continue;
                     AgendaItem item = AgendaStore.ParseLine(row);
                     if (item == null) continue;
-                    removedCount++;
                     if (!removedTitles.Add(item.Text)) ambiguousTitles.Add(item.Text);
+                    if (!removedLines.Add(row)) duplicateLines.Add(row);
                 }
-            // Feishu can narrowly patch just the title. Without a local ID, a title-only
-            // match requires a single removed/added pair with the exact same schedule.
-            bool allowRename = !preserveRemoteIdentity && removedCount == 1 && addedLocal.Count == 1;
 
             // ---- 第一遍：按状态走查（①–⑥）----
             if (state != null)
@@ -141,9 +140,14 @@ namespace ChinaClock
                         }
                         else
                         {
-                            string c = FindEditCandidate(addedLocal, sv, allowRename);
+                            string c = null;
+                            if (preserveRemoteIdentity)
+                                c = FindSameTitleCandidate(addedLocal, sv);
+                            else if (trustedEdits == null || !trustedEdits.TryGetValue(sv, out c) || !addedLocal.Contains(c))
+                                c = null;
                             bool ambiguous = remoteIdsByLine[rv].Count > 1 || (c != null &&
-                                (remoteIdsByLine.ContainsKey(c) || ambiguousTitles.Contains(AgendaStore.ParseLine(sv).Text)));
+                                (remoteIdsByLine.ContainsKey(c) || (preserveRemoteIdentity
+                                    ? ambiguousTitles.Contains(AgendaStore.ParseLine(sv).Text) : duplicateLines.Contains(sv))));
                             if (c != null && !entry.RevisionChanged && !entry.PreventUpdate && !ambiguous)
                             {
                                 plan.PatchIds.Add(id);
@@ -246,7 +250,7 @@ namespace ChinaClock
             return AgendaStore.BuildLine(c);
         }
 
-        private static string FindEditCandidate(HashSet<string> addedLocal, string oldLine, bool allowRename)
+        private static string FindSameTitleCandidate(HashSet<string> addedLocal, string oldLine)
         {
             AgendaItem oldIt = AgendaStore.ParseLine(oldLine);
             if (oldIt == null) return null;
@@ -255,7 +259,7 @@ namespace ChinaClock
             {
                 if (IsLunarLine(c)) continue;
                 AgendaItem it = AgendaStore.ParseLine(c);
-                if (it == null || (it.Text != oldIt.Text && (!allowRename || !SameSchedule(oldIt, it)))) continue;
+                if (it == null || it.Text != oldIt.Text) continue;
                 if (found != null) return null; // 多候选不猜
                 found = c;
             }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Windows.Forms;
 
@@ -38,6 +39,7 @@ namespace ChinaClock
         public bool Changed;
         public FeishuErrorKind Kind;
         public string Message;
+        public string GuardApproval;
     }
 
     // 同步引擎：日历事件值对账 + 轮询。由 _bgTimer（15s）触发 MaybePoll 节流，
@@ -84,11 +86,11 @@ namespace ChinaClock
                 bool changed = false, fatal = false;
                 try
                 {
-                    string msg = SyncOnce(out changed, out fatal);
-                    if (CalendarSync.WritesPaused) return;
+                    string msg = SyncOnce(out changed, out fatal, true);
+                    if (msg == null || CalendarSync.WritesPaused || !Settings.FeishuEnabled) return;
                     clock.BeginInvoke((MethodInvoker)delegate
                     {
-                        if (clock.IsDisposed || CalendarSync.WritesPaused) return;
+                        if (clock.IsDisposed || CalendarSync.WritesPaused || !Settings.FeishuEnabled) return;
                         if (changed && ApplyUi != null) { try { ApplyUi(); } catch { } }
                         if (Notify != null)
                         {
@@ -167,22 +169,34 @@ namespace ChinaClock
         // changed=本地或远端内容发生变更；fatal=失败（保留旧快照，下次自动重试）。
         // 返回状态文本（成功时同时写入 Settings.FeishuLastSync）。
         // F2：所有 fatal 返回统一经 SetFatal 持久化错误状态，成功路径清空之
-        public static string SyncOnce(out bool changed, out bool fatal)
+        internal static string SyncOnce(out bool changed, out bool fatal, bool automatic = false)
         {
-            lock (CalendarSync.WriteGate) { return SyncOnceInner(out changed, out fatal); }
+            lock (CalendarSync.WriteGate)
+            {
+                changed = fatal = false;
+                if (automatic && (!Settings.FeishuEnabled || CalendarSync.WritesPaused)) return null;
+                string requiredApproval;
+                return SyncOnceInner(out changed, out fatal, null, out requiredApproval);
+            }
         }
 
-        private static string SyncOnceInner(out bool changed, out bool fatal)
+        private static string SyncOnceInner(out bool changed, out bool fatal, string approval, out string requiredApproval)
         {
             changed = false;
-            try { return SyncAgenda(ref changed, out fatal); }
+            requiredApproval = null;
+            try { return SyncAgenda(ref changed, out fatal, approval); }
+            catch (CalendarDeleteGuardException ex)
+            {
+                requiredApproval = ex.Approval;
+                return SetFatal(out fatal, ex.Message, FeishuErrorKind.Other);
+            }
             catch (Exception ex)
             {
                 return SetFatal(out fatal, "飞书同步未完成，可重试：" + ex.Message, FeishuErrorKind.Other);
             }
         }
 
-        private static string SyncAgenda(ref bool changed, out bool fatal)
+        private static string SyncAgenda(ref bool changed, out bool fatal, string approval)
         {
             fatal = false;
             if (CalendarSync.WritesPaused || CalendarSync.UseCalDavWriter)
@@ -196,7 +210,10 @@ namespace ChinaClock
 
             TimeZoneInfo zone = MainClock.Zone;
             DateTime today = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, zone).Date;
-            string[] raw = File.ReadAllLines(AgendaStore.FilePath);
+            AgendaSyncSnapshot snapshot = AgendaSyncSnapshot.Read();
+            if (!snapshot.Exists) throw new IOException("未找到本地日程文件，已暂停同步。");
+            string[] raw = snapshot.Lines;
+            string binding = CalendarSync.FeishuBinding;
             var local = AgendaStore.CanonicalLines(AgendaStore.FilterLines(raw));
             var revisions = new Dictionary<string, string>(StringComparer.Ordinal);
             var owned = new HashSet<string>(StringComparer.Ordinal);
@@ -208,17 +225,8 @@ namespace ChinaClock
                 FeishuErrorKind kind = ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode);
                 return SetFatal(out fatal, DecorateLoadError(FeishuApi.LastError, kind), kind);
             }
-            CalendarReconciler.CalPlan plan = CalendarReconciler.Reconcile(local, remote.Rows, state);
-            if (plan.GuardTripped)
-            {
-                // A repeated partial list is not deletion evidence. Missing managed IDs
-                // have already been checked individually; compare both lists as a final guard.
-                RemoteSnapshot second;
-                if (!TryReadRemote(calId, state, revisions, owned, zone, today, out second))
-                    return SetFatal(out fatal, "远端读取复核失败：" + FeishuApi.LastError);
-                if (!EqualRevisions(remote, second))
-                    return SetFatal(out fatal, "两次读取日历结果不一致，已保留日程并等待重试。", FeishuErrorKind.Other);
-            }
+            CalendarReconciler.CalPlan plan = CalendarReconciler.Reconcile(local, remote.Rows, state,
+                trustedEdits: AgendaEditEvidence.Read(snapshot, binding));
 
             var patchTargets = new Dictionary<string, string>(StringComparer.Ordinal);
             var touched = new HashSet<string>(StringComparer.Ordinal);
@@ -247,8 +255,20 @@ namespace ChinaClock
                 createBodies[line] = body;
             }
 
-            if (createBodies.Count > 0 || patchTargets.Count > 0 || plan.DeleteIds.Count > 0)
-                AgendaStore.VerifySyncSnapshot(raw);
+            var localSet = new HashSet<string>(local, StringComparer.Ordinal);
+            bool hasEligibleLocal = createBodies.Count > 0 || patchTargets.Count > 0
+                || state.Values.Any(localSet.Contains) || remote.Lines.Values.Any(localSet.Contains);
+            if (CalendarDeleteApproval.Require(snapshot, binding, zone.Id, state, revisions,
+                remote.Lines, remote.Revisions, plan, hasEligibleLocal, false, approval))
+            {
+                RemoteSnapshot second;
+                if (!TryReadRemote(calId, state, revisions, owned, zone, today, out second))
+                    return SetFatal(out fatal, "远端读取复核失败：" + FeishuApi.LastError);
+                if (!EqualRevisions(remote, second))
+                    return SetFatal(out fatal, "两次读取日历结果不一致，已保留日程并等待重试。", FeishuErrorKind.Other);
+            }
+
+            if (createBodies.Count > 0) snapshot.VerifyCurrent();
             foreach (var entry in createBodies)
             {
                 string id = FeishuApi.EventCreate(calId, entry.Value, FeishuApi.IdemKey(calId, entry.Key));
@@ -265,12 +285,19 @@ namespace ChinaClock
                 string id = entry.Key;
                 Dictionary<string, object> fresh;
                 if (!FeishuApi.TryGetEvent(calId, id, out fresh)) return SetFatal(out fatal, FeishuApi.LastError);
-                if (fresh == null || FeishuCalMap.IsException(fresh) || FeishuCalMap.EventToLine(fresh, zone, today, state[id]) != remote.Lines[id])
+                if (fresh == null || FeishuCalMap.IsException(fresh) || !FeishuCalMap.SamePatchSource(remote.Events[id], fresh)
+                    || FeishuCalMap.EventToLine(fresh, zone, today, state[id]) != remote.Lines[id])
                     return SetFatal(out fatal, "远端日程已变化，已保留本地修改，稍后会重新对账。", FeishuErrorKind.Other);
                 string body = FeishuCalMap.LineToPatchBody(fresh, remote.Lines[id], entry.Value, zone, today);
                 if (body == null)
                     return SetFatal(out fatal, "远端日程无法无损更新，已保留本地修改，稍后会重新对账。", FeishuErrorKind.Other);
-                if (!FeishuApi.EventPatch(calId, id, body)) return SetFatal(out fatal, FeishuApi.LastError);
+                bool acquired;
+                using (AgendaStore.TryAcquireFileLock(out acquired))
+                {
+                    if (!acquired) throw new IOException("本地日程正在使用，请稍后重试。");
+                    using (snapshot.VerifyAndHold())
+                        if (!FeishuApi.EventPatch(calId, id, body)) return SetFatal(out fatal, FeishuApi.LastError);
+                }
                 touched.Add(entry.Key);
                 changed = true;
             }
@@ -281,7 +308,7 @@ namespace ChinaClock
                 using (IDisposable guard = AgendaStore.TryAcquireFileLock(out acquired))
                 {
                     if (!acquired) throw new IOException("本地日程正在使用，请稍后重试。");
-                    AgendaStore.VerifySyncSnapshot(raw);
+                    using (snapshot.VerifyAndHold())
                     foreach (string id in plan.DeleteIds)
                     {
                         // Feishu has no conditional DELETE. Re-read this event and its
@@ -318,7 +345,7 @@ namespace ChinaClock
 
             // Reuse the raw snapshot transaction so comments and malformed/unrelated
             // rows survive import, deletion and the user's concurrent file edits.
-            changed = AgendaStore.ApplySyncChanges(raw, plan.RemoveLocal, plan.AddLocal) || changed;
+            changed = AgendaStore.ApplySyncChanges(snapshot, plan.RemoveLocal, plan.AddLocal) || changed;
             if (!WriteCalState(CalStatePath, plan.NewState, calId, remote.Revisions, owned))
                 return SetFatal(out fatal, "同步已应用，但映射状态写入失败，稍后会重新对账。", FeishuErrorKind.Other);
 
@@ -392,7 +419,8 @@ namespace ChinaClock
             snapshot.Events.Add(id, ev);
             snapshot.Rows.Add(new CalendarReconciler.RemoteEvent {
                 Id = id, Line = line,
-                PreventUpdate = !readable || FeishuCalMap.IsException(ev),
+                RevisionChanged = lastRevision != null && lastRevision != revision,
+                PreventUpdate = !readable || lastRevision == null || FeishuCalMap.IsException(ev),
                 PreventDelete = !readable || (!owned.Contains(id) && Json.Str(ev, "organizer_calendar_id") != calId)
                     || lastRevision != revision || !FeishuCalMap.CanDelete(ev)
             });
@@ -519,7 +547,7 @@ namespace ChinaClock
                 // F4b：已配置过日历 → 探活复用。仅日历真被删（CalendarMissing）才重建；
                 // Network/Permission/Other 保持配置原样、设置零改动直接失败——网络抖动
                 // 不再触发重建出重复日历
-                if (calId.Length > 0 && !FeishuApi.CalProbe(calId))
+                if (calId.Length > 0 && !FeishuApi.CalProbe(calId, token))
                 {
                     FeishuErrorKind probeKind = ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode);
                     if (probeKind != FeishuErrorKind.CalendarMissing)
@@ -530,7 +558,7 @@ namespace ChinaClock
                 {
                     if (!allowCreate)
                         return OutcomeFail(FeishuErrorKind.CalendarMissing, "同步日历不存在（可能已被删除）。请在飞书找回日历或断开后重新连接");
-                    calId = FeishuApi.CalCreate(Brand.DisplayName + " · 日程");
+                    calId = FeishuApi.CalCreate(Brand.DisplayName + " · 日程", token);
                     if (calId == null)
                         return OutcomeFail(ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode), FeishuApi.LastError);
                 }
@@ -543,21 +571,16 @@ namespace ChinaClock
                 {
                     if (mobileNorm.Length == 0)
                         return OutcomeFail(FeishuErrorKind.Other, "请填写你的飞书手机号（用于把共享日历授权给你，数据只进你自己的租户）");
-                    openId = FeishuApi.UserIdByMobile(mobileNorm);
+                    openId = FeishuApi.UserIdByMobile(mobileNorm, token);
                     if (openId == null)
                         return OutcomeFail(ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode), FeishuApi.LastError);
                 }
-                if (!FeishuApi.CalAclAdd(calId, openId))
+                if (!FeishuApi.CalAclAdd(calId, openId, token))
                     return OutcomeFail(ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode), FeishuApi.LastError);
 
                 // F4a/F4c：到这里鉴权、日历、授权全部就绪 → 一次性提交凭据与日历配置
-                Settings.FeishuAppId = appIdNorm;
-                Settings.FeishuSecretEnc = enc;
-                Settings.FeishuCalId = calId;
-                Settings.FeishuOpenId = openId;
-                Settings.FeishuEnabled = true;
-                ClearErrorState(); // F2：重连成功即清掉历史故障（随本次 Save 落盘）
-                Settings.Save();
+                if (!TrySaveConnection(true, appIdNorm, enc, calId, openId))
+                    return OutcomeFail(FeishuErrorKind.Other, "无法保存飞书连接，请检查 settings.ini 后重试。");
                 committed = true; // R4：提交成功，缓存与新凭据一致
 
                 bool changed, fatal;
@@ -619,14 +642,20 @@ namespace ChinaClock
 
         // F4e：界面"立即同步"入口——与 SyncOnce 同一实现，改为返回 FeishuOutcome，
         // 省去界面自行拼 (changed, fatal) 状态。须在后台线程调用
-        public static FeishuOutcome SyncNow()
+        public static FeishuOutcome SyncNow(string approval = null)
         {
             lock (CalendarSync.WriteGate)
             {
                 if (CalendarSync.WritesPaused || CalendarSync.UseCalDavWriter) return WriterUnavailable();
                 bool changed, fatal;
-                string msg = SyncOnceInner(out changed, out fatal);
-                if (fatal) return OutcomeFail(LastErrorKind, msg);
+                string requiredApproval;
+                string msg = SyncOnceInner(out changed, out fatal, approval, out requiredApproval);
+                if (fatal)
+                {
+                    FeishuOutcome failure = OutcomeFail(LastErrorKind, msg);
+                    failure.GuardApproval = requiredApproval;
+                    return failure;
+                }
                 return OutcomeOk(changed, msg);
             }
         }
@@ -634,21 +663,51 @@ namespace ChinaClock
         // F4f：断开并清除全部飞书痕迹（凭据/日历配置/错误状态/映射状态）。
         // 本地日程文件与云端日历都不动；FeishuOpenId 保留（非敏感，重连时免填手机号，
         // 重新填入凭据即可复用原日历）
-        public static void Disconnect()
+        public static FeishuOutcome Disconnect()
         {
             lock (CalendarSync.WriteGate)
             {
-                Settings.FeishuEnabled = false;
-                Settings.FeishuAppId = "";
-                Settings.FeishuSecretEnc = "";
-                Settings.FeishuCalId = "";
-                Settings.FeishuLastSync = "";
-                ClearErrorState();
-                Settings.Save();
+                if (!TrySaveConnection(false, "", "", "", Settings.FeishuOpenId))
+                    return OutcomeFail(FeishuErrorKind.Other, "无法保存断开设置，请检查 settings.ini 后重试。");
                 FeishuApi.InvalidateToken();
-                DeleteCalState();
+                bool cleaned = DeleteCalState();
                 _lastErrText = "";
                 _lastErrNotify = DateTime.MinValue;
+                return OutcomeOk(false, cleaned ? "已断开。云端日历仍保留，随时可重新连接。"
+                    : "已断开。旧映射文件正在使用，请关闭占用程序后清理。");
+            }
+        }
+
+        private static bool TrySaveConnection(bool enabled, string appId, string secret, string calendar, string openId)
+        {
+            lock (CalendarSync.SelectionGate)
+            {
+                bool oldEnabled = Settings.FeishuEnabled;
+                string oldApp = Settings.FeishuAppId, oldSecret = Settings.FeishuSecretEnc;
+                string oldCal = Settings.FeishuCalId, oldUser = Settings.FeishuOpenId, oldSync = Settings.FeishuLastSync;
+                string oldError = Settings.FeishuLastError, oldErrorAt = Settings.FeishuLastErrorAt, oldKind = Settings.FeishuLastErrorKind;
+                FeishuErrorKind oldRuntimeKind = LastErrorKind;
+
+                Settings.FeishuEnabled = enabled;
+                Settings.FeishuAppId = appId;
+                Settings.FeishuSecretEnc = secret;
+                Settings.FeishuCalId = calendar;
+                Settings.FeishuOpenId = openId;
+                if (!enabled) Settings.FeishuLastSync = "";
+                ClearErrorState();
+                if (Settings.TrySave()) return true;
+
+                Settings.FeishuEnabled = oldEnabled;
+                Settings.FeishuAppId = oldApp;
+                Settings.FeishuSecretEnc = oldSecret;
+                Settings.FeishuCalId = oldCal;
+                Settings.FeishuOpenId = oldUser;
+                Settings.FeishuLastSync = oldSync;
+                Settings.FeishuLastError = oldError;
+                Settings.FeishuLastErrorAt = oldErrorAt;
+                Settings.FeishuLastErrorKind = oldKind;
+                LastErrorKind = oldRuntimeKind;
+                return false;
             }
         }
 
@@ -922,9 +981,12 @@ namespace ChinaClock
             return new InvalidDataException("飞书映射状态无法读取，已暂停本轮同步，请备份并检查状态文件。");
         }
 
-        public static void DeleteCalState()
+        public static bool DeleteCalState()
         {
-            try { if (File.Exists(CalStatePath)) File.Delete(CalStatePath); } catch { }
+            try { File.Delete(CalStatePath); return true; }
+            catch (DirectoryNotFoundException) { return true; }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
         }
     }
 }

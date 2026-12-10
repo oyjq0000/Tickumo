@@ -668,16 +668,18 @@ namespace ChinaClock
             CalendarReconciler.CalPlan r3 = CalendarReconciler.Reconcile(
                 new List<string> { "2026-12-05|A" },
                 mkRemote(new[] { "e1\t2026-12-01|A" }),
-                mkState(new[] { new[] { "e1", "2026-12-01|A" } }));
-            Check(lines, ref fails, "C2 对账③ 同标题判编辑=PATCH",
+                mkState(new[] { new[] { "e1", "2026-12-01|A" } }),
+                trustedEdits: new Dictionary<string, string> { { "2026-12-01|A", "2026-12-05|A" } });
+            Check(lines, ref fails, "C2 对账③ 管理器明确修改日期保留原事件 ID",
                 r3.PatchIds.Contains("e1") && r3.PatchLines.Contains("2026-12-05|A")
                 && r3.CreateLines.Count == 0 && r3.NewState["e1"] == "2026-12-05|A", "");
             // ③' 唯一同日程时间的改名 → 只更新原远端事件的标题。
             CalendarReconciler.CalPlan r3b = CalendarReconciler.Reconcile(
                 new List<string> { "2026-12-01|A2" },
                 mkRemote(new[] { "e1\t2026-12-01|A" }),
-                mkState(new[] { new[] { "e1", "2026-12-01|A" } }));
-            Check(lines, ref fails, "C2 对账③' 唯一同时间改标题保留原事件 ID",
+                mkState(new[] { new[] { "e1", "2026-12-01|A" } }),
+                trustedEdits: new Dictionary<string, string> { { "2026-12-01|A", "2026-12-01|A2" } });
+            Check(lines, ref fails, "C2 对账③' 管理器明确改标题保留原事件 ID",
                 r3b.PatchIds.Count == 1 && r3b.PatchIds[0] == "e1" && r3b.PatchLines[0] == "2026-12-01|A2"
                 && r3b.CreateLines.Count == 0 && r3b.DeleteIds.Count == 0 && r3b.NewState["e1"] == "2026-12-01|A2", "");
             // ⑤ 远端删+本地未改 → 删除传播；本地已编辑 → 编辑胜过删除（PATCH 版本见⑥）

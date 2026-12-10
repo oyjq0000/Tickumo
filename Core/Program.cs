@@ -47,6 +47,11 @@ namespace ChinaClock
                 CalDavSelfTest.Run();
                 return;
             }
+            if (Array.IndexOf(a, "--feishu-selftest") >= 0)
+            {
+                FeishuSelfTest.Run();
+                return;
+            }
             RunMain(a);
         }
 

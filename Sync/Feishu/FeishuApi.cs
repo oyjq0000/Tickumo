@@ -46,6 +46,7 @@ namespace ChinaClock
         }
 
         private static string _token = "";
+        private static string _tokenCredentials = "";
         private static DateTime _tokenExp = DateTime.MinValue;
         private static readonly object _lock = new object();
         public static string LastError = "";
@@ -137,19 +138,23 @@ namespace ChinaClock
         // 换 token 无需任何用户交互。失败返回 null 并置 LastError
         public static string GetToken(bool force)
         {
+            string appId, secret;
+            lock (CalendarSync.SelectionGate)
+            {
+                appId = Settings.FeishuAppId;
+                secret = Settings.FeishuSecret;
+            }
+            string credentials = CalendarSyncState.Fingerprint(new[] { appId, secret });
             lock (_lock)
             {
-                if (!force && _token.Length > 0 && DateTime.Now < _tokenExp) return _token;
+                if (!force && _tokenCredentials == credentials && _token.Length > 0 && DateTime.Now < _tokenExp)
+                    return _token;
+                return GetTokenWith(appId, secret);
             }
-            // F4a：统一走 GetTokenWith——缓存未命中时按 Settings 凭据鉴权，
-            // 行为与旧实现一致（--feishu-nettest 等入口不受影响）
-            return GetTokenWith(Settings.FeishuAppId, Settings.FeishuSecret);
         }
 
-        // F4a：不依赖 Settings 的鉴权入口——Connect 先用候选凭据验证、成功后才落盘，
-        // 杜绝"Secret 打错却覆盖了本来正确的凭据"。成功时刷新共享 token 缓存：
-        // Connect 后续的建表/补字段调用经 GetToken(false) 直接复用该 token，
-        // 不会读到尚未落盘的 Settings 凭据。失败返回 null 并置 LastError/LastStatus/LastBizCode
+        // Connect uses the candidate token explicitly until the credentials are saved.
+        // Ordinary requests reuse a token only for its app and secret version.
         public static string GetTokenWith(string appId, string secretPlain)
         {
             lock (_lock)
@@ -171,6 +176,7 @@ namespace ChinaClock
                 string tk = Json.Str(d, "tenant_access_token");
                 if (string.IsNullOrEmpty(tk)) { LastError = Describe(d, "鉴权"); return null; }
                 _token = tk;
+                _tokenCredentials = CalendarSyncState.Fingerprint(new[] { appId, secretPlain });
                 double exp = Json.Num(d, "expire", 7200);
                 if (exp < 600) exp = 600;
                 _tokenExp = DateTime.Now.AddSeconds(exp - 300);
@@ -187,6 +193,7 @@ namespace ChinaClock
             lock (_lock)
             {
                 _token = "";
+                _tokenCredentials = "";
                 _tokenExp = DateTime.MinValue;
             }
         }
@@ -201,9 +208,9 @@ namespace ChinaClock
 
         // 创建共享日历（应用身份，要求应用已添加「机器人」能力）→ calendar_id。
         // 真实响应包裹在 data.calendar 下（文档口径）：{"code":0,"data":{"calendar":{"calendar_id":..}}}
-        public static string CalCreate(string name)
+        public static string CalCreate(string name, string candidateToken = null)
         {
-            string tk = GetToken(false);
+            string tk = candidateToken ?? GetToken(false);
             if (tk == null) return null;
             int st;
             string resp = HttpJson("https://open.feishu.cn/open-apis/calendar/v4/calendars", "POST",
@@ -232,9 +239,9 @@ namespace ChinaClock
 
         // 把用户加为日历成员（writer=编辑者，手机端可直接增删改日程）。
         // 重复授权（成员已存在）按成功处理——Repair 的 best-effort 重授权不误报
-        public static bool CalAclAdd(string calId, string openId)
+        public static bool CalAclAdd(string calId, string openId, string candidateToken = null)
         {
-            string tk = GetToken(false);
+            string tk = candidateToken ?? GetToken(false);
             if (tk == null) return false;
             int st;
             string body = "{\"role\":\"writer\",\"scope\":{\"type\":\"user\",\"user_id\":" + Json.Encode(openId) + "}}";
@@ -377,11 +384,12 @@ namespace ChinaClock
 
         // anchor_time enables paging. start_time/end_time return a capped one-shot list.
         // https://open.feishu.cn/document/server-docs/calendar-v4/calendar-event/list
-        public static bool EventsList(string calId, List<string> ids, List<Dictionary<string, object>> events)
+        public static bool EventsList(string calId, List<string> ids, List<Dictionary<string, object>> events,
+            string candidateToken = null)
         {
             ids.Clear();
             events.Clear();
-            string tk = GetToken(false);
+            string tk = candidateToken ?? GetToken(false);
             if (tk == null) return false;
             string problem;
             bool complete = ReadEventPages(delegate(string pageToken)
@@ -454,17 +462,17 @@ namespace ChinaClock
         }
 
         // 日历可读性探测（Connect 复用/Repair 检查）。失败原因在 LastError
-        public static bool CalProbe(string calId)
+        public static bool CalProbe(string calId, string candidateToken = null)
         {
             List<string> ids = new List<string>();
             List<Dictionary<string, object>> evs = new List<Dictionary<string, object>>();
-            return EventsList(calId, ids, evs);
+            return EventsList(calId, ids, evs, candidateToken);
         }
 
         // 手机号 → open_id（租户内查找；个人版租户即本人）。未匹配返回 null 并置 LastError
-        public static string UserIdByMobile(string mobile)
+        public static string UserIdByMobile(string mobile, string candidateToken = null)
         {
-            string tk = GetToken(false);
+            string tk = candidateToken ?? GetToken(false);
             if (tk == null) return null;
             int st;
             string body = "{\"mobiles\":[" + Json.Encode((mobile ?? "").Trim()) + "]}";

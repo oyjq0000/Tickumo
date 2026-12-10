@@ -56,12 +56,27 @@ namespace ChinaClock
 
         public static string ReadContext(string path, string binding)
         {
-            if (!File.Exists(path)) return "";
-            using (var reader = new StreamReader(path, Encoding.UTF8))
+            try
             {
-                if (reader.ReadLine() == Header && reader.ReadLine() == binding) return reader.ReadLine() ?? "";
+                using (var reader = new StreamReader(path, LocalDataFile.Utf8))
+                {
+                    if (reader.ReadLine() == Header && reader.ReadLine() == binding) return reader.ReadLine() ?? "";
+                }
             }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
             return "";
+        }
+
+        internal static void RememberContext(string path, string binding, string context)
+        {
+            try { using (File.OpenRead(path)) { return; } }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+            string staged = LocalDataFile.Stage(path, LocalDataFile.Utf8.GetBytes(
+                string.Join(Environment.NewLine, new[] { Header, binding, context }) + Environment.NewLine));
+            try { File.Move(staged, path); }
+            finally { LocalDataFile.DeleteTemp(staged); }
         }
 
         public static void Write(string path, string binding, Dictionary<string, CalendarSyncEntry> entries, string context = "")
