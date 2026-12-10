@@ -7,6 +7,13 @@ using System;
 using System.Runtime.InteropServices;
 public static class W {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+  public struct RECT { public int L, T, R, B; }
 }
 '@
 [W]::SetProcessDPIAware() | Out-Null
@@ -40,6 +47,29 @@ Set-Content -Path (Join-Path $dataDir 'agenda.txt') -Value @(
 $p = Start-Process -FilePath (Join-Path $dir 'TaskbarChinaClock.exe') -ArgumentList '--list-demo' -PassThru
 $spawned += $p
 
+# 面板窗口查找（按本脚本启动的 PID，绝不匹配用户正在运行的实例）
+$hw = [IntPtr]::Zero
+foreach ($i in 1..25) {
+  Start-Sleep -Milliseconds 200
+  if ($p.HasExited) { throw ("clock process exited before showing a window (exit code " + $p.ExitCode + ")") }
+  $script:targetPid = $p.Id
+  $script:hit = [IntPtr]::Zero
+  $cb = [W+EnumProc]{
+    param($h, $l)
+    $pid2 = 0
+    [W]::GetWindowThreadProcessId($h, [ref]$pid2) | Out-Null
+    if ($pid2 -eq $script:targetPid -and [W]::IsWindowVisible($h)) {
+      $r = New-Object W+RECT
+      [W]::GetWindowRect($h, [ref]$r) | Out-Null
+      if (($r.R - $r.L) -gt 300 -and ($r.B - $r.T) -gt 400) { $script:hit = $h; return $false }
+    }
+    return $true
+  }
+  [W]::EnumWindows($cb, [IntPtr]::Zero) | Out-Null
+  if ($script:hit -ne [IntPtr]::Zero) { $hw = $script:hit; break }
+}
+if ($hw -eq [IntPtr]::Zero) { throw 'panel window not found' }
+
 function Shot([string]$name, [int]$w, [int]$h, [int]$up) {
   # 进程死了就别再截屏假装成功（审查 R11：此前不检查存活，截图全黑也输出 done）
   foreach ($proc in $spawned) {
@@ -56,8 +86,35 @@ function Shot([string]$name, [int]$w, [int]$h, [int]$up) {
   Write-Output "saved: $name"
 }
 
+# 面板整窗截图：按窗口矩形 PrintWindow 取景（旧版固定右下角区域裁剪，高 DPI 下
+# 只截到面板一角，近期日程列表整体落在画面外，看起来像"空白列表"）
+function Shot-Panel([string]$name) {
+  foreach ($proc in $spawned) {
+    if ($proc.HasExited) { throw "clock process exited before $name (exit code $($proc.ExitCode))" }
+  }
+  $r = New-Object W+RECT
+  [W]::GetWindowRect($hw, [ref]$r) | Out-Null
+  $w = $r.R - $r.L; $h = $r.B - $r.T
+  $bmp = New-Object System.Drawing.Bitmap($w, $h)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $hdc = $g.GetHdc()
+  $ok = [W]::PrintWindow($hw, $hdc, 2)   # PW_RENDERFULLCONTENT
+  $g.ReleaseHdc($hdc)
+  $g.Dispose()
+  if (-not $ok) {
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($r.L, $r.T, 0, 0, (New-Object System.Drawing.Size($w, $h)))
+    $g.Dispose()
+  }
+  $out = Join-Path $dir $name
+  $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
+  $g.Dispose(); $bmp.Dispose()
+  if (-not (Test-Path -LiteralPath $out)) { throw "screenshot not written: $name" }
+  Write-Output "saved: $name"
+}
+
 Start-Sleep -Milliseconds 2500
-Shot 'n2-list.png' 620 720 0      # 列表视图（面板 + 近期日程）
+Shot-Panel 'n2-list.png'          # 列表视图（面板整窗 + 近期日程）
 
 # N1：15s 定时器触发"今日日程"气泡，连拍三张抓 toast
 Start-Sleep -Milliseconds 13500

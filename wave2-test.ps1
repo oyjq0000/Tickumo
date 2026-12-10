@@ -18,7 +18,11 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr i);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   public struct RECT { public int L, T, R, B; }
+  public struct POINT { public int X, Y; }
 }
 '@
 [W]::SetProcessDPIAware() | Out-Null
@@ -78,15 +82,29 @@ function Assert-Alive([string]$step) {
   throw "clock process died at step: $step"
 }
 
-function Shot-Rect($r, $name) {
-  $m = 8
-  $scr = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-  $x = [Math]::Max(0, $r.L - $m); $y = [Math]::Max(0, $r.T - $m)
-  $w2 = [Math]::Min($scr.Width - $x, ($r.R - $r.L) + $m * 2)
-  $h2 = [Math]::Min($scr.Height - $y, ($r.B - $r.T) + $m * 2)
-  $bmp = New-Object System.Drawing.Bitmap($w2, $h2)
+# 截图窗口自身内容：PrintWindow(PW_RENDERFULLCONTENT) 不受前台遮挡窗口影响
+# （实测设置窗曾被前台半透明窗盖住，CopyFromScreen 截出的标签区域发白不可读）。
+# PrintWindow 失败时退回屏幕拷贝（含 8px 边距）。
+function Shot-Rect($hw, $r, $name) {
+  $w = $r.R - $r.L; $h = $r.B - $r.T
+  $bmp = New-Object System.Drawing.Bitmap($w, $h)
   $g = [System.Drawing.Graphics]::FromImage($bmp)
-  $g.CopyFromScreen($x, $y, 0, 0, (New-Object System.Drawing.Size($w2, $h2)))
+  $hdc = $g.GetHdc()
+  $ok = [W]::PrintWindow($hw, $hdc, 2)
+  $g.ReleaseHdc($hdc)
+  $g.Dispose()
+  if (-not $ok) {
+    $m = 8
+    $scr = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $x = [Math]::Max(0, $r.L - $m); $y = [Math]::Max(0, $r.T - $m)
+    $w2 = [Math]::Min($scr.Width - $x, $w + $m * 2)
+    $h2 = [Math]::Min($scr.Height - $y, $h + $m * 2)
+    $bmp.Dispose()
+    $bmp = New-Object System.Drawing.Bitmap($w2, $h2)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($x, $y, 0, 0, (New-Object System.Drawing.Size($w2, $h2)))
+    $g.Dispose()
+  }
   $out = Join-Path $dir $name
   $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
   $g.Dispose(); $bmp.Dispose()
@@ -133,17 +151,35 @@ $cell = Get-TodayCell (Get-Date) $w $h
 $tx = $r.L + $cell[0]
 $ty = $r.T + $cell[1]
 
-Shot-Rect $r 'ag-1-dot.png'                                    # 格底圆点
+Shot-Rect $hw $r 'ag-1-dot.png'                                    # 格底圆点
 [W]::SetCursorPos($tx, $ty) | Out-Null
 Start-Sleep -Milliseconds 1000
 Assert-Alive 'hover'
-Shot-Rect $r 'ag-2-tip.png'                                    # 悬停日程提示
-[W]::mouse_event(0x02,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 60
-[W]::mouse_event(0x04,0,0,0,[UIntPtr]::Zero)                   # 单击 → 日期卡片
+Shot-Rect $hw $r 'ag-2-tip.png'                                    # 悬停日程提示
+# 点击（遮挡守卫 + 光标校验）：SetCursorPos 后回读光标确认没被真人鼠标移走，
+# 再注入下/上两击。遮挡时绝不注入（会误点用户窗口），直接报错中止。
+function Click-Cell([int]$x, [int]$y) {
+  $ptAt = New-Object W+POINT
+  $ptAt.X = $x; $ptAt.Y = $y
+  if ([W]::WindowFromPoint($ptAt) -ne $hw) { throw "click point ($x,$y) is occluded by another window; close/move it and rerun" }
+  $placed = $false
+  foreach ($tryN in 1..3) {
+    [W]::SetCursorPos($x, $y) | Out-Null
+    Start-Sleep -Milliseconds 60
+    $pt = New-Object W+POINT
+    [W]::GetCursorPos([ref]$pt) | Out-Null
+    if ($pt.X -eq $x -and $pt.Y -eq $y) { $placed = $true; break }
+  }
+  if (-not $placed) { throw 'cursor keeps being moved by real input; rerun when the mouse is idle' }
+  [W]::mouse_event(0x02, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 70
+  [W]::mouse_event(0x04, 0, 0, 0, [UIntPtr]::Zero)
+}
+Click-Cell $tx $ty                                              # 单击 → 日期卡片
 Start-Sleep -Milliseconds 900
 Assert-Alive 'card click'
 $r2 = Get-Rect $hw
-Shot-Rect $r2 'ag-3-card.png'                                  # 日期卡片（含日程/编辑按钮）
+Shot-Rect $hw $r2 'ag-3-card.png'                                  # 日期卡片（含日程/编辑按钮）
 
 # ---- 2. 设置窗口 ----
 try { if (-not $p.HasExited) { $p.Kill() } } catch { }
@@ -152,7 +188,7 @@ $p2 = Start-Process -FilePath (Join-Path $dir 'TaskbarChinaClock.exe') -Argument
 $spawned += $p2
 Start-Sleep -Milliseconds 1500
 $hw2 = Wait-Window $p2
-Shot-Rect (Get-Rect $hw2) 'settings.png'
+Shot-Rect $hw2 (Get-Rect $hw2) 'settings.png'
 
 } catch {
   $fail = $_
