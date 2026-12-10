@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 
@@ -14,30 +16,147 @@ namespace ChinaClock
     // 解析为纯函数，--selftest 覆盖往返。
     internal static class ConfigBundle
     {
-        private const string Header = "# ChinaClock 配置备份 v1";
+        private const string LegacyHeader = "# ChinaClock 配置备份 v1";
+        private const string Header = "# ChinaClock 配置备份 v2";
+        private const string EndMarker = "[end]";
         private const string PauseKey = "CalendarSyncPausedAfterRestore";
         private static readonly string[] SectionNames = { "settings", "holidays", "agenda" };
+        private static readonly string[] SectionLabels = { "设置", "节假日", "日程" };
+
+        internal sealed class ImportPreview
+        {
+            internal readonly Dictionary<string, string> Sections;
+            internal readonly byte[] AgendaBefore;
+            internal readonly bool Legacy;
+            internal readonly bool ClearsAgenda;
+            internal readonly string Summary;
+
+            internal ImportPreview(Dictionary<string, string> sections, bool legacy)
+            {
+                Sections = sections;
+                Legacy = legacy;
+                var summary = new List<string> { legacy ? "旧版备份（无完整性校验）" : "新版备份（分段校验通过）" };
+                for (int i = 0; i < SectionNames.Length; i++)
+                {
+                    string text;
+                    if (!sections.TryGetValue(SectionNames[i], out text))
+                    {
+                        summary.Add(SectionLabels[i] + "未包含，保留当前文件");
+                        continue;
+                    }
+                    int valid, invalid;
+                    CountRows(SectionNames[i], text, out valid, out invalid);
+                    summary.Add(SectionLabels[i] + "有 " + valid + " 条有效记录、" + invalid + " 条异常记录");
+                    if (SectionNames[i] != "agenda") continue;
+                    AgendaBefore = LocalDataFile.ReadOptional(AgendaStore.FilePath);
+                    int oldValid, oldInvalid;
+                    CountRows("agenda", LocalDataFile.ReadText(AgendaBefore), out oldValid, out oldInvalid);
+                    ClearsAgenda = valid == 0 && (oldValid > 0 || (invalid == 0 && oldInvalid > 0));
+                }
+                Summary = string.Join(Environment.NewLine, summary);
+            }
+        }
 
         public static void Export(string path)
         {
-            CalendarData.EnsureOverrideFile();
-            AgendaStore.EnsureFile();
-            var sb = new StringBuilder();
-            sb.AppendLine(Header);
-            sb.AppendLine("[settings]");
-            sb.AppendLine(LocalDataFile.ReadText(LocalDataFile.ReadOptional(Settings.FilePath)));
-            sb.AppendLine("[holidays]");
-            sb.AppendLine(LocalDataFile.ReadText(LocalDataFile.ReadOptional(CalendarData.OverrideFilePath)));
-            sb.AppendLine("[agenda]");
-            sb.AppendLine(LocalDataFile.ReadText(LocalDataFile.ReadOptional(AgendaStore.FilePath)));
-            File.WriteAllText(path, sb.ToString());
+            path = Path.GetFullPath(path);
+            string[] sources = { Settings.FilePath, CalendarData.OverrideFilePath, AgendaStore.FilePath };
+            if (sources.Any(source => string.Equals(source, path, StringComparison.OrdinalIgnoreCase)))
+                throw new IOException("请选择单独的备份文件，避免覆盖正在使用的数据。");
+
+            var sections = new Dictionary<string, string>(StringComparer.Ordinal);
+            bool acquired;
+            using (AgendaStore.TryAcquireFileLock(out acquired))
+            {
+                if (!acquired) throw new IOException("日程文件正在写入，请稍后重试导出。");
+                lock (CalendarSync.SelectionGate)
+                lock (HolidayOverrides.Gate)
+                    for (int i = 0; i < SectionNames.Length; i++)
+                        sections.Add(SectionNames[i], LocalDataFile.ReadText(LocalDataFile.ReadOptional(sources[i])));
+            }
+            LocalDataFile.Replace(path, FormatBundle(sections), LocalDataFile.ReadOptional(path));
         }
 
-        // Keep v1 rows, comments and unknown INI keys. A valid export can have an
-        // empty settings section when settings.ini has never been saved.
+        // UTF-16 character count frames each exact text payload. SHA-256 is over
+        // its UTF-8 bytes, independent of the line endings in the framing lines.
+        internal static string FormatBundle(Dictionary<string, string> sections)
+        {
+            var bundle = new StringBuilder().Append(Header).Append('\n');
+            foreach (string section in SectionNames)
+            {
+                string text = sections[section];
+                bundle.Append('[').Append(section).Append("] ").Append(text.Length.ToString(CultureInfo.InvariantCulture))
+                    .Append(' ').Append(Digest(text)).Append('\n').Append(text).Append('\n');
+            }
+            return bundle.Append(EndMarker).Append('\n').ToString();
+        }
+
         internal static Dictionary<string, string> Parse(string bundle)
         {
+            bool legacy;
+            return Parse(bundle, out legacy);
+        }
+
+        private static Dictionary<string, string> Parse(string bundle, out bool legacy)
+        {
+            legacy = true;
             if (bundle == null || bundle.IndexOf('\0') >= 0) return null;
+            int offset = bundle.StartsWith("\uFEFF", StringComparison.Ordinal) ? 1 : 0;
+            string first = FramingLine(bundle, ref offset);
+            legacy = first != Header;
+            Dictionary<string, string> sections = legacy ? ParseLegacy(bundle) : ParseFramed(bundle, offset);
+            if (sections == null) return null;
+            foreach (string row in Lines(sections["settings"]))
+            {
+                string trimmed = row.Trim();
+                if (trimmed.Length > 0 && trimmed[0] != '#' && trimmed[0] != ';' && trimmed.IndexOf('=') <= 0)
+                    return null;
+            }
+            return sections;
+        }
+
+        private static Dictionary<string, string> ParseFramed(string bundle, int offset)
+        {
+            var sections = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (string name in SectionNames)
+            {
+                string line = FramingLine(bundle, ref offset);
+                if (line == null) return null;
+                string[] fields = line.Split(' ');
+                int count;
+                if (fields.Length != 3 || fields[0] != "[" + name + "]"
+                    || !int.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out count)
+                    || count > bundle.Length - offset || fields[2].Length != 64) return null;
+                string text = bundle.Substring(offset, count);
+                offset += count;
+                if (FramingLine(bundle, ref offset) != ""
+                    || !string.Equals(Digest(text), fields[2], StringComparison.OrdinalIgnoreCase)) return null;
+                sections.Add(name, text);
+            }
+            return FramingLine(bundle, ref offset) == EndMarker && offset == bundle.Length ? sections : null;
+        }
+
+        private static string FramingLine(string bundle, ref int offset)
+        {
+            int end = bundle.IndexOf('\n', offset);
+            if (end < 0) return null;
+            int count = end - offset;
+            if (count > 0 && bundle[end - 1] == '\r') count--;
+            string line = bundle.Substring(offset, count);
+            offset = end + 1;
+            return line;
+        }
+
+        private static string Digest(string text)
+        {
+            using (SHA256 sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(LocalDataFile.Utf8.GetBytes(text))).Replace("-", "");
+        }
+
+        // Legacy text backups remain editable. Optional sections mean "leave the
+        // corresponding file alone"; an explicitly blank agenda is previewed.
+        private static Dictionary<string, string> ParseLegacy(string bundle)
+        {
             var sections = new Dictionary<string, StringBuilder>(StringComparer.Ordinal);
             StringBuilder current = null;
             bool header = false;
@@ -47,7 +166,7 @@ namespace ChinaClock
                 if (!header)
                 {
                     if (text.Length == 0) continue;
-                    if (text.TrimStart('\uFEFF') != Header) return null;
+                    if (text.TrimStart('\uFEFF') != LegacyHeader) return null;
                     header = true;
                     continue;
                 }
@@ -65,28 +184,61 @@ namespace ChinaClock
                 if (current != null) current.AppendLine(raw);
                 else if (text.Length > 0 && !text.StartsWith("#", StringComparison.Ordinal)) return null;
             }
-            StringBuilder settings;
-            if (!sections.TryGetValue("settings", out settings)) return null;
-            foreach (string raw in Lines(settings.ToString()))
-            {
-                string text = raw.Trim();
-                if (text.Length > 0 && text[0] != '#' && text[0] != ';' && text.IndexOf('=') <= 0) return null;
-            }
+            if (!sections.ContainsKey("settings")) return null;
             return sections.ToDictionary(pair => pair.Key, pair => pair.Value.ToString().Trim('\r', '\n'), StringComparer.Ordinal);
         }
 
-        public static void Import(string path)
+        private static void CountRows(string section, string contents, out int valid, out int invalid)
         {
+            valid = invalid = 0;
+            var settingsKeys = section == "settings" ? new HashSet<string>(StringComparer.Ordinal) : null;
+            foreach (string raw in Lines(contents))
+            {
+                string row = raw.Trim();
+                if (row.Length == 0 || row[0] == '#' || (settingsKeys != null && row[0] == ';')) continue;
+                bool usable;
+                if (settingsKeys != null)
+                {
+                    int split = row.IndexOf('=');
+                    usable = split > 0 && settingsKeys.Add(row.Substring(0, split).Trim());
+                }
+                else if (section == "holidays")
+                {
+                    string badge;
+                    DateTime from, to;
+                    usable = HolidayOverrides.ReadRange(row, out badge, out from, out to);
+                }
+                else usable = AgendaStore.ParseLine(row) != null;
+                if (usable) valid++;
+                else invalid++;
+            }
+        }
+
+        internal static ImportPreview Preview(string path)
+        {
+            bool legacy;
             Dictionary<string, string> sections;
-            try { sections = Parse(File.ReadAllText(path, LocalDataFile.Utf8)); }
+            try { sections = Parse(File.ReadAllText(path, LocalDataFile.Utf8), out legacy); }
             catch (DecoderFallbackException ex) { throw new FormatException("文件不是可读取的配置备份文本。", ex); }
             if (sections == null)
-                throw new FormatException("请选用结构完整的刻豆配置备份。文件需要一个备份文件头和一个 settings 段。");
-            List<string> settings = PausedSettings(sections["settings"]);
-            sections["settings"] = string.Join(Environment.NewLine, settings);
+                throw new FormatException("文件头、分段长度、校验值或结束标记不完整，或旧版备份的设置段无效。");
+            return new ImportPreview(sections, legacy);
+        }
 
-            // Provider writers acquire WriteGate before the agenda mutex. Let them
-            // finish before reserving the filesystem, then take settings and holidays.
+        internal static string Import(ImportPreview preview, bool confirmedClear)
+        {
+            if (preview.ClearsAgenda && !confirmedClear)
+                throw new InvalidOperationException("还原会清空现有日程，需要单独确认。");
+            var sections = new Dictionary<string, string>(preview.Sections, StringComparer.Ordinal);
+            List<string> settings = PausedSettings(sections["settings"]);
+            sections["settings"] = string.Join(Environment.NewLine, settings) + Environment.NewLine;
+            if (preview.Legacy)
+            {
+                if (sections.ContainsKey("holidays")) sections["holidays"] += Environment.NewLine;
+                if (sections.ContainsKey("agenda")) sections["agenda"] += Environment.NewLine;
+            }
+
+            // Provider writers acquire WriteGate before the shared agenda mutex.
             if (!Monitor.TryEnter(CalendarSync.WriteGate, 2000))
                 throw new IOException("日历同步正在结束，请稍后重试导入。");
             try
@@ -98,8 +250,9 @@ namespace ChinaClock
                     lock (CalendarSync.SelectionGate)
                     lock (HolidayOverrides.Gate)
                     {
-                        ReplaceBundleFiles(sections, Settings.FilePath, CalendarData.OverrideFilePath, AgendaStore.FilePath);
+                        string recovery = ReplaceFiles(sections, new[] { Settings.FilePath, CalendarData.OverrideFilePath, AgendaStore.FilePath }, preview);
                         Settings.LoadLines(settings);
+                        return recovery;
                     }
                 }
             }
@@ -131,17 +284,30 @@ namespace ChinaClock
 
         internal static void ReplaceBundleFiles(Dictionary<string, string> sections, params string[] destinations)
         {
+            ReplaceFiles(sections, destinations, null);
+        }
+
+        private static string ReplaceFiles(Dictionary<string, string> sections, string[] destinations, ImportPreview preview)
+        {
             var files = new List<PreparedFile>();
             try
             {
                 // Read every destination and stage every payload before the first replacement.
+                PreparedFile agenda = null;
                 for (int i = 0; i < SectionNames.Length; i++)
                 {
                     string content;
-                    if (sections.TryGetValue(SectionNames[i], out content))
-                        files.Add(new PreparedFile(destinations[i], content + Environment.NewLine));
+                    if (!sections.TryGetValue(SectionNames[i], out content)) continue;
+                    bool previewsAgenda = preview != null && SectionNames[i] == "agenda";
+                    byte[] original = previewsAgenda ? preview.AgendaBefore : LocalDataFile.ReadOptional(destinations[i]);
+                    // Reject a stale preview before replacing any section.
+                    if (previewsAgenda) LocalDataFile.VerifyOriginal(destinations[i], original);
+                    var file = new PreparedFile(destinations[i], content, original);
+                    files.Add(file);
+                    if (previewsAgenda) agenda = file;
                 }
                 foreach (PreparedFile file in files) file.Commit();
+                return agenda == null ? null : agenda.KeepRecovery();
             }
             catch (Exception ex)
             {
@@ -164,16 +330,23 @@ namespace ChinaClock
             private readonly byte[] _original, _replacement;
             private bool _committed, _replaceAttempted, _preserveBackup;
 
-            public PreparedFile(string path, string contents)
+            public PreparedFile(string path, string contents, byte[] original)
             {
                 _path = path;
-                _original = LocalDataFile.ReadOptional(path);
+                _original = original;
                 _replacement = LocalDataFile.Utf8.GetBytes(contents);
                 _backup = path + ".before-import-" + Guid.NewGuid().ToString("N") + ".bak";
                 _stage = LocalDataFile.Stage(path, _replacement);
             }
 
             public string RecoveryPath { get { return _original == null ? _path : _backup; } }
+
+            public string KeepRecovery()
+            {
+                if (_original == null) return null;
+                _preserveBackup = true;
+                return _backup;
+            }
 
             public void Commit()
             {

@@ -54,6 +54,7 @@ namespace ChinaClock
         private static readonly object CacheGate = new object();
         private static volatile List<AgendaItem> _items;
         private static readonly Regex TimeRx = new Regex("^(\\d{1,2}:\\d{2})\\s*", RegexOptions.Compiled);
+        private static readonly Regex QuickEditTimePrefix = new Regex(@"^\d{1,2}\s*[:：](?:\s*\d|$)", RegexOptions.Compiled);
         // 提前 N 天前缀：中文 提前 / 英文 advance（大小写不敏感；英文别名供 AI/跨平台脚本生成，见 MCP bridge）
         private static readonly Regex AdvanceRx = new Regex("^(?:提前|advance)\\s*(\\d{1,2})\\s*",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -453,6 +454,14 @@ namespace ChinaClock
         // 返回 false=读锁失败/读取失败/写盘失败
         public static bool Set(DateTime d, List<string> texts, HashSet<string> baseline)
         {
+            string validationError;
+            return Set(d, texts, baseline, out validationError);
+        }
+
+        public static bool Set(DateTime d, List<string> texts, HashSet<string> baseline, out string validationError)
+        {
+            List<string> target;
+            if (!TryQuickEditLines(d, texts, baseline, out target, out validationError)) return false;
             bool acquired;
             using (IDisposable lk = TryAcquireFileLock(out acquired))
             {
@@ -462,20 +471,6 @@ namespace ChinaClock
                 catch (Exception ex) { _loadError = ex.Message; return false; }
                 if (!File.Exists(FilePath) && raw.Count == 0) raw = HeaderLines();
 
-                // 用户改完的目标集合（规范行）
-                List<string> target = new List<string>();
-                if (texts != null)
-                    foreach (string t in texts)
-                    {
-                        // 与解析对称：行首 HH:mm 提取为 Time（否则保存后丢时间、提醒失效）
-                        AgendaItem it = new AgendaItem(); it.Date = d.Date;
-                        string s = t;
-                        Match tm = TimeRx.Match(s);
-                        if (tm.Success) { it.Time = tm.Groups[1].Value; s = s.Substring(tm.Length).Trim(); }
-                        if (s.Length == 0) continue;
-                        it.Text = s;
-                        target.Add(BuildLine(it));
-                    }
                 var targetSet = new HashSet<string>(target);
 
                 var next = new List<string>(raw);
@@ -525,6 +520,43 @@ namespace ChinaClock
                 Reload(); // 下次访问按新文件重载
                 return true;
             }
+        }
+
+        private static bool TryQuickEditLines(DateTime day, List<string> input, HashSet<string> baseline, out List<string> target, out string error)
+        {
+            target = new List<string>();
+            error = null;
+            if (input == null) return true;
+            string date = ItDate(day);
+            for (int i = 0; i < input.Count; i++)
+            {
+                string row = (input[i] ?? "").Trim();
+                if (row.Length == 0) continue; // A visibly blank row is an explicit removal.
+                AgendaItem item = ParseLine(date + "|" + row);
+                if (QuickEditTimePrefix.IsMatch(row))
+                {
+                    Match time = TimeRx.Match(row);
+                    DateTime clock;
+                    bool extraTime = time.Success && time.Length == time.Groups[1].Length && time.Length < row.Length
+                        && (char.IsDigit(row[time.Length]) || row[time.Length] == ':' || row[time.Length] == '：');
+                    bool validTime = time.Success && !extraTime
+                        && DateTime.TryParseExact(time.Groups[1].Value, "H:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out clock);
+                    // Existing all-day titles such as "1:1 沟通" remain editable alongside timed rows.
+                    bool unchangedTitle = item != null && item.Time == null && baseline != null && baseline.Contains(BuildLine(item));
+                    if (!validTime && !unchangedTitle)
+                    {
+                        error = "第 " + (i + 1) + " 行的提醒时间无效，请使用 24 小时制，例如 09:30。";
+                        return false;
+                    }
+                }
+                if (item == null)
+                {
+                    error = "第 " + (i + 1) + " 行缺少日程内容，请在时间后填写内容，或清空该行以删除。";
+                    return false;
+                }
+                target.Add(BuildLine(item));
+            }
+            return true;
         }
 
         // 打开编辑器时的基线：当天可编辑的一次性条目（规范行集合）

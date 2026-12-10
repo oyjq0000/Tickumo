@@ -705,7 +705,7 @@ internal static class Program
             "}}}," +
             "{" +
             "\"name\":\"agenda_update\"," +
-            "\"description\":\"修改日程：先用 ref 或唯一命中的 query 定位，再传入要改的字段（未传字段保持不变）。改后若与另一条语义重复会拒绝。time 传空串清除时间；advance_days 传 0 清除提前提醒；跨天改单日传 end_date=date 或 end_date=空串；yearly/lunar 转 recurrence=none 时需给 date。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" +
+            "\"description\":\"修改日程：先用 ref 或唯一命中的 query 定位，再传入要改的字段（未传字段保持不变）。改后若与另一条语义重复会拒绝。time 传空串清除时间；advance_days 传 0 清除提前提醒；跨天改单日传 end_date=date 或 end_date=空串；每年/农历日程转倒数或一次性日程时需给 date。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" +
             "\"ref\":{\"type\":\"string\",\"description\":\"agenda.txt 原始行（来自读侧工具）\"}," +
             "\"query\":{\"type\":\"string\",\"description\":\"内容关键词（仅命中 1 条时执行）\"}," +
             "\"date\":{\"type\":\"string\",\"description\":\"新日期 yyyy-MM-dd\"}," +
@@ -1038,27 +1038,35 @@ internal static class Program
         // recurrence/countdown → 条目形态字段（更新基项）
         private static bool ShapeArg(Dictionary<string, object> args, AgendaCore.Item it, bool hasDate, out string err)
         {
-            err = null;
+            bool? countdown;
+            if (!OptionalBool(args, "countdown", out countdown, out err)) return false;
             string rec = Json.Str(args, "recurrence");
-            object cdO = Json.Val(args, "countdown");
-            bool cdGiven = cdO is bool;
-            bool cd = cdGiven && (bool)cdO;
+            bool wasRecurring = it.Yearly;
 
-            if (cd && rec != null && rec != "none")
+            if (countdown == true && rec != null && rec != "none")
             { err = "参数错误：countdown 与 recurrence 互斥（倒数日本身就是一次性目标日）。"; return false; }
             if (rec != null && rec != "none" && rec != "solar_yearly" && rec != "lunar_yearly")
             { err = "参数错误：recurrence 只支持 none/solar_yearly/lunar_yearly，收到 \"" + rec + "\"。"; return false; }
 
             // 应用 countdown
-            if (cdGiven) it.Countdown = cd;
-            if (it.Countdown) { it.LunarMonth = it.SolarMonth = -1; it.EndDate = DateTime.MinValue; return true; }
+            if (countdown.HasValue) it.Countdown = countdown.Value;
+            if (it.Countdown)
+            {
+                if (wasRecurring && (!hasDate || it.Date == DateTime.MinValue))
+                {
+                    err = "参数错误：每年或农历重复日程转为倒数日时，必须明确提供有效目标日 date（yyyy-MM-dd）。";
+                    return false;
+                }
+                it.LunarMonth = it.SolarMonth = -1;
+                it.EndDate = DateTime.MinValue;
+                return true;
+            }
 
             // 应用 recurrence
             string eff = rec;
             if (eff == null) eff = it.LunarMonth > 0 ? "lunar_yearly" : (it.SolarMonth > 0 ? "solar_yearly" : "none");
             if (eff == "none")
             {
-                bool wasRecurring = it.LunarMonth > 0 || it.SolarMonth > 0 || it.Countdown;
                 if (wasRecurring && !hasDate)
                 { err = "参数错误：从每年/农历/倒数转为一次性日程需同时提供 date（重复条目无具体日期可继承）。"; return false; }
                 it.LunarMonth = it.SolarMonth = -1;
@@ -1086,6 +1094,17 @@ internal static class Program
             return true;
         }
 
+        private static bool OptionalBool(Dictionary<string, object> args, string key, out bool? value, out string error)
+        {
+            object raw;
+            value = null;
+            error = null;
+            if (args == null || !args.TryGetValue(key, out raw)) return true;
+            if (raw is bool) { value = (bool)raw; return true; }
+            error = "参数错误：" + key + " 需为 JSON 布尔值 true 或 false。";
+            return false;
+        }
+
         // end_date 局部更新语义（审查 T12）：未传 → 保留旧值（跨天事件只改 text 不再
         // 误报"end_date 须为 yyyy-MM-dd"）；空串 → 清除跨天变单日；传值 → 校验后生效
         private static bool EndDateArg(Dictionary<string, object> args, AgendaCore.Item it, out string err)
@@ -1107,27 +1126,24 @@ internal static class Program
         // 返回 null 表示已通过 err 返回失败原因；命中多条时 errText 带候选清单
         private static List<string> ResolveTargets(Dictionary<string, object> args, List<string> raw, out string err)
         {
-            err = null;
-            string reft = Json.Str(args, "ref");
-            string query = Json.Str(args, "query");
-            if (!string.IsNullOrEmpty(reft) && !string.IsNullOrEmpty(query))
+            string reft, query;
+            if (!Selector(args, "ref", out reft, out err) || !Selector(args, "query", out query, out err)) return null;
+            if (reft != null && query != null)
             { err = "参数错误：ref 与 query 二选一（ref 精确、query 模糊）。"; return null; }
-            if (string.IsNullOrEmpty(reft) && string.IsNullOrEmpty(query))
+            if (reft == null && query == null)
             { err = "参数错误：需要 ref（读侧工具返回的原始行）或 query（内容关键词）。"; return null; }
 
-            if (!string.IsNullOrEmpty(reft))
+            if (reft != null)
             {
-                string key = reft.Trim();
-                List<string> hits = raw.FindAll(delegate(string l) { return l.Trim() == key; });
+                List<string> hits = raw.FindAll(delegate(string l) { return l.Trim() == reft; });
                 if (hits.Count == 0)
                 { err = "未找到该行（可能已被删除或改动）。当前相近行可用 agenda_list / agenda_search 重新获取。"; return null; }
                 return hits;
             }
             // query：在解析后的条目里按内容找（含倒数日）
             List<AgendaCore.Item> items = AgendaCore.ParseLines(raw);
-            string q = query.Trim();
-            List<AgendaCore.Item> cand = items.FindAll(delegate(AgendaCore.Item it2) { return it2.Text.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0; });
-            if (cand.Count == 0) { err = "无匹配日程：\"" + q + "\"。"; return null; }
+            List<AgendaCore.Item> cand = items.FindAll(delegate(AgendaCore.Item it2) { return it2.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0; });
+            if (cand.Count == 0) { err = "无匹配日程：\"" + query + "\"。"; return null; }
             if (cand.Count > 1)
             {
                 var sb = new StringBuilder("query 命中 ").Append(cand.Count).Append(" 条，为防误删请改用 ref 精确定位其一：");
@@ -1140,6 +1156,18 @@ internal static class Program
             return raw.FindAll(delegate(string l) { return l.Trim() == target; });
         }
 
+        private static bool Selector(Dictionary<string, object> args, string key, out string value, out string error)
+        {
+            value = null;
+            error = null;
+            object raw;
+            if (args == null || !args.TryGetValue(key, out raw)) return true;
+            string text = raw as string;
+            if (text != null && (value = text.Trim()).Length > 0) return true;
+            error = "参数错误：" + key + " 需为去除首尾空白后仍非空的字符串。";
+            return false;
+        }
+
         // ---- agenda_add ----
 
         private static string ToolAdd(Dictionary<string, object> args, out bool err)
@@ -1147,6 +1175,8 @@ internal static class Program
             err = false;
             var it = new AgendaCore.Item();
             string e;
+            bool? dry;
+            if (!OptionalBool(args, "dry_run", out dry, out e)) { err = true; return e; }
             if (!NeedDate(args, "date", ref it.Date, out e)) { err = true; return e; }
             string text;
             if (!NeedText(args, "text", null, out text, out e)) { err = true; return e; }
@@ -1158,7 +1188,6 @@ internal static class Program
             if (it.Text == null || it.Text.Length == 0) { err = true; return "参数错误：text 不能为空。"; }
 
             string line = AgendaCore.BuildLine(it);
-            bool dry = Json.Val(args, "dry_run") is bool && (bool)Json.Val(args, "dry_run");
 
             // 读-改-写事务全程持锁（审查 R01）：此前读取在锁外，两个并发 add 各自
             // 基于同一旧版本追加再依次写入，后写覆盖先写（丢日程）
@@ -1182,7 +1211,7 @@ internal static class Program
                     }
                 }
 
-                if (dry) return "dry_run 预览（未写入）：\n行：" + line + "\nref=" + line;
+                if (dry == true) return "dry_run 预览（未写入）：\n行：" + line + "\nref=" + line;
 
                 bool fresh = !exists;
                 if (fresh) raw.AddRange(AgendaCore.FreshFileHeader);
@@ -1199,6 +1228,9 @@ internal static class Program
         private static string ToolDelete(Dictionary<string, object> args, out bool err)
         {
             err = false;
+            string e;
+            bool? dry;
+            if (!OptionalBool(args, "dry_run", out dry, out e)) { err = true; return e; }
             bool lockOk;
             using (IDisposable lk = AgendaCore.TryAcquireFileLock(out lockOk))
             {
@@ -1206,13 +1238,11 @@ internal static class Program
                 bool exists; string readErr;
                 List<string> raw = AgendaCore.TryReadRawLines(out exists, out readErr);
                 if (raw == null) { err = true; return "读取 agenda.txt 失败，未删除：" + readErr; } // 审查 T02：不把读失败当空文件
-                string e;
                 List<string> hits = ResolveTargets(args, raw, out e);
                 if (e != null) { err = true; return e; }
-                bool dry = Json.Val(args, "dry_run") is bool && (bool)Json.Val(args, "dry_run");
                 string preview = string.Join("\n", hits.ToArray());
 
-                if (dry) return "dry_run 预览（未删除）：\n" + preview;
+                if (dry == true) return "dry_run 预览（未删除）：\n" + preview;
                 raw.RemoveAll(delegate(string l) { return hits.Contains(l.Trim()) || hits.Contains(l); });
                 if (!AgendaCore.WriteRawLines(raw)) { err = true; return "写入 agenda.txt 失败（文件被占用或磁盘错误），未删除。"; }
                 return "已删除 " + hits.Count + " 条：\n" + preview
@@ -1225,6 +1255,9 @@ internal static class Program
         private static string ToolUpdate(Dictionary<string, object> args, out bool err)
         {
             err = false;
+            string e;
+            bool? dry;
+            if (!OptionalBool(args, "dry_run", out dry, out e)) { err = true; return e; }
             bool lockOk;
             using (IDisposable lk = AgendaCore.TryAcquireFileLock(out lockOk))
             {
@@ -1232,7 +1265,6 @@ internal static class Program
                 bool exists; string readErr;
                 List<string> raw = AgendaCore.TryReadRawLines(out exists, out readErr);
                 if (raw == null) { err = true; return "读取 agenda.txt 失败，未更新：" + readErr; } // 审查 T02
-                string e;
                 List<string> hits = ResolveTargets(args, raw, out e);
                 if (e != null) { err = true; return e; }
                 string oldLine = hits[0].Trim();
@@ -1268,7 +1300,6 @@ internal static class Program
                 }
 
                 string newLine = AgendaCore.BuildLine(it);
-                bool dry = Json.Val(args, "dry_run") is bool && (bool)Json.Val(args, "dry_run");
 
                 // 与“其他”条目的语义去重（自己除外）
                 string id = AgendaCore.Identity(it);
@@ -1279,7 +1310,7 @@ internal static class Program
                     { err = true; return "修改后与现有条目语义重复，未写入。\n现有条目 ref=" + other.Raw; }
                 }
 
-                if (dry) return "dry_run 预览（未写入）：\n旧行：" + oldLine + "\n新行：" + newLine;
+                if (dry == true) return "dry_run 预览（未写入）：\n旧行：" + oldLine + "\n新行：" + newLine;
                 if (newLine == oldLine) return "内容无变化（新行与旧行相同），未写入。";
 
                 bool replaced = false;

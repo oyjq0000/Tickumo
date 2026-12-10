@@ -143,6 +143,78 @@ Send-Raw '{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"agend
 $r = Wait-Line
 Check 'agenda_add stdio 拒绝含 | 内容' ($r.Contains('"isError":true') -and $r.Contains('不能包含')) $r
 
+$script:toolId = 26
+$agendaPath = Join-Path $tmp 'agenda.txt'
+$reviewUtf8 = [Text.UTF8Encoding]::new($false)
+function Test-Tool([string]$name, [hashtable]$arguments) {
+  $script:toolId++
+  Send-Raw (ConvertTo-Json -InputObject @{ jsonrpc = '2.0'; id = $script:toolId; method = 'tools/call';
+    params = @{ name = $name; arguments = $arguments } } -Compress -Depth 5)
+  $response = ConvertFrom-Json -InputObject (Wait-Line)
+  if ($response.id -ne $script:toolId -or $null -eq $response.result) { throw 'Invalid MCP response.' }
+  return $response.result
+}
+
+function Get-AgendaBytes {
+  return [Convert]::ToBase64String([IO.File]::ReadAllBytes($agendaPath))
+}
+
+foreach ($count in @(0, 1, 2)) {
+  $fixture = @('# Fixture', '  ')
+  if ($count -gt 0) { $fixture += '2027-01-10|唯一目标' }
+  if ($count -gt 1) { $fixture += '2027-01-11|另一个目标' }
+  [IO.File]::WriteAllLines($agendaPath, [string[]]$fixture, $reviewUtf8)
+  $before = Get-AgendaBytes
+  $unchanged = $true
+  foreach ($bad in @(
+    @{ tool = 'agenda_delete'; field = 'query'; args = @{ query = " `t " } },
+    @{ tool = 'agenda_delete'; field = 'ref'; args = @{ ref = '  ' } },
+    @{ tool = 'agenda_update'; field = 'query'; args = @{ query = '  '; text = '新标题' } },
+    @{ tool = 'agenda_add'; field = 'dry_run'; args = @{ date = '2027-01-12'; text = '新建'; dry_run = 'true' } },
+    @{ tool = 'agenda_add'; field = 'countdown'; args = @{ date = '2027-01-12'; text = '新建'; countdown = 'true' } },
+    @{ tool = 'agenda_delete'; field = 'dry_run'; args = @{ query = '唯一目标'; dry_run = $null } },
+    @{ tool = 'agenda_update'; field = 'dry_run'; args = @{ query = '唯一目标'; text = '新标题'; dry_run = 1 } }
+  )) {
+    $reply = Test-Tool $bad.tool $bad.args
+    $unchanged = $unchanged -and $reply.isError -and $reply.content[0].text.Contains($bad.field) -and (Get-AgendaBytes) -ceq $before
+  }
+  if ($count -gt 0) {
+    $reply = Test-Tool 'agenda_update' @{ query = '唯一目标'; countdown = 'false' }
+    $unchanged = $unchanged -and $reply.isError -and $reply.content[0].text.Contains('countdown') -and (Get-AgendaBytes) -ceq $before
+  }
+  Check ("R05 $count 条日程时拒绝空白选择器和错误布尔类型，文件字节不变") $unchanged ''
+
+  $reply = Test-Tool 'agenda_add' @{ date = '2027-01-12'; text = '预览'; dry_run = $true }
+  $safePreview = -not $reply.isError -and $reply.content[0].text.Contains('2027-01-12|预览') -and (Get-AgendaBytes) -ceq $before
+  if ($count -gt 0) {
+    $reply = Test-Tool 'agenda_update' @{ query = '  唯一目标  '; text = '改名预览'; dry_run = $true }
+    $safePreview = $safePreview -and -not $reply.isError -and $reply.content[0].text.Contains('2027-01-10|改名预览') -and (Get-AgendaBytes) -ceq $before
+    $reply = Test-Tool 'agenda_delete' @{ ref = ' 2027-01-10|唯一目标 '; dry_run = $true }
+    $safePreview = $safePreview -and -not $reply.isError -and $reply.content[0].text.Contains('2027-01-10|唯一目标') -and (Get-AgendaBytes) -ceq $before
+  }
+  Check ("R05 $count 条日程时合法布尔预览正常且不写文件") $safePreview ''
+}
+
+$annual = @('每年 05-21|公历生日', '农历 08-15|农历生日')
+[IO.File]::WriteAllLines($agendaPath, [string[]]$annual, $reviewUtf8)
+$before = Get-AgendaBytes
+$needsDate = $true
+foreach ($row in $annual) {
+  $reply = Test-Tool 'agenda_update' @{ ref = $row; countdown = $true }
+  $needsDate = $needsDate -and $reply.isError -and $reply.content[0].text.Contains('date') -and (Get-AgendaBytes) -ceq $before
+  foreach ($invalidDate in @('', '2027-02-29', '0001-01-01')) {
+    $reply = Test-Tool 'agenda_update' @{ ref = $row; countdown = $true; date = $invalidDate }
+    $needsDate = $needsDate -and $reply.isError -and $reply.content[0].text.Contains('date') -and (Get-AgendaBytes) -ceq $before
+  }
+}
+Check 'R08 公历与农历重复转倒数需明确有效目标日' $needsDate ''
+$solar = Test-Tool 'agenda_update' @{ ref = $annual[0]; countdown = $true; date = '2027-05-21' }
+$lunar = Test-Tool 'agenda_update' @{ ref = $annual[1]; countdown = $true; date = '2027-09-15' }
+$onDisk = [IO.File]::ReadAllLines($agendaPath)
+$converted = -not $solar.isError -and -not $lunar.isError -and $onDisk.Count -eq 2
+$converted = $converted -and $onDisk -ccontains '倒数 2027-05-21|公历生日' -and $onDisk -ccontains '倒数 2027-09-15|农历生日'
+Check 'R08 公历与农历重复可以按明确日期转为倒数' $converted ($onDisk -join ';')
+
 # ---- 6. EOF：关 stdin → 进程退出码 0 ----
 $p.StandardInput.Close()
 $p.WaitForExit(5000) | Out-Null

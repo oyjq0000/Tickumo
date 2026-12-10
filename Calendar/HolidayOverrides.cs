@@ -95,7 +95,7 @@ namespace ChinaClock
             }
         }
 
-        private static bool ReadRange(string raw, out string badge, out DateTime start, out DateTime end)
+        internal static bool ReadRange(string raw, out string badge, out DateTime start, out DateTime end)
         {
             badge = null;
             start = end = DateTime.MinValue;

@@ -804,15 +804,25 @@ namespace ChinaClock
                     if (dlg.ShowDialog(this) != DialogResult.OK) return;
                     path = dlg.FileName;
                 }
-                if (MessageBox.Show(this, "将用备份还原其中的本地文件，并暂停日历双向同步。恢复同步前，请先核对两端日程。恢复后会按同步规则合并，可能传播删除。", Brand.DisplayName,
+                ConfigBundle.ImportPreview preview;
+                try { preview = ConfigBundle.Preview(path); }
+                catch (FormatException ex) { MessageBox.Show(this, "备份格式错误。\n" + ex.Message, Brand.DisplayName); return; }
+                catch (Exception ex) { MessageBox.Show(this, "无法读取备份或当前日程。\n" + ex.Message, Brand.DisplayName); return; }
+                if (MessageBox.Show(this, preview.Summary + "\n\n还原会暂停日历双向同步。恢复同步前请核对两端日程，恢复后按同步规则对账。", Brand.DisplayName,
                     MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+                bool confirmedClear = false;
+                if (preview.ClearsAgenda)
+                {
+                    confirmedClear = MessageBox.Show(this, "此备份没有有效日程。还原后会移除当前日程，原文件将保留为可恢复副本。确定继续？", "确认清空日程",
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+                    if (!confirmedClear) return;
+                }
                 Enabled = false;
                 UseWaitCursor = true;
                 System.Threading.ThreadPool.QueueUserWorkItem(delegate
                 {
-                    string error = null;
-                    try { ConfigBundle.Import(path); }
-                    catch (FormatException ex) { error = "备份格式错误。\n" + ex.Message; }
+                    string error = null, recovery = null;
+                    try { recovery = ConfigBundle.Import(preview, confirmedClear); }
                     catch (Exception ex) { error = "备份读取或写入失败。\n" + ex.Message; }
                     try
                     {
@@ -831,7 +841,9 @@ namespace ChinaClock
                             CalDavSync.Initialize();
                             if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
                             Retheme();
-                            MessageBox.Show(this, "本地备份已还原。日历双向同步已暂停，可在同步设置中恢复。", Brand.DisplayName);
+                            string message = "本地备份已还原。日历双向同步已暂停，可在同步设置中恢复。";
+                            if (recovery != null) message += "\n\n导入前的日程副本\n" + recovery;
+                            MessageBox.Show(this, message, Brand.DisplayName);
                         });
                     }
                     catch (InvalidOperationException) { }

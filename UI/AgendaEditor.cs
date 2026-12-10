@@ -224,17 +224,13 @@ namespace ChinaClock
 
         private void Save()
         {
-            List<string> items = new List<string>();
-            foreach (string raw in _box.Lines)
-            {
-                string t = raw.Trim();
-                if (t.Length > 0) items.Add(t);
-            }
+            var items = new List<string>(_box.Lines);
+            string validationError;
             // 读取/写盘失败时拒绝覆盖（审查 T02）：保留窗口让用户复制内容，文件未被改动
-            if (!AgendaStore.Set(_day, items, _baseline))
+            if (!AgendaStore.Set(_day, items, _baseline, out validationError))
             {
-                MessageBox.Show("保存失败：日程文件读取或写入异常（" + (AgendaStore.LoadError ?? "IO 错误")
-                    + "）。原文件未改动，请稍后重试或直接编辑 agenda.txt。", "日程备忘");
+                MessageBox.Show(this, validationError ?? ("保存失败：日程文件读取或写入异常（" + (AgendaStore.LoadError ?? "IO 错误")
+                    + "）。原文件未改动，请稍后重试或直接编辑 agenda.txt。"), "日程备忘", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             CalendarSync.PushSoon();

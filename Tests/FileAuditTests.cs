@@ -17,7 +17,9 @@ namespace ChinaClock
             {
                 CheckHolidayEdits(dir, check);
                 CheckBundleRestore(dir, check);
+                CheckVerifiedBackups(dir, check);
                 CheckRestoreUsesAgendaLock(dir, check);
+                CheckQuickEditValidation(check);
                 CheckAnnualFeed(dir, check);
                 CheckCachePublication(check);
             }
@@ -26,6 +28,42 @@ namespace ChinaClock
             {
                 foreach (string file in Directory.GetFiles(dir)) File.Delete(file);
                 Directory.Delete(dir);
+            }
+        }
+
+        private static void CheckQuickEditValidation(Action<string, bool, string> check)
+        {
+            RequireIsolatedAgenda();
+            string path = AgendaStore.FilePath;
+            byte[] original = LocalDataFile.ReadOptional(path);
+            try
+            {
+                const string kept = "2027-01-10|1:1 沟通";
+                const string otherTitle = "2027-01-10|2026:总结";
+                const string once = "2027-01-10|10:00 例会";
+                File.WriteAllText(path, "# 保留的注释\r\n" + kept + "\r\n" + otherTitle + "\r\n" + once + "\r\n", Encoding.UTF8);
+                AgendaStore.Reload();
+                var day = new DateTime(2027, 1, 10);
+                var baseline = AgendaStore.EditableBaseline(day);
+                byte[] before = File.ReadAllBytes(path);
+                string error;
+                bool bareTime = !AgendaStore.Set(day, new List<string> { "1:1 沟通", "", "10:00" }, baseline, out error)
+                    && error.Contains("第 3 行") && error.Contains("缺少日程内容");
+                bool invalidTime = !AgendaStore.Set(day, new List<string> { "下午计划", "24:00 例会" }, baseline, out error)
+                    && error.Contains("第 2 行") && error.Contains("时间无效");
+                bool invalidShape = !AgendaStore.Set(day, new List<string> { "10:000 例会" }, baseline, out error)
+                    && error.Contains("第 1 行");
+                check("R04 快速编辑逐行拒绝只有时间及无效时间，原文件字节不变",
+                    bareTime && invalidTime && invalidShape && File.ReadAllBytes(path).SequenceEqual(before), error);
+
+                bool saves = AgendaStore.Set(day, new List<string> { "1:1 沟通", "2026:总结", "  " }, baseline, out error);
+                check("R04 快速编辑保留已有冒号标题，用户清空行时确实可删除",
+                    saves && File.ReadAllLines(path).SequenceEqual(new[] { "# 保留的注释", kept, otherTitle }), error);
+            }
+            finally
+            {
+                RestoreOptional(path, original);
+                AgendaStore.Reload();
             }
         }
 
@@ -97,6 +135,104 @@ namespace ChinaClock
                 && File.ReadAllText(holidays).Contains("班 2026-10-04") && File.ReadAllText(agenda).Contains("坏行保留"), "");
         }
 
+        private static void CheckVerifiedBackups(string dir, Action<string, bool, string> check)
+        {
+            RequireIsolatedAgenda();
+            string path = Path.Combine(dir, "checked-backup.txt");
+            var sections = new Dictionary<string, string>
+            {
+                { "settings", "ThemeMode=2\r\n" }, { "holidays", "" }, { "agenda", "2027-01-10|航班 🛫\r\n[end]\r\n" }
+            };
+            string versionTwo = ConfigBundle.FormatBundle(sections);
+            Dictionary<string, string> parsed = ConfigBundle.Parse(versionTwo);
+            int holidays = versionTwo.IndexOf("[holidays]", StringComparison.Ordinal);
+            int agenda = versionTwo.IndexOf("[agenda]", StringComparison.Ordinal);
+            int endMarker = versionTwo.LastIndexOf("[end]", StringComparison.Ordinal);
+            check("R06 新备份保真回读，拒绝截断、缺段、长度异常及同长度内容篡改",
+                parsed != null && sections.All(pair => parsed[pair.Key] == pair.Value)
+                && ConfigBundle.Parse(versionTwo.Substring(0, endMarker)) == null
+                && ConfigBundle.Parse(versionTwo.Substring(0, agenda) + "[agenda]\n") == null
+                && ConfigBundle.Parse(versionTwo.Remove(holidays, agenda - holidays)) == null
+                && ConfigBundle.Parse(versionTwo.Replace("[holidays] 0", "[holidays] 1")) == null
+                && ConfigBundle.Parse(versionTwo.Replace("航班", "出发")) == null, "");
+
+            string agendaFile = AgendaStore.FilePath, settingsFile = Settings.FilePath, holidaysFile = CalendarData.OverrideFilePath;
+            byte[] oldAgenda = LocalDataFile.ReadOptional(agendaFile);
+            byte[] oldSettings = LocalDataFile.ReadOptional(settingsFile);
+            byte[] oldHolidays = LocalDataFile.ReadOptional(holidaysFile);
+            bool oldPause = Settings.CalendarSyncPausedAfterRestore;
+            int oldTheme = Settings.ThemeMode;
+            try
+            {
+                File.WriteAllText(agendaFile, "2027-01-10|原有日程\r\n坏行\r\n", Encoding.UTF8);
+                File.WriteAllText(settingsFile, "ThemeMode=1\r\n", Encoding.UTF8);
+                File.WriteAllText(holidaysFile, "休 2027-01-10\r\n");
+                File.WriteAllText(path, "上一版备份");
+                byte[] oldBackup = File.ReadAllBytes(path);
+                bool blocked;
+                using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    blocked = FailsWithIo(delegate { ConfigBundle.Export(path); });
+                bool preserved = File.ReadAllBytes(path).SequenceEqual(oldBackup);
+                ConfigBundle.Export(path);
+                var exported = ConfigBundle.Preview(path);
+                check("R06 原备份无法替换时逐字节保留，释放后原子导出通过校验",
+                    blocked && preserved && exported.Summary.Contains("分段校验通过")
+                    && exported.Summary.Contains("日程有 1 条有效记录、1 条异常记录"), "");
+
+                const string legacyPrefix = "# ChinaClock 配置备份 v1\r\n[settings]\r\nThemeMode=2\r\n";
+                File.WriteAllText(path, legacyPrefix);
+                bool omission = ConfigBundle.Preview(path).Summary.Contains("日程未包含，保留当前文件");
+                File.WriteAllText(path, legacyPrefix + "[holidays]\r\n班 2027-01-10\r\n坏条目\r\n[agenda]\r\n");
+                var legacy = ConfigBundle.Preview(path);
+                check("R06 旧备份保留分段兼容，显示有效和异常条数及空日程确认",
+                    omission && legacy.ClearsAgenda && legacy.Summary.Contains("旧版备份")
+                    && legacy.Summary.Contains("节假日有 1 条有效记录、1 条异常记录")
+                    && legacy.Summary.Contains("日程有 0 条有效记录、0 条异常记录"), "");
+
+                sections["agenda"] = "";
+                File.WriteAllText(path, ConfigBundle.FormatBundle(sections));
+                ConfigBundle.ImportPreview blank = ConfigBundle.Preview(path);
+                byte[] before = File.ReadAllBytes(agendaFile);
+                byte[] beforeSettings = File.ReadAllBytes(settingsFile);
+                bool refused = false;
+                try { ConfigBundle.Import(blank, false); }
+                catch (InvalidOperationException) { refused = true; }
+                bool unchanged = File.ReadAllBytes(agendaFile).SequenceEqual(before) && File.ReadAllBytes(settingsFile).SequenceEqual(beforeSettings);
+                File.AppendAllText(agendaFile, "2027-01-11|确认间的新日程\r\n");
+                byte[] newest = File.ReadAllBytes(agendaFile);
+                bool stale = FailsWithIo(delegate { ConfigBundle.Import(blank, true); });
+                bool held = File.ReadAllBytes(agendaFile).SequenceEqual(newest) && File.ReadAllBytes(settingsFile).SequenceEqual(beforeSettings);
+                blank = ConfigBundle.Preview(path);
+                string recovery = ConfigBundle.Import(blank, true);
+                check("R06 正常空段需要专门确认，过时确认不能清除新日程，已确认时逐字节保留恢复副本",
+                    blank.ClearsAgenda && refused && unchanged && stale && held && File.ReadAllBytes(agendaFile).Length == 0
+                    && recovery != null && File.ReadAllBytes(recovery).SequenceEqual(newest)
+                    && CalendarSync.WritesPaused && File.ReadAllText(settingsFile).Contains("CalendarSyncPausedAfterRestore=True"), "");
+                if (recovery != null) File.Delete(recovery);
+            }
+            finally
+            {
+                RestoreOptional(agendaFile, oldAgenda);
+                RestoreOptional(settingsFile, oldSettings);
+                RestoreOptional(holidaysFile, oldHolidays);
+                Settings.CalendarSyncPausedAfterRestore = oldPause;
+                Settings.ThemeMode = oldTheme;
+                AgendaStore.Reload();
+            }
+        }
+
+        private static void RequireIsolatedAgenda()
+        {
+            if (!AgendaFileLock.Name.StartsWith("Local\\ChinaClock_AgendaFile_Test_", StringComparison.Ordinal))
+                throw new InvalidOperationException("文件回归必须在隔离数据和互斥体中运行。");
+        }
+
+        private static void RestoreOptional(string path, byte[] original)
+        {
+            if (original == null) File.Delete(path);
+            else File.WriteAllBytes(path, original);
+        }
+
         private static void CheckAnnualFeed(string dir, Action<string, bool, string> check)
         {
             string path = Path.Combine(dir, "holidays-cache.txt");
@@ -115,8 +251,7 @@ namespace ChinaClock
 
         private static void CheckRestoreUsesAgendaLock(string dir, Action<string, bool, string> check)
         {
-            if (!AgendaFileLock.Name.StartsWith("Local\\ChinaClock_AgendaFile_Test_", StringComparison.Ordinal))
-                throw new InvalidOperationException("导入锁回归必须在隔离数据和互斥体中运行。");
+            RequireIsolatedAgenda();
             string path = Path.Combine(dir, "competing-restore.txt");
             File.WriteAllText(path, "# ChinaClock 配置备份 v1\r\n[settings]\r\nThemeMode=2\r\n"
                 + "[agenda]\r\n2027-01-01|等待取得日程锁\r\n");
@@ -139,7 +274,7 @@ namespace ChinaClock
                 try
                 {
                     bool competingWriter = ready.Wait(5000) && held;
-                    bool blocked = competingWriter && FailsWithIo(delegate { ConfigBundle.Import(path); });
+                    bool blocked = competingWriter && FailsWithIo(delegate { ConfigBundle.Import(ConfigBundle.Preview(path), false); });
                     LocalDataFile.VerifyOriginal(Settings.FilePath, oldSettings);
                     LocalDataFile.VerifyOriginal(AgendaStore.FilePath, oldAgenda);
                     check("B01 导入与日程写入方共用互斥体，占用期间两个文件均未改动", blocked, "");
