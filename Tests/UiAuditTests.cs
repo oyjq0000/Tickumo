@@ -11,7 +11,13 @@ namespace ChinaClock
         internal static void Run(Action<string, bool, string> check)
         {
             Reminders(check);
+            ClockFontSizing(check);
             ScrolledCalendar(check);
+            CalendarWheelPaging(check);
+            CalendarFontSizing(check);
+            CalendarRendering(check);
+            SettingsHeaderRendering(check);
+            SettingsFontPreviews(check);
             SavedPanelPosition(check);
             AgendaDefaults(check);
         }
@@ -96,6 +102,35 @@ namespace ChinaClock
                 string.Join(", ", notices));
         }
 
+        private static void ClockFontSizing(Action<string, bool, string> check)
+        {
+            const string sample = "11:59:59 PM";
+            const int baseSize = 12;
+            Size room = new Size(180, 42);
+            Size measured;
+            using (Font normal = ClockForm.FitLargerTimeFont(sample, baseSize, 0, false, room, out measured))
+            using (Font automatic = ClockForm.FitLargerTimeFont(sample, baseSize, 0, true, room, out measured))
+            using (Font large = ClockForm.FitLargerTimeFont(sample, baseSize, 1, true, room, out measured))
+            using (Font larger = ClockForm.FitLargerTimeFont(sample, baseSize, 2, true, room, out measured))
+            {
+                check("任务栏自动字号放大纯时间，其他字号档位逐级增大",
+                    normal == null && automatic != null && large != null && larger != null
+                    && automatic.Size > baseSize && large.Size > automatic.Size && larger.Size > large.Size, "");
+            }
+
+            using (var baseline = new Font("Segoe UI", baseSize, FontStyle.Regular, GraphicsUnit.Pixel))
+            {
+                Size baselineSize = TextRenderer.MeasureText(sample, baseline);
+                using (Font narrow = ClockForm.FitLargerTimeFont(sample, baseSize, 2, true,
+                    new Size(baselineSize.Width - 1, room.Height), out measured))
+                using (Font shortSlot = ClockForm.FitLargerTimeFont(sample, baseSize, 2, true,
+                    new Size(room.Width, baselineSize.Height - 1), out measured))
+                {
+                    check("放大任务栏字号时受槽位宽度和剩余行高限制", narrow == null && shortSlot == null, "");
+                }
+            }
+        }
+
         private static void ScrolledCalendar(Action<string, bool, string> check)
         {
             using (var panel = new CalendarPanel())
@@ -137,6 +172,272 @@ namespace ChinaClock
                 check("B05 向前滚动停驻后可点击移动后的标题",
                     Read<int>(panel, "_pickMode") == 1 && Read<int>(panel, "_pickYear") == 2026, "");
             }
+        }
+
+        private static void CalendarWheelPaging(Action<string, bool, string> check)
+        {
+            bool saved = Settings.CalendarWheelByMonth;
+            try
+            {
+                Settings.CalendarWheelByMonth = true;
+                using (var panel = new CalendarPanel())
+                {
+                    Write(panel, "_viewMonth", new DateTime(2026, 12, 1));
+                    Wheel(panel, -60);
+                    bool waitsForDetent = !Read<Timer>(panel, "_anim").Enabled;
+                    Wheel(panel, -60);
+                    FinishCalendarAnimation(panel);
+                    check("滚轮累计一格后跨年翻月并对齐月首", waitsForDetent
+                        && Read<DateTime>(panel, "_viewMonth") == new DateTime(2027, 1, 1)
+                        && Read<int>(panel, "_scrollOffset") == 0, "");
+
+                    Wheel(panel, -360);
+                    Wheel(panel, -120);
+                    int step = (int)panel.GetType().GetMethod("ViewportStep", PrivateInstance).Invoke(panel, null);
+                    Write(panel, "_scrollOffset", 3 * step);
+                    Rectangle viewport = Read<Rectangle>(panel, "_viewport");
+                    MethodInfo scale = panel.GetType().GetMethod("Scale", PrivateInstance);
+                    int heading = (int)scale.Invoke(panel, new object[] { 22 });
+                    int x = viewport.Left + Read<int>(panel, "_pad") + Read<int>(panel, "_wkCol")
+                        + 3 * Read<int>(panel, "_cellW") + 2;
+                    object[] hit = { new Point(x, viewport.Top + 2 * heading + 2), DateTime.MinValue };
+                    bool visibleDate = (bool)panel.GetType().GetMethod("HitDayCell", PrivateInstance).Invoke(panel, hit)
+                        && (DateTime)hit[1] == new DateTime(2027, 4, 1);
+                    FinishCalendarAnimation(panel);
+                    check("连拨滚轮累加翻月，动画中仍能命中可见日期", visibleDate
+                        && Read<DateTime>(panel, "_viewMonth") == new DateTime(2027, 5, 1)
+                        && Read<int>(panel, "_scrollOffset") == 0, "");
+
+                    Wheel(panel, -120);
+                    Wheel(panel, 120);
+                    check("立即反向拨轮可以取消待执行的翻页", !Read<Timer>(panel, "_anim").Enabled
+                        && Read<DateTime>(panel, "_viewMonth") == new DateTime(2027, 5, 1), "");
+
+                    Write(panel, "_viewMonth", new DateTime(2100, 11, 1));
+                    Wheel(panel, -480);
+                    FinishCalendarAnimation(panel);
+                    check("快速翻到农历结束边界时停在最后一个月",
+                        Read<DateTime>(panel, "_viewMonth") == new DateTime(2100, 12, 1)
+                        && Read<int>(panel, "_scrollOffset") == 0, "");
+
+                    Settings.CalendarWheelByMonth = false;
+                    Write(panel, "_viewMonth", new DateTime(2027, 1, 1));
+                    Wheel(panel, -120);
+                    check("连续滚动模式可以停在当前月的中途", Read<int>(panel, "_scrollOffset") == step / 3
+                        && Read<DateTime>(panel, "_viewMonth") == new DateTime(2027, 1, 1), "");
+                    Read<Timer>(panel, "_wheelHint").Stop();
+                }
+            }
+            finally { Settings.CalendarWheelByMonth = saved; }
+        }
+
+        private static void Wheel(CalendarPanel panel, int delta)
+        {
+            panel.GetType().GetMethod("OnMouseWheel", PrivateInstance).Invoke(panel,
+                new object[] { new MouseEventArgs(MouseButtons.None, 0, 0, 0, delta) });
+        }
+
+        private static void FinishCalendarAnimation(CalendarPanel panel)
+        {
+            Write(panel, "_animStart", DateTime.Now.AddSeconds(-1));
+            panel.GetType().GetMethod("TickAnim", PrivateInstance).Invoke(panel, null);
+        }
+
+        private static void CalendarFontSizing(Action<string, bool, string> check)
+        {
+            int savedSize = Settings.CalendarFontSize;
+            bool savedPaging = Settings.CalendarWheelByMonth, savedWeekNumbers = Settings.ShowWeekNumbers;
+            try
+            {
+                Settings.CalendarWheelByMonth = true;
+                Settings.ShowWeekNumbers = true;
+                Rectangle spacious = new Rectangle(0, 0, 4096, 4096);
+                Size standard = Size.Empty;
+                float previousFontSize = 0;
+                int previousWidth = 0, previousHeight = 0;
+                bool grows = true;
+                foreach (int size in new[] { 0, 1, 2, 5, Settings.MaxCalendarFontSize })
+                {
+                    Settings.CalendarFontSize = size;
+                    using (var panel = new CalendarPanel(spacious))
+                    {
+                        if (size == 0) standard = panel.Size;
+                        Font small = Read<Font>(panel, "_fSmall");
+                        int width = Read<int>(panel, "_cellW"), height = Read<int>(panel, "_cellH");
+                        grows &= small.Size > previousFontSize && width > previousWidth && height > previousHeight
+                            && TextRenderer.MeasureText("闰十一月", small).Width <= width;
+                        previousFontSize = small.Size;
+                        previousWidth = width;
+                        previousHeight = height;
+                    }
+                }
+                check("最大 200% 的日历字号同步放大文字、格宽与行高", grows, "");
+
+                Settings.ApplyLine("CalendarFontSize", "2");
+                bool legacy = CalendarPanel.PreferredFontScale(Settings.CalendarFontSize) == 1.2f;
+                Settings.ApplyLine("CalendarFontSize", Settings.MaxCalendarFontSize.ToString());
+                check("原有字号选择保持 120%，配置可读取新上限 200%",
+                    legacy && CalendarPanel.PreferredFontScale(Settings.CalendarFontSize) == 2f, "");
+
+                Rectangle compact = new Rectangle(-1024, 0, standard.Width * 3 / 5, standard.Height * 9 / 10);
+                using (var panel = new CalendarPanel(compact))
+                {
+                    Write(panel, "_viewMonth", new DateTime(2027, 5, 1));
+                    Rectangle viewport = Read<Rectangle>(panel, "_viewport");
+                    int monthHeight = (int)panel.GetType().GetMethod("MonthHeight", PrivateInstance).Invoke(panel, null);
+                    int x = viewport.Left + Read<int>(panel, "_pad") + Read<int>(panel, "_wkCol") + 2;
+                    int y = viewport.Top + monthHeight - Read<int>(panel, "_cellH") / 2;
+                    object[] hit = { new Point(x, y), DateTime.MinValue };
+                    bool lastWeek = (bool)panel.GetType().GetMethod("HitDayCell", PrivateInstance).Invoke(panel, hit)
+                        && (DateTime)hit[1] == new DateTime(2027, 5, 31);
+                    check("小屏放大日历时面板留在工作区，按月翻页可看到并点击最后一周",
+                        compact.Contains(panel.Bounds) && viewport.Height >= monthHeight && lastWeek, panel.Bounds.ToString());
+                }
+            }
+            finally
+            {
+                Settings.CalendarFontSize = savedSize;
+                Settings.CalendarWheelByMonth = savedPaging;
+                Settings.ShowWeekNumbers = savedWeekNumbers;
+            }
+        }
+
+        private static void CalendarRendering(Action<string, bool, string> check)
+        {
+            using (var panel = new CalendarPanel())
+            using (var bitmap = new Bitmap(panel.ClientSize.Width, panel.ClientSize.Height))
+            {
+                Rectangle viewport = Read<Rectangle>(panel, "_viewport");
+                MethodInfo scale = panel.GetType().GetMethod("Scale", PrivateInstance);
+                int headings = 2 * (int)scale.Invoke(panel, new object[] { 22 });
+                int cellHeight = Read<int>(panel, "_cellH");
+                int cellWidth = Read<int>(panel, "_cellW");
+                int gridLeft = viewport.Left + Read<int>(panel, "_pad") + Read<int>(panel, "_wkCol");
+                int background = panel.BackColor.ToArgb();
+                Write(panel, "_viewMonth", new DateTime(2027, 1, 1));
+                Write(panel, "_selected", new DateTime(2026, 12, 11));
+
+                // Keep parts of two date rows visible. Sample the middle columns, clear of the footer buttons.
+                int trim = cellHeight / 3;
+                Write(panel, "_scrollOffset", headings + trim);
+                Write(panel, "_viewport", new Rectangle(viewport.Left, viewport.Top, viewport.Width, cellHeight));
+                panel.DrawToBitmap(bitmap, panel.ClientRectangle);
+                Rectangle visible = new Rectangle(gridLeft + 2 * cellWidth, viewport.Top, 3 * cellWidth, cellHeight);
+                Rectangle above = new Rectangle(visible.X, visible.Top - trim, visible.Width, trim);
+                Rectangle below = new Rectangle(visible.X, visible.Bottom, visible.Width, cellHeight - trim);
+                bool drawsDates = !InkBounds(bitmap, visible, background).IsEmpty;
+                check("滚动月历裁剪顶部的日期和角标", drawsDates && InkBounds(bitmap, above, background).IsEmpty, "");
+                check("滚动月历裁剪底部的农历和节日", drawsDates && InkBounds(bitmap, below, background).IsEmpty, "");
+
+                Write(panel, "_scrollOffset", 0);
+                Write(panel, "_viewport", viewport);
+                panel.DrawToBitmap(bitmap, panel.ClientRectangle);
+                int festivalTop = viewport.Top + headings + (int)scale.Invoke(panel, new object[] { 43 });
+                Rectangle newYearCell = Rectangle.FromLTRB(gridLeft + 4 * cellWidth, festivalTop,
+                    gridLeft + 5 * cellWidth, viewport.Top + headings + cellHeight);
+                Rectangle label = InkBounds(bitmap, newYearCell, background);
+                double offset = (label.Left + label.Right - newYearCell.Left - newYearCell.Right) / 2.0;
+                check("带休假角标的元旦节日文字仍在日期格内居中",
+                    !label.IsEmpty && Math.Abs(offset) <= cellWidth / 16.0, offset.ToString("0.0") + " px");
+            }
+        }
+
+        private static Rectangle InkBounds(Bitmap bitmap, Rectangle area, int background)
+        {
+            int left = area.Right, top = area.Bottom, right = area.Left, bottom = area.Top;
+            for (int y = area.Top; y < area.Bottom; y++)
+            {
+                for (int x = area.Left; x < area.Right; x++)
+                {
+                    if (bitmap.GetPixel(x, y).ToArgb() == background) continue;
+                    left = Math.Min(left, x);
+                    top = Math.Min(top, y);
+                    right = Math.Max(right, x + 1);
+                    bottom = Math.Max(bottom, y + 1);
+                }
+            }
+            return left < right ? Rectangle.FromLTRB(left, top, right, bottom) : Rectangle.Empty;
+        }
+
+        private static void SettingsHeaderRendering(Action<string, bool, string> check)
+        {
+            using (var form = new SettingsForm(null, 1))
+            {
+                Panel content = Read<Panel>(form, "_content");
+                using (var frame = new Bitmap(form.ClientSize.Width, form.ClientSize.Height))
+                using (var page = new Bitmap(content.ClientSize.Width, content.ClientSize.Height))
+                {
+                    form.DrawToBitmap(frame, form.ClientRectangle);
+                    content.DrawToBitmap(page, content.ClientRectangle);
+                    int headerHeight = Read<int>(form, "_headH");
+                    int border = Read<PanelPalette>(form, "P").Border.ToArgb();
+                    check("设置页顶部分隔线固定在滚动区域外",
+                        content.Top == headerHeight + 1 && frame.GetPixel(content.Left + 4, headerHeight).ToArgb() == border
+                        && page.GetPixel(4, 0).ToArgb() == content.BackColor.ToArgb(), "");
+                }
+            }
+        }
+
+        private static void SettingsFontPreviews(Action<string, bool, string> check)
+        {
+            using (var clock = new SettingsForm(null, 1))
+            using (var calendar = new SettingsForm(null, 0))
+            {
+                FontSizeOption[] clockChoices = Read<FontSizeOption[]>(clock, "_clockFontChoices");
+                check("时钟设置并排显示三档不同字号，标出当前选择",
+                    FontSizesIncrease(clockChoices, "_sampleFont")
+                    && Array.FindIndex(clockChoices, option => option.Checked) == Settings.ClockFontSize, "");
+
+                TrackBar slider = Read<TrackBar>(calendar, "_calendarFontSlider");
+                Label fontValue = Read<Label>(calendar, "_calendarFontValue");
+                bool loadsSavedFont = slider.Value == Settings.CalendarFontSize;
+                slider.Value = slider.Maximum;
+                check("日历字号滑杆加载已保存的字号并实时显示百分比",
+                    loadsSavedFont && slider.Maximum == Settings.MaxCalendarFontSize && fontValue.Text == "200%", "");
+            }
+
+            int savedSize = Settings.CalendarFontSize;
+            try
+            {
+                Rectangle screen = new Rectangle(0, 0, 4096, 4096);
+                Settings.CalendarFontSize = Settings.MaxCalendarFontSize;
+                using (var panel = new CalendarPanel(screen))
+                using (var preview = new CalendarPanel(screen, 0))
+                {
+                    float start = Read<Font>(preview, "_fSmall").Size;
+                    preview.ResizeFontPreview(Settings.MaxCalendarFontSize, screen.Size);
+                    check("字号预览与任务栏日历显示同一个月和实际的日期格字号",
+                        Read<DateTime>(preview, "_viewMonth") == Read<DateTime>(panel, "_viewMonth")
+                        && Read<DateTime>(preview, "_selected") == Read<DateTime>(panel, "_selected")
+                        && !preview.Enabled && !preview.TopMost && !preview.ShowInTaskbar
+                        && Read<Font>(preview, "_fSmall").Size > start
+                        && Read<Font>(preview, "_fSmall").Size == Read<Font>(panel, "_fSmall").Size
+                        && Read<Font>(preview, "_fDay").Size == Read<Font>(panel, "_fDay").Size
+                        && Read<Rectangle>(preview, "_viewport").Size == Read<Rectangle>(panel, "_viewport").Size, "");
+
+                    Rectangle viewport = Read<Rectangle>(preview, "_viewport");
+                    int heading = (int)preview.GetType().GetMethod("Scale", PrivateInstance).Invoke(preview, new object[] { 22 });
+                    int x = viewport.Left + Read<int>(preview, "_pad") + Read<int>(preview, "_wkCol") + 2;
+                    int y = viewport.Top + 2 * heading + 2;
+                    try
+                    {
+                        preview.GetType().GetMethod("OnMouseMove", PrivateInstance).Invoke(preview,
+                            new object[] { new MouseEventArgs(MouseButtons.None, 0, x, y, 0) });
+                        check("字号预览收到日格鼠标消息时不处理悬停和提示", Read<DateTime>(preview, "_hotDate") == DateTime.MinValue, "");
+                    }
+                    catch (TargetInvocationException error)
+                    {
+                        check("字号预览收到日格鼠标消息时不处理悬停和提示", false, (error.InnerException ?? error).Message);
+                    }
+                }
+            }
+            finally { Settings.CalendarFontSize = savedSize; }
+        }
+
+        private static bool FontSizesIncrease(FontSizeOption[] options, string fontField)
+        {
+            return options.Length == 3 && Read<Font>(options[0], fontField).Size < Read<Font>(options[1], fontField).Size
+                && Read<Font>(options[1], fontField).Size < Read<Font>(options[2], fontField).Size;
         }
 
         private static void SavedPanelPosition(Action<string, bool, string> check)

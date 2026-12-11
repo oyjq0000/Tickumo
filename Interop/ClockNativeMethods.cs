@@ -16,16 +16,25 @@ namespace ChinaClock
         private const int EVENT_SYSTEM_FOREGROUND = 0x0003; // 前台窗口切换
         private const int EVENT_OBJECT_REORDER = 0x8004;    // 窗口 Z 序变化
         private const int WINEVENT_OUTOFCONTEXT = 0x0;
-        private const int GW_HWNDPREV = 3, GWL_EXSTYLE = -20, WS_EX_TOPMOST = 0x8;
-        private const int SW_SHOWNOACTIVATE = 4, DWMWA_CLOAKED = 14;
+        private const int GW_HWNDPREV = 3, GW_OWNER = 4, GWL_EXSTYLE = -20, WS_EX_TOPMOST = 0x8;
+        private const int SW_HIDE = 0, SW_SHOWNOACTIVATE = 4, DWMWA_CLOAKED = 14;
+        private const int QUNS_RUNNING_D3D_FULL_SCREEN = 3;
+        private static readonly uint WindowInfoSize = (uint)Marshal.SizeOf(typeof(WINDOWINFO));
 
         [DllImport("user32.dll")] private static extern IntPtr FindWindow(string cls, string title);
         [DllImport("user32.dll")] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out RECT r);
+        [DllImport("user32.dll")] private static extern bool GetWindowInfo(IntPtr h, ref WINDOWINFO info);
         [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h, int relation);
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] private static extern IntPtr GetDesktopWindow();
+        [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetProp(IntPtr h, string name);
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr h, int index);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr h, int command);
+        [DllImport("shell32.dll")] private static extern int SHQueryUserNotificationState(out int state);
         [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h, int attribute, out int value, int size);
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, int flags);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -41,5 +50,14 @@ namespace ChinaClock
 
         [StructLayout(LayoutKind.Sequential)]
         private struct RECT { public int Left, Top, Right, Bottom; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WINDOWINFO
+        {
+            public uint Size;
+            public RECT Window, Client;
+            public uint Style, ExStyle, Status, BorderWidth, BorderHeight;
+            public ushort WindowType, CreatorVersion;
+        }
     }
 }

@@ -304,16 +304,14 @@ namespace ChinaClock
             if (!TaskbarLayout.PretendDock.HasValue) // 调试模式（--pretend-dock）跳过实测，纯几何验证
                 ReprobeAsync(true);
 
-            // 点击任务栏时 Windows 会把任务栏窗口顶到置顶层最前，盖住本时钟（原生时钟
-            // 露出，要等定位定时器 4 秒后才能顶回来）。挂系统事件钩子，前台切换或任务
-            // 栏 Z 序变化一到就立刻顶回最上层，让原生时钟来不及露出来。
+            // 前台切换或任务栏 Z 序变化时，立即同步全屏隐藏和任务栏时钟的层级。
             _trayHwnd = FindWindow("Shell_TrayWnd", null);
             _hookProc = WinEventProc;
             _hookFore = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _hookProc, 0, 0, WINEVENT_OUTOFCONTEXT);
             _hookReorder = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, IntPtr.Zero, _hookProc, 0, 0, WINEVENT_OUTOFCONTEXT);
             ReapplyHotkey(); // A6：全局热键 Ctrl+Alt+C（设置可关，冲突时静默失败）
 
-            // 保留 100ms 恢复节拍。UI 上只执行实际的可见性和置顶修复。
+            // 100ms 轮询也覆盖同一个窗口原地进入或退出全屏的情况。
             _keepTopRunning = true;
             System.Threading.Thread t = new System.Threading.Thread(KeepTopLoop);
             t.IsBackground = true;
@@ -327,7 +325,10 @@ namespace ChinaClock
                 Thread.Sleep(100);
                 if (!_keepTopRunning || Interlocked.CompareExchange(ref _topmostRepairPending, 0, 0) != 0) continue;
                 IntPtr hwnd = Interlocked.CompareExchange(ref _keepTopHwnd, IntPtr.Zero, IntPtr.Zero);
-                if (hwnd == IntPtr.Zero || (IsWindowVisible(hwnd) && IsWindowEnabled(hwnd) && !NeedsTopmostRepair(hwnd))) continue;
+                if (hwnd == IntPtr.Zero) continue;
+                bool visible = IsWindowVisible(hwnd);
+                bool fullscreen = IsFullscreenOnClockScreen(hwnd, GetForegroundWindow());
+                if (fullscreen ? !visible : visible && IsWindowEnabled(hwnd) && !NeedsTopmostRepair(hwnd)) continue;
                 Interlocked.Exchange(ref _topmostRepairPending, 1);
                 try
                 {
@@ -335,15 +336,7 @@ namespace ChinaClock
                     {
                         try
                         {
-                            if (!_keepTopRunning || IsDisposed || Disposing || !IsHandleCreated) return;
-                            if (!Visible) Show();
-                            if (!IsWindowEnabled(Handle)) EnableWindow(Handle, true);
-                            if (!IsWindowVisible(Handle))
-                            {
-                                ShowWindow(Handle, SW_SHOWNOACTIVATE);
-                                RefreshClock();
-                            }
-                            AssertTopmost();
+                            UpdateClockVisibility(GetForegroundWindow());
                         }
                         finally { Interlocked.Exchange(ref _topmostRepairPending, 0); }
                     });
@@ -356,13 +349,68 @@ namespace ChinaClock
         {
             // 前台切换（点任务栏、开关托盘浮层都会触发）或任务栏自身 Z 序变化
             if (evt != EVENT_SYSTEM_FOREGROUND && hwnd != _trayHwnd) return;
-            AssertTopmost();
+            UpdateClockVisibility(GetForegroundWindow());
         }
 
-        private void AssertTopmost()
+        private void UpdateClockVisibility(IntPtr foreground)
         {
-            if (!IsHandleCreated || !NeedsTopmostRepair(Handle)) return;
-            SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if (!_keepTopRunning || IsDisposed || Disposing || !IsHandleCreated) return;
+            IntPtr hwnd = Handle;
+            if (IsFullscreenOnClockScreen(hwnd, foreground))
+            {
+                if (!IsWindowVisible(hwnd)) return;
+                HideTip();
+                _uiTimer.Stop();
+                // 保留主窗口与消息循环，只隐藏覆盖层。
+                ShowWindow(hwnd, SW_HIDE);
+                return;
+            }
+
+            if (!Visible) Show();
+            if (!IsWindowEnabled(hwnd)) EnableWindow(hwnd, true);
+            if (!IsWindowVisible(hwnd))
+            {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                RefreshClock();
+            }
+            if (NeedsTopmostRepair(hwnd))
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+
+        private static bool IsFullscreenOnClockScreen(IntPtr clock, IntPtr foreground)
+        {
+            if (foreground == IntPtr.Zero || foreground == clock) return false;
+            Rectangle screen = Screen.FromHandle(clock).Bounds;
+
+            // 游戏或播放器自有的弹窗拿到焦点时，沿所有者链检查仍在全屏的窗口。
+            IntPtr window = foreground;
+            for (int depth = 0; window != IntPtr.Zero && depth < 8; depth++, window = GetWindow(window, GW_OWNER))
+            {
+                if (IsFullscreenWindow(window, screen)) return true;
+            }
+            return false;
+        }
+
+        private static bool IsFullscreenWindow(IntPtr hwnd, Rectangle screen)
+        {
+            if (hwnd == IntPtr.Zero || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return false;
+            var info = new WINDOWINFO { Size = WindowInfoSize };
+            if (!GetWindowInfo(hwnd, ref info)) return false;
+
+            // 参照 Windows 任务栏：客户区覆盖整屏才视为全屏，避免把最大化窗口的外边框算进去。
+            RECT client = info.Client;
+            if (!Rectangle.FromLTRB(client.Left, client.Top, client.Right, client.Bottom).Contains(screen))
+            {
+                RECT frame = info.Window;
+                int state;
+                if (!Rectangle.FromLTRB(frame.Left, frame.Top, frame.Right, frame.Bottom).Contains(screen)
+                    || SHQueryUserNotificationState(out state) != 0 || state != QUNS_RUNNING_D3D_FULL_SCREEN)
+                    return false;
+            }
+
+            int cloaked;
+            return hwnd != GetDesktopWindow() && hwnd != GetShellWindow() && GetProp(hwnd, "NonRudeHWND") == IntPtr.Zero
+                && (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out cloaked, sizeof(int)) != 0 || cloaked == 0);
         }
 
         private static bool NeedsTopmostRepair(IntPtr hwnd)
@@ -392,6 +440,7 @@ namespace ChinaClock
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            UpdateClockVisibility(GetForegroundWindow());
             RefreshClock();
             if (_openPanel) TogglePanel();
             if (_openSettingsPage >= 0) ShowSettings(_openSettingsPage); // Z5：--settings:N 直开指定页
@@ -589,15 +638,14 @@ namespace ChinaClock
 
             // 差值检测：输入没变就不重算。fitTimer 每 4s 调一次，绝大多数时候输入完全相同
             // （矩形/任务栏/停靠边/右锚锚点/四段文本都没动），早退可省下 5 档字体测量。
-            // 签名必须覆盖所有影响结果的输入：实测矩形、任务栏矩形、停靠边、右锚锚点、
-            // 以及四段显示文本（设置项变化最终都体现在文本上，如 ShowWeekday/ShowDateLine/
-            // ShowSecondClock；PretendDock 变化体现在 _dock）——故无需额外钩子。
+            // 签名覆盖实测矩形、任务栏矩形、停靠边、右锚锚点、显示文本与字号设置。
             string sig = r.X + "," + r.Y + "," + r.Width + "," + r.Height
                 + "|" + _trayRect.X + "," + _trayRect.Y + "," + _trayRect.Width + "," + _trayRect.Height
                 + "|" + (int)_dock
                 + "|" + _notifyRect.X + "," + _notifyRect.Y + "," + _notifyRect.Width + "," + _notifyRect.Height
+                + "|" + Settings.ClockFontSize
                 + "|" + _timeCore + "|" + _weekText + "|" + _timeText + "|" + _dateText + "|" + _tzText;
-            if (sig == _lastFitSig) { if (IsHandleCreated) AssertTopmost(); return; }
+            if (sig == _lastFitSig) { UpdateClockVisibility(GetForegroundWindow()); return; }
 
             bool vertical = _dock == DockEdge.Left || _dock == DockEdge.Right;
             // 侧边窄栏的可用宽度；Win11 水平停靠同样限宽——上限=原生钟左缘到屏幕右缘
@@ -707,28 +755,34 @@ namespace ChinaClock
             if (_dateText.Length > 0 && s2.Width + Pad > maxW) _hideDate = true;
             if (_tzText.Length > 0 && s4.Width + Pad > maxW) _hideTz = true;
 
-            // 内容宽度：Stacked/NoWeek 的时间行只画 _timeCore，预算用 wTime（非 wInline）；
-            // Stacked 的星期单独成行也参与预算（PickLineMode 已保证 wWeek+Pad≤maxW，不破钳制）
-            int timeW = mode == ClockLineMode.Inline ? s1.Width
-                : TextRenderer.MeasureText(_timeCore, _f1).Width;
+            string timeRow = mode == ClockLineMode.Inline ? _timeText : _timeCore;
+            Size timeSize = mode == ClockLineMode.Inline ? s1 : TextRenderer.MeasureText(timeRow, _f1);
             string weekRow = mode == ClockLineMode.Stacked ? _weekText.Trim() : "";
-            int weekW = weekRow.Length > 0 ? TextRenderer.MeasureText(weekRow, _f2).Width : 0;
+            Size weekSize = weekRow.Length > 0 ? TextRenderer.MeasureText(weekRow, _f2) : Size.Empty;
+            int extraRowsHeight = weekSize.Height > 0 ? weekSize.Height + 1 : 0;
+            if (_dateText.Length > 0 && !_hideDate) extraRowsHeight += s2.Height + 1;
+            if (_tzText.Length > 0 && !_hideTz) extraRowsHeight += s4.Height + 1;
+
+            // 先确定能完整显示的行，再用剩余空间放大主时间。
+            bool timeOnly = _weekText.Length == 0 && _dateText.Length == 0 && _tzText.Length == 0;
+            Size enlargedSize;
+            Font enlargedFont = FitLargerTimeFont(timeRow, (int)_f1.Size, Settings.ClockFontSize, timeOnly,
+                new Size(maxW - Pad, maxHeight - extraRowsHeight), out enlargedSize);
+            if (enlargedFont != null)
+            {
+                _f1.Dispose();
+                _f1 = enlargedFont;
+                _fontScaleCache = -1f; // 下一次测量重新生成基准字体
+                timeSize = enlargedSize;
+            }
+
             int w = Math.Max(r.Width + 10,
-                Math.Max(Math.Max(Math.Max(timeW, weekW), _hideDate ? 0 : s2.Width),
+                Math.Max(Math.Max(Math.Max(timeSize.Width, weekSize.Width), _hideDate ? 0 : s2.Width),
                     _hideTz ? 0 : s4.Width) + Pad);
             if (vertical)
             {
-                // 侧边栏有多行叠放时按需加高（钳在任务栏内）；C3：Stacked 三行把星期行计入
-                int total = 0, lines = 0;
-                if (mode == ClockLineMode.Stacked)
-                {
-                    if (_timeCore.Length > 0) { total += TextRenderer.MeasureText(_timeCore, _f1).Height + 1; lines++; }
-                    if (weekRow.Length > 0) { total += TextRenderer.MeasureText(weekRow, _f2).Height + 1; lines++; }
-                }
-                else if (s1.Height > 0) { total += s1.Height + 1; lines++; }
-                if (_dateText.Length > 0 && !_hideDate) { total += s2.Height + 1; lines++; }
-                if (_tzText.Length > 0 && !_hideTz) { total += s4.Height + 1; lines++; }
-                if (lines > 0) total -= 1;
+                // 侧边栏可按多行内容加高。
+                int total = timeSize.Height > 0 ? timeSize.Height + extraRowsHeight : Math.Max(0, extraRowsHeight - 1);
                 h = Math.Max(h, Math.Min(total + 4, _trayRect.Height - 8));
             }
 
@@ -738,8 +792,9 @@ namespace ChinaClock
             int rightAnchor = (!vertical && !TaskbarLayout.Win10StyleTaskbar && !_notifyRect.IsEmpty)
                 ? _notifyRect.Right : 0;
             var target = TaskbarLayout.FitTarget(r, _trayRect, _dock, w, h, TaskbarLayout.Win10StyleTaskbar, rightAnchor);
-            if (Bounds != target) { Bounds = target; Invalidate(); }
-            if (IsHandleCreated) AssertTopmost();
+            if (Bounds != target) Bounds = target;
+            Invalidate();
+            UpdateClockVisibility(GetForegroundWindow());
             _lastFitSig = sig;
         }
 
@@ -971,6 +1026,32 @@ namespace ChinaClock
             _f3 = new Font("Segoe UI", Math.Max(min3, (int)Math.Round(h * 0.17f * scale)), FontStyle.Regular, GraphicsUnit.Pixel);
         }
 
+        internal static Font FitLargerTimeFont(string text, int baseSize, int fontSize, bool timeOnly,
+            Size available, out Size measured)
+        {
+            measured = Size.Empty;
+            if (text.Length == 0 || available.Width <= 0) return null;
+            int targetSize = Math.Min(available.Height, PreferredTimeFontSize(baseSize, fontSize, timeOnly));
+            for (int size = targetSize; size > baseSize; size--)
+            {
+                Font candidate = new Font("Segoe UI", size, FontStyle.Regular, GraphicsUnit.Pixel);
+                Size extent = TextRenderer.MeasureText(text, candidate);
+                if (extent.Width <= available.Width && extent.Height <= available.Height)
+                {
+                    measured = extent;
+                    return candidate;
+                }
+                candidate.Dispose();
+            }
+            return null;
+        }
+
+        internal static int PreferredTimeFontSize(int baseSize, int fontSize, bool timeOnly)
+        {
+            float scale = (timeOnly ? 1.30f : 1f) + 0.18f * fontSize;
+            return (int)Math.Round(baseSize * scale);
+        }
+
         // 任务栏底色采样：在后台线程用 CopyFromScreen 抓取任务栏像素条，取"均匀条"
         // （条内极差小 = 无图标/边框/窗口干扰）的平均色作为背景。
         // 两条铁律：
@@ -985,7 +1066,7 @@ namespace ChinaClock
         // 注意：绝不能在 UI 线程逐点 GetPixel，会卡住界面。
         private void SampleBackgroundAsync()
         {
-            if (!Visible || !IsHandleCreated || _backgroundSamplePending != 0) return;
+            if (!Visible || !IsHandleCreated || !IsWindowVisible(Handle) || _backgroundSamplePending != 0) return;
             IntPtr tray = FindWindow("Shell_TrayWnd", null);
             if (tray == IntPtr.Zero) return;
             RECT tr;
@@ -1008,7 +1089,7 @@ namespace ChinaClock
                     if (IsHandleCreated)
                         BeginInvoke((MethodInvoker)delegate
                         {
-                            if (!IsDisposed && !Disposing && Visible) ApplyBackground(color);
+                            if (!IsDisposed && !Disposing && IsHandleCreated && IsWindowVisible(Handle)) ApplyBackground(color);
                         });
                 }
                 catch (InvalidOperationException) { } // 窗口已关闭或正在重建句柄
@@ -1333,7 +1414,11 @@ namespace ChinaClock
         {
             _tz2 = null; _tz2Id = "";
             _lastStamp = _lastTipMinute = -1; // 设置变更立即重算文本和提示
-            if (_keepTopRunning) RefreshClock();
+            if (_keepTopRunning)
+            {
+                RefreshClock();
+                FitToNativeClock(Rectangle.Empty);
+            }
             else UpdateTime(DateTime.UtcNow);
             Invalidate();
             ReapplyHotkey(); // 热键开关即时生效

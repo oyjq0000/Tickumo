@@ -15,25 +15,30 @@ namespace ChinaClock
     {
         private static readonly string[] WeekNames = { "一", "二", "三", "四", "五", "六", "日" };
         private static readonly string[] WeekFull = { "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六" };
+        internal const float DayFontPoints = 10.5F, LunarFontPoints = 8.5F;
 
+        private readonly bool _fontPreview;
+        private readonly float _dpiScale;
         private DateTime _selected;   // 头部展示的日期
         private DateTime _viewMonth;  // 视口顶块对应的月份（吸附完成后与滚动零偏移对齐）
         private readonly Timer _timer = new Timer();
         private long _lastSecond = -1, _lastMinute = -1;
         private CalendarData.DayInfo _lastDayInfo;
         private float _s = 1f;
-        private int _pad, _headerH, _titleH, _weekH, _cellH, _cellW, _footerH;
+        private int _pad, _headerH, _titleH, _cellH, _cellW, _footerH;
         private int _offDate, _offInfo; // 头部日期行/农历行距头部顶端的物理偏移（按字体行高算得）
         private Font _fTime, _fDate, _fInfo, _fWeek, _fDay, _fSmall, _fFoot;
         private Font _fIcon;                     // Segoe 图标字体（添加/编辑日程小图标），可能为 null
         private Font _fSection;                  // 小节标题粗体（日程/黄历 + 宜/忌标签）
         private Rectangle _btnToday, _btnAgenda;
         private Rectangle _viewport;             // 滚动视口（月块卡片流区域，mode0 的可见范围）
-        private const int MonthBlockRadius = 2;
-        private int _viewportH;                  // 视口高（构造时按 DPI 定）
+        private const TextFormatFlags MonthTextClip = TextFormatFlags.PreserveGraphicsClipping;
+        private const int WheelDeltaPerDetent = 120;
+        private int _viewportH;                  // 视口高（构造时按可用空间定）
         private int _pickMode;      // 中部层级：0=月块卡片流 1=选月 2=选年（十年区）3=近期日程列表
         private int _pickYear;      // 选月/选年视图浏览的年份
         private int _scrollOffset;               // 滚动像素偏移（块 k 顶部 y = k*STEP - offset；吸附后归零）
+        private int _monthWheelDelta;            // 高精度滚轮未满一格的位移
         private int _hot = -1;      // 悬停：-1 无 4=回到今天 5=近期日程 10+i=选择器格子 200+i=列表行
         private DateTime _hotDate = DateTime.MinValue; // 月块日格悬停（按日期，滚动后不易错位）
         private readonly Timer _wheelHint = new Timer { Interval = 900 };
@@ -72,17 +77,23 @@ namespace ChinaClock
             _cDimSub, _cSubLunar, _cSelBg, _cHover, _cBtnBg, _cBtnHot,
             _cBorder, _cRestBg, _cRestFg, _cWorkBg, _cWorkFg, _cDot;
 
-        public CalendarPanel()
+        public CalendarPanel() : this(null) { }
+
+        internal CalendarPanel(Rectangle? workingArea) : this(workingArea, null) { }
+
+        internal CalendarPanel(Rectangle? workingArea, int? previewFontSize)
         {
+            _fontPreview = previewFontSize.HasValue;
             Icon = AppIcon.Shared;          // Alt-Tab 处显示品牌图标
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = false;
-            TopMost = true;
+            TopMost = !_fontPreview;
+            Enabled = !_fontPreview;
             KeyPreview = true;
             DoubleBuffered = true;
 
-            using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) _s = g.DpiX / 96f;
+            using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) _dpiScale = g.DpiX / 96f;
 
             // 主题与强调色（C1/C3）取本次打开面板时读入的设置。
             P = PanelPalette.Load();
@@ -92,37 +103,18 @@ namespace ChinaClock
             _cBtnBg = P.BtnBg; _cBtnHot = P.BtnHot; _cBorder = P.Border; _cDot = P.Dot;
             _cRestBg = P.RestBg; _cRestFg = P.RestFg; _cWorkBg = P.WorkBg; _cWorkFg = P.WorkFg;
 
-            // 字体先行创建：头部三行按字体实际行高排版，固定 y 偏移在换字体/DPI 下会失真
-            // （与 kimi-cli 讨论结论：y时间=12，y日期=y时间+H时间+4，y农历=y日期+H日期+2，
-            //   头部高=y农历+H农历+6，各间隙为常量、行高用 MeasureText 实测）
-            _fTime = new Font("Segoe UI Semibold", 19F);
-            _fDate = new Font("Microsoft YaHei UI", 10.5F);
-            _fInfo = new Font("Microsoft YaHei UI", 9F);
-            _fWeek = new Font("Microsoft YaHei UI", 9.5F);
-            _fDay = new Font("Segoe UI", 10.5F, FontStyle.Bold);
-            _fSmall = new Font("Microsoft YaHei UI", 8.5F);
-            _fFoot = new Font("Microsoft YaHei UI", 9.5F);
-            _fIcon = MakeIconFont(10F);
-            _fSection = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
-            int hTime = TextRenderer.MeasureText("00:00:00", _fTime).Height;
-            int hDate = TextRenderer.MeasureText("2026年11月4日 星期三", _fDate).Height;
-            int hInfo = TextRenderer.MeasureText("农历 九月廿六", _fInfo).Height;
-            _offDate = Scale(12) + hTime + Scale(4);
-            _offInfo = _offDate + hDate + Scale(2);
-            _headerH = _offInfo + hInfo + Scale(6);
             _hasLocal = LocalClock.Enabled; // F2：本机时间画在头部大时间右侧（时区不同才显示）
 
-            _pad = Scale(14); _titleH = Scale(32); _weekH = Scale(28);
-            _cellH = Scale(60); _cellW = Scale(58); _footerH = Scale(40);
-            _wkCol = Settings.ShowWeekNumbers ? Scale(30) : 0;
-            int w = _pad * 2 + _wkCol + _cellW * 7;
-            _calW = w; // 月历区宽度
-            if (_cardW == 0) _cardW = Scale(236); // 详情卡片宽度（窗内常驻预留；F5 加维度后 212 放不下月相/百忌行）
-            int gap = Scale(8);
-            int fullW = _calW + gap + _cardW; // 窗口常驻全宽 = 月历 + 透明缝隙 + 卡片
-            // 滚动视口：能同时看到当前月块与下月块的开头（月块步进见 ViewportStep()）
-            _viewportH = Scale(452);
-            int h = _pad + _headerH + _titleH + _viewportH + _footerH + Scale(8);
+            DateTime now = Now();
+            _selected = now.Date;
+            _viewMonth = new DateTime(now.Year, now.Month, 1);
+            _timer.Tick += delegate { RefreshTime(); };
+
+            if (_fontPreview)
+            {
+                ResizeFontPreview(previewFontSize.Value, (workingArea ?? Screen.PrimaryScreen.WorkingArea).Size);
+                return;
+            }
 
             Rectangle tray; DockEdge dock;
             TaskbarLayout.Current(out tray, out dock);
@@ -133,13 +125,14 @@ namespace ChinaClock
             Screen scr = savedPosition.HasValue
                 ? Screen.FromPoint(savedPosition.Value)
                 : tray.IsEmpty ? Screen.PrimaryScreen : Screen.FromRectangle(tray);
-            // 审查 T16/R12/S08：按目标屏幕工作区同时钳制宽高。
-            // 宽度：月历本身是硬核；卡片可收缩到 200 逻辑像素，仍放不下就改为
-            // **覆盖式**（卡片盖在月历上，不再并排占宽）——1280×200% 这类小屏
-            // 原来 868+16+400=1284 > 可用宽，缩到下限也放不下。
-            // 高度：视口可下探到 160 逻辑像素（视口可滚动），面板完整落在工作区内
-            Rectangle waPre = scr.WorkingArea;
-            int maxW = waPre.Width - Scale(16);
+            Rectangle wa = workingArea ?? scr.WorkingArea;
+            int h = FitCalendarLayout(wa.Size, Settings.CalendarFontSize);
+            _cardW = Scale(236);
+            int gap = Scale(8);
+            int fullW = _calW + gap + _cardW;
+
+            // 详情卡片优先摆在月历旁，空间不足时缩窄或覆盖月历区域。
+            int maxW = wa.Width - Scale(16);
             bool cardOverlay = false;
             if (fullW > maxW)
             {
@@ -156,12 +149,6 @@ namespace ChinaClock
                     cardOverlay = true;
                     fullW = _calW;
                 }
-            }
-            int maxH = waPre.Height - Scale(16);
-            if (h > maxH)
-            {
-                _viewportH = Math.Max(Scale(160), _viewportH - (h - maxH));
-                h = _pad + _headerH + _titleH + _viewportH + _footerH + Scale(8);
             }
             Size = new Size(fullW, h);
 
@@ -186,12 +173,10 @@ namespace ChinaClock
                 _calX = 0;                                      // 卡片在右：月历靠左
                 _cardRect = new Rectangle(_calW + gap, 0, _cardW, h);
             }
-            _viewport = new Rectangle(_calX, _pad + _headerH + _titleH, _calW, _viewportH);
-            using (GraphicsPath path = RoundedPath(new Rectangle(_calX, 0, _calW - 1, h - 1), Scale(10)))
-                Region = new Region(path);
+            SetCalendarViewport();
+            ApplyCardLayout();
 
             // 月历区锚到时钟所在角（窗口额外带上卡片区宽度，月历可见位置与旧版一致）
-            var wa = scr.WorkingArea;
             Point loc;
             if (dock == DockEdge.Top) loc = new Point(wa.Right - fullW - Scale(10), wa.Top + Scale(8));
             else if (dock == DockEdge.Left) loc = new Point(wa.Left + Scale(10), wa.Bottom - h - Scale(8));
@@ -199,13 +184,8 @@ namespace ChinaClock
             // 拔掉副屏后，Screen.FromPoint 选取最近的现有显示器，位置钳进它的工作区。
             Location = ClampPanelPosition(savedPosition ?? loc, Size, wa);
 
-            DateTime now = Now();
-            _selected = now.Date;
-            _viewMonth = new DateTime(now.Year, now.Month, 1);
-
             _tipPanel = new ToolTip { InitialDelay = 400, ReshowDelay = 300, ShowAlways = true };
 
-            _timer.Tick += delegate { RefreshTime(); };
             _wheelHint.Tick += delegate
             {
                 _wheelHint.Stop();
@@ -216,6 +196,68 @@ namespace ChinaClock
             _anim.Interval = 16;
             _anim.Tick += delegate { TickAnim(); };
         }
+
+        internal void ResizeFontPreview(int fontSize, Size workingArea)
+        {
+            DisposePanelFonts();
+            int height = FitCalendarLayout(workingArea, fontSize);
+            SetCalendarViewport();
+            ClientSize = new Size(_calW, height);
+            ApplyCardLayout();
+        }
+
+        private void SetCalendarViewport()
+        {
+            _viewport = new Rectangle(_calX, _pad + _headerH + _titleH, _calW, _viewportH);
+        }
+
+        private int FitCalendarLayout(Size workingArea, int fontSize)
+        {
+            float fontScale = PreferredFontScale(fontSize);
+            float minimumScale = Math.Min(fontScale, 0.5f / _dpiScale);
+            while (true)
+            {
+                _s = _dpiScale * fontScale;
+                _fTime = new Font("Segoe UI Semibold", 19F * fontScale);
+                _fDate = new Font("Microsoft YaHei UI", 10.5F * fontScale);
+                _fInfo = new Font("Microsoft YaHei UI", 9F * fontScale);
+                _fWeek = new Font("Microsoft YaHei UI", 9.5F * fontScale);
+                _fDay = new Font("Segoe UI", DayFontPoints * fontScale, FontStyle.Bold);
+                _fSmall = new Font("Microsoft YaHei UI", LunarFontPoints * fontScale);
+                _fFoot = new Font("Microsoft YaHei UI", 9.5F * fontScale);
+                _fSection = new Font("Microsoft YaHei UI", 9F * fontScale, FontStyle.Bold);
+
+                // 头部按实测行高排版，日期格给四个汉字预留足够宽度。
+                _offDate = Scale(12) + TextRenderer.MeasureText("00:00:00", _fTime).Height + Scale(4);
+                _offInfo = _offDate + TextRenderer.MeasureText("2026年11月4日 星期三", _fDate).Height + Scale(2);
+                _headerH = _offInfo + TextRenderer.MeasureText("农历 九月廿六", _fInfo).Height + Scale(6);
+                _pad = Scale(14);
+                _titleH = Scale(32);
+                _cellH = Scale(60);
+                _cellW = Math.Max(Scale(58), TextRenderer.MeasureText("闰十一月", _fSmall).Width);
+                _footerH = Scale(40);
+                _wkCol = Settings.ShowWeekNumbers ? Scale(30) : 0;
+                _calW = _pad * 2 + _wkCol + _cellW * 7;
+
+                int margin = Scale(16);
+                int reservedHeight = _pad + _headerH + _titleH + _footerH + Scale(8);
+                // 按月翻页时保留完整月份，连续滚动时可使用较短的视口。
+                int minimumViewport = Settings.CalendarWheelByMonth ? MonthHeight() : Scale(160);
+                float fit = Math.Min((float)workingArea.Width / (_calW + margin),
+                    (float)workingArea.Height / (reservedHeight + minimumViewport + margin));
+                if (fit >= 1f || fontScale <= minimumScale)
+                {
+                    _viewportH = Math.Max(1, Math.Min(Scale(452), workingArea.Height - margin - reservedHeight));
+                    if (!_fontPreview) _fIcon = MakeIconFont(10F * fontScale);
+                    return reservedHeight + _viewportH;
+                }
+
+                DisposePanelFonts();
+                fontScale = Math.Max(minimumScale, fontScale * Math.Min(fit, 0.99f));
+            }
+        }
+
+        internal static float PreferredFontScale(int fontSize) { return 1f + fontSize * 0.10f; }
 
         private int Scale(int v) { return (int)Math.Round(v * _s); }
 
@@ -268,12 +310,15 @@ namespace ChinaClock
             ScheduleTick();
         }
 
+        protected override bool ShowWithoutActivation { get { return _fontPreview; } }
+
         protected override CreateParams CreateParams
         {
             get
             {
                 var cp = base.CreateParams;
                 cp.ExStyle |= 0x80;  // WS_EX_TOOLWINDOW
+                if (_fontPreview) cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
                 cp.ClassStyle |= 0x20000;
                 return cp;
             }
@@ -289,6 +334,7 @@ namespace ChinaClock
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
+            if (_fontPreview) return;
             if (e.KeyCode == Keys.Escape)
             {
                 if (_cardOpen) { CloseCard(); return; }              // 先收详情卡片（F1）
@@ -326,14 +372,14 @@ namespace ChinaClock
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
-            if (_editOpen) return; // 日程编辑窗持有焦点时面板保持打开
+            if (_fontPreview || _editOpen) return;
             Close();
         }
 
         protected override void OnMouseClick(MouseEventArgs e)
         {
             base.OnMouseClick(e);
-            if (e.Button != MouseButtons.Left) return;
+            if (_fontPreview || e.Button != MouseButtons.Left) return;
             Point pRaw = e.Location;
             if (_cardOpen && _cardRect.Contains(pRaw)) { CardClick(pRaw); return; } // F1：卡片内点击
             Point p = pRaw; // 月历矩形全部为窗内坐标（含 _calX），命中无需再平移
@@ -349,6 +395,7 @@ namespace ChinaClock
                     p.X >= a.X && p.X <= a.Right && a.Y + Scale(6) + row * Scale(26) + Scale(26) <= a.Bottom + Scale(26))
                 {
                     DateTime d = _listItems[idx].Date;
+                    StopAnim();
                     _viewMonth = new DateTime(d.Year, d.Month, 1);
                     _scrollOffset = 0; // 跳转月归位视口顶块
                     _selected = d;
@@ -382,7 +429,7 @@ namespace ChinaClock
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.Button != MouseButtons.Left) return;
+            if (_fontPreview || e.Button != MouseButtons.Left) return;
             Point p = e.Location;
             if (e.Clicks < 2)
             {
@@ -451,6 +498,7 @@ namespace ChinaClock
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (_fontPreview) return;
             Point pRaw = e.Location;
             if (_cardOpen && _cardRect.Contains(pRaw)) // F1：卡片按钮悬停
             {
@@ -621,6 +669,7 @@ namespace ChinaClock
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
+            if (_fontPreview) return;
             if (_hot != -1) { _hot = -1; Invalidate(); }
             if (_hotDate != DateTime.MinValue) { _hotDate = DateTime.MinValue; Invalidate(); }
             if (_cardHot != 0) { _cardHot = 0; Invalidate(); }
@@ -652,6 +701,7 @@ namespace ChinaClock
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
+            if (_fontPreview || e.Delta == 0) return;
             if (_pickMode == 3)
             {
                 int rowH = Scale(26);
@@ -663,33 +713,43 @@ namespace ChinaClock
             }
             if (_pickMode == 0)
             {
-                // 像素级连续滚动（优效日历式）：不吸附，可停在任意位置；下滚看未来月。
-                // 停止后视口顶块渐为「当前月」（标题强调色），滚动中顶部有月份提示浮层
-                int step = ViewportStep();
-                int target = _scrollOffset + (e.Delta < 0 ? step / 3 : -step / 3);
-                if (target != _scrollOffset)
+                if (Settings.CalendarWheelByMonth)
                 {
-                    BeginScroll(target);
-                    NormalizeScroll();
-                    _wheelHint.Stop();
-                    _wheelHint.Start();
-                    Invalidate();
+                    _monthWheelDelta += e.Delta;
+                    int months = -(_monthWheelDelta / WheelDeltaPerDetent);
+                    _monthWheelDelta %= WheelDeltaPerDetent;
+                    if (months != 0) StepMonth(months);
+                    return;
                 }
+
+                // 连续滚动时可停在两个整月之间，下滚查看未来月份。
+                StopAnim();
+                _monthWheelDelta = 0;
+                int step = ViewportStep() / 3;
+                _scrollOffset += e.Delta < 0 ? step : -step;
+                NormalizeScroll();
+                ClearScrollHover();
+                _wheelHint.Stop();
+                _wheelHint.Start();
+                Invalidate();
                 return;
             }
             StepMonth(e.Delta < 0 ? 1 : -1);
         }
 
-        // 翻页键 / 选月选年视图共用的步进：mode0 吸附式翻月（动画滚过整块），其余翻年/翻十年
-        // （年月限制在农历支持范围 1901–2100 内，越界直接忽略）
+        // 滚轮与翻页键共用：月历按月吸附，选月/选年按年或十年翻页。
         private void StepMonth(int dir)
         {
             if (_pickMode == 3) return; // 列表视图无翻页
             if (_pickMode == 0)
             {
-                DateTime t = _viewMonth.AddMonths(dir);
-                if (t.Year < 1901 || t.Year > 2100) return;
-                EnsureMonthVisible(t);
+                // 动画期间以待到达的月份为基准，连续输入可累加或反向取消。
+                DateTime pending = _anim.Enabled ? _viewMonth.AddMonths(_animTo / ViewportStep()) : _viewMonth;
+                int earliest = (1901 - pending.Year) * 12 + 1 - pending.Month;
+                int latest = (2100 - pending.Year) * 12 + 12 - pending.Month;
+                int months = Math.Max(earliest, Math.Min(latest, dir));
+                if (months == 0) return;
+                EnsureMonthVisible(pending.AddMonths(months));
             }
             else
             {
@@ -707,6 +767,7 @@ namespace ChinaClock
         {
             if (_pickMode == 0) { _pickMode = 1; _pickYear = year; }
             else _pickMode = _pickMode == 1 ? 2 : 1;
+            _monthWheelDelta = 0;
             _hot = -1;
             _hotDate = DateTime.MinValue;
             Invalidate();
@@ -722,6 +783,7 @@ namespace ChinaClock
                 LoadUpcoming();
                 _listScroll = 0;
             }
+            _monthWheelDelta = 0;
             _hot = -1;
             _hotDate = DateTime.MinValue;
             Invalidate();
@@ -772,6 +834,7 @@ namespace ChinaClock
                 if (!PickCell(i).Contains(p)) continue;
                 if (_pickMode == 1)
                 {
+                    StopAnim();
                     _viewMonth = new DateTime(_pickYear, i + 1, 1);
                     _scrollOffset = 0; // 选定月归位视口顶块
                     _pickMode = 0;
@@ -796,13 +859,20 @@ namespace ChinaClock
             return first.AddDays(-(((int)first.DayOfWeek + 6) % 7));
         }
 
-        // ---- 多月滚动卡片流几何（优效日历式：每月一块，块间间隔，滚轮滚动+吸附） ----
+        // ---- 多月滚动卡片流几何 ----
 
         // 单块步进：月标题行 + 周头行 + 6 行网格 + 块间间隔（与 DrawBlock 的布局严格一致）
-        private int ViewportStep() { return 2 * Scale(22) + _cellH * 6 + Scale(12); }
+        private int MonthHeight() { return 2 * Scale(22) + _cellH * 6; }
+
+        private int ViewportStep() { return MonthHeight() + Scale(12); }
 
         // 块 k（月份 = _viewMonth.AddMonths(k)）顶部在窗内的 y
         private int BlockTop(int k) { return _viewport.Y + k * ViewportStep() - _scrollOffset; }
+
+        private int MonthOffsetAt(int y)
+        {
+            return (int)Math.Floor((double)(y - _viewport.Top + _scrollOffset) / ViewportStep());
+        }
 
         private struct MonthBlock
         {
@@ -818,7 +888,7 @@ namespace ChinaClock
             int top = BlockTop(offset);
             int labelHeight = Scale(22);
             int gridHeight = _cellH * 6;
-            if (top >= _viewport.Bottom || top + 2 * labelHeight + gridHeight <= _viewport.Top) return false;
+            if (top >= _viewport.Bottom || top + MonthHeight() <= _viewport.Top) return false;
             DateTime month = _viewMonth.AddMonths(offset);
             if (month.Year < 1901 || month.Year > 2100) return false;
             int left = _calX + _pad;
@@ -832,31 +902,19 @@ namespace ChinaClock
 
         private bool TryHitMonthBlock(Point point, out MonthBlock block)
         {
-            if (_viewport.Contains(point))
-            {
-                for (int k = -MonthBlockRadius; k <= MonthBlockRadius; k++)
-                {
-                    if (TryVisibleMonthBlock(k, out block) && point.Y >= block.Title.Top && point.Y < block.Grid.Bottom)
-                        return true;
-                }
-            }
             block = new MonthBlock();
-            return false;
+            return _viewport.Contains(point) && TryVisibleMonthBlock(MonthOffsetAt(point.Y), out block)
+                && point.Y < block.Grid.Bottom;
         }
 
-        // 开始滚动（清除悬停与 tooltip：内容在动，悬停必然失准）
-        private void BeginScroll(int newOffset)
+        private void ClearScrollHover()
         {
-            if (newOffset == _scrollOffset) return;
-            _scrollOffset = newOffset;
             _hotDate = DateTime.MinValue;
             _hot = -1;
             ClearDayTip();
-            Invalidate();
         }
 
-        // 16ms 动画循环：只服务 EnsureMonthVisible 的对齐动画（键盘/卡片跨月的定向滚动）。
-        // 滚轮滚动不吸附——优效日历式：可停在任意位置，月份归属由 NormalizeScroll 随滚动归一
+        // 16ms 动画循环：按月翻页与键盘/卡片的跨月定位共用。
         private void TickAnim()
         {
             if (_animFrom == _animTo) { StopAnim(); return; }
@@ -906,14 +964,16 @@ namespace ChinaClock
         {
             NormalizeScroll(); // 先归一段内偏移，diff 才是准确的块数
             int diff = (month.Year - _viewMonth.Year) * 12 + month.Month - _viewMonth.Month;
-            if (diff == 0)
+            int target = diff * ViewportStep();
+            if (target == _scrollOffset)
             {
-                if (_scrollOffset != 0) { _animFrom = _scrollOffset; _animTo = 0; _animStart = DateTime.Now; _anim.Start(); }
+                StopAnim();
                 return;
             }
             _animFrom = _scrollOffset;
-            _animTo = diff * ViewportStep();
+            _animTo = target;
             _animStart = DateTime.Now;
+            ClearScrollHover();
             _anim.Start();
         }
 
@@ -943,6 +1003,7 @@ namespace ChinaClock
             DateTime m = new DateTime(n.Year, n.Month, 1);
             _pickMode = 0;
             StopAnim(); // 复位任何滚动状态后再对齐今天所在月
+            _monthWheelDelta = 0;
             _viewMonth = m;
             _scrollOffset = 0;
             Invalidate();
@@ -992,27 +1053,31 @@ namespace ChinaClock
             if (di.Badge != null) infoLine += "　" + di.Badge;
             TextRenderer.DrawText(g, infoLine, _fInfo, new Point(x, y + _offInfo), _cSub);
 
-            // 中部：mode0 = 多月滚动卡片流（每月一块：月标题 + 周头 + 网格，块间间隔，
-            //   滚轮滚动 + 吸附对齐月界）；mode1/2 = 年月选择视图；mode3 = 近期日程列表。
+            // 中部：mode0 = 月历卡片流，mode1/2 = 年月选择视图，mode3 = 近期日程列表。
             // 选择器/列表覆盖整个视口（矩形均为窗内坐标，含 _calX）
-            int vy = _viewport.Top;
             if (_pickMode == 0)
             {
                 _todayCache = now.Date; // 帧级缓存：DrawCell 每格比今天
-                g.SetClip(new Rectangle(_calX, vy, _calW, _viewportH + 1)); // GDI+ 元素裁剪（文字由格级判断兜底）
-                for (int k = -MonthBlockRadius; k <= MonthBlockRadius; k++)
+                // 月历的图形和文字共用视口裁剪，避免滚动时盖住固定的头部和底部。
+                GraphicsState paintState = g.Save();
+                try
                 {
-                    MonthBlock block;
-                    if (TryVisibleMonthBlock(k, out block)) DrawBlock(g, block);
+                    g.IntersectClip(_viewport);
+                    int last = MonthOffsetAt(_viewport.Bottom - 1);
+                    for (int k = MonthOffsetAt(_viewport.Top); k <= last; k++)
+                    {
+                        MonthBlock block;
+                        if (TryVisibleMonthBlock(k, out block)) DrawBlock(g, block);
+                    }
                 }
-                g.ResetClip();
+                finally { g.Restore(paintState); }
                 // 月份提示浮层（优效日历同款）：滚动中/刚停下时提示视口顶块月份，帮助定位
                 if (_wheelHint.Enabled && _scrollOffset >= 0)
                 {
                     string tip = _viewMonth.ToString("yyyy年M月");
                     Size tsz = TextRenderer.MeasureText(tip, _fSection);
                     int pw = tsz.Width + Scale(30), ph = Scale(32);
-                    int px = _viewport.X + (_viewport.Width - pw) / 2, py = vy + Scale(10);
+                    int px = _viewport.X + (_viewport.Width - pw) / 2, py = _viewport.Top + Scale(10);
                     Color bg = P.Dark ? Color.FromArgb(235, 235, 235) : Color.FromArgb(72, 72, 72);
                     Color fg = P.Dark ? Color.FromArgb(38, 38, 38) : Color.White;
                     g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -1487,7 +1552,7 @@ namespace ChinaClock
                 bool isViewMonth = month.Year == _viewMonth.Year && month.Month == _viewMonth.Month;
                 TextRenderer.DrawText(g, month.ToString("yyyy年M月"), _fSection, block.Title,
                     isViewMonth ? _cAccent : _cSub,
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                    MonthTextClip | TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             }
 
             // 周头行（周一起始）
@@ -1498,11 +1563,11 @@ namespace ChinaClock
                 {
                     Rectangle r = new Rectangle(block.Grid.Left + _cellW * i, headY, _cellW, block.WeekHeader.Height);
                     TextRenderer.DrawText(g, WeekNames[i], _fWeek, r, i >= 5 ? _cRed : _cSub,
-                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                        MonthTextClip | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 }
                 if (_wkCol > 0)
                     TextRenderer.DrawText(g, "周", _fSmall, new Rectangle(bx, headY, _wkCol - Scale(6), block.WeekHeader.Height), _cSub,
-                        TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+                        MonthTextClip | TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
             }
 
             // 周数列（B2）：每行取该行周四的 ISO 周数
@@ -1513,10 +1578,10 @@ namespace ChinaClock
                 for (int row = 0; row < 6; row++)
                 {
                     Rectangle rc = new Rectangle(bx, gridY + _cellH * row, _wkCol - Scale(6), _cellH);
-                    if (!_viewport.Contains(rc)) continue; // 行级可见性
+                    if (!_viewport.IntersectsWith(rc)) continue;
                     TextRenderer.DrawText(g, CalendarData.IsoWeek(gridStart.AddDays(row * 7 + 3)).ToString(),
                         _fSmall, rc, _cSub,
-                        TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+                        MonthTextClip | TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
                 }
             }
 
@@ -1548,6 +1613,7 @@ namespace ChinaClock
 
             bool workBadge = di.Badge == "班"; // 调休补班的周末按工作日着色
             Color numColor = other ? _cDim : (workBadge ? _cText : (di.StatutoryRest || weekend ? _cRed : _cText));
+            const TextFormatFlags centered = MonthTextClip | TextFormatFlags.HorizontalCenter;
 
             Rectangle numRect = new Rectangle(r.X, r.Y + Scale(6), r.Width, Scale(22));
             if (d == _todayCache)
@@ -1559,29 +1625,19 @@ namespace ChinaClock
             }
             else
             {
-                TextRenderer.DrawText(g, d.Day.ToString(), _fDay, numRect, numColor, TextFormatFlags.HorizontalCenter);
+                TextRenderer.DrawText(g, d.Day.ToString(), _fDay, numRect, numColor, centered);
             }
 
-            // 副信息两行：农历常显（此前节日/节气当天农历被整体顶掉），节日/节气着色第二行；
-            // 非本月仍单行灰显。角标占右上时节日行缩短，避免文字压进角标
-            if (other)
+            // 农历共用同一行，节日或节气在下一行按整格居中，休班角标单独放在右上角。
+            Rectangle lunarRect = new Rectangle(r.X, r.Y + Scale(29), r.Width, Scale(15));
+            TextRenderer.DrawText(g, di.LunarText, _fSmall, lunarRect, other ? _cDimSub : _cSubLunar,
+                centered | TextFormatFlags.EndEllipsis);
+            string fest = other ? null : (di.Festival ?? di.TermName);
+            if (fest != null)
             {
-                Rectangle subOther = new Rectangle(r.X, r.Y + Scale(30), r.Width, Scale(16));
-                TextRenderer.DrawText(g, di.LunarText, _fSmall, subOther, _cDimSub,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
-            }
-            else
-            {
-                Rectangle sub1 = new Rectangle(r.X, r.Y + Scale(29), r.Width, Scale(15));
-                TextRenderer.DrawText(g, di.LunarText, _fSmall, sub1, _cSubLunar,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
-                string fest = di.Festival ?? di.TermName;
-                if (fest != null)
-                {
-                    Rectangle sub2 = new Rectangle(r.X, r.Y + Scale(43), r.Width - (badge ? Scale(20) : 0), Scale(15));
-                    TextRenderer.DrawText(g, fest, _fSmall, sub2, di.Festival != null ? _cRed : _cBlue,
-                        TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
-                }
+                Rectangle festRect = new Rectangle(r.X, r.Y + Scale(43), r.Width, Scale(15));
+                TextRenderer.DrawText(g, fest, _fSmall, festRect, di.Festival != null ? _cRed : _cBlue,
+                    centered | TextFormatFlags.EndEllipsis);
             }
 
             if (badge)
@@ -1592,7 +1648,7 @@ namespace ChinaClock
                 Rectangle br = new Rectangle(r.Right - Scale(19), r.Y + Scale(2), Scale(17), Scale(15));
                 using (SolidBrush b = new SolidBrush(bg)) FillRounded(g, b, br, Scale(4));
                 TextRenderer.DrawText(g, di.Badge, _fSmall, br, fg,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                    centered | TextFormatFlags.VerticalCenter);
             }
 
             // B4：有日程的日子画圆点（左上角，避让节日小字行）
@@ -1639,19 +1695,24 @@ namespace ChinaClock
             return UiDraw.RoundedPath(r, rad); // 公共实现（UiDraw）
         }
 
-        protected override void OnFormClosed(FormClosedEventArgs e)
+        protected override void Dispose(bool disposing)
         {
-            _timer.Stop();
-            _timer.Dispose();
-            _wheelHint.Stop();
-            _wheelHint.Dispose();
-            _anim.Stop();
-            _anim.Dispose();
-            _tipPanel.Dispose();
-            if (_editor != null && !_editor.IsDisposed) _editor.Dispose();
+            if (disposing)
+            {
+                _timer.Dispose();
+                _wheelHint.Dispose();
+                _anim.Dispose();
+                if (_tipPanel != null) _tipPanel.Dispose();
+                if (_editor != null && !_editor.IsDisposed) _editor.Dispose();
+                DisposePanelFonts();
+            }
+            base.Dispose(disposing);
+        }
+
+        private void DisposePanelFonts()
+        {
             foreach (Font f in new[] { _fTime, _fDate, _fInfo, _fWeek, _fDay, _fSmall, _fFoot, _fIcon, _fSection })
                 if (f != null) f.Dispose();
-            base.OnFormClosed(e);
         }
     }
 }

@@ -16,6 +16,7 @@ namespace ChinaClock
         public static bool ShowSeconds = true;
         public static bool ShowWeekday = true;
         public static bool ShowDateLine = true;
+        public static int ClockFontSize = 0;        // 0=自动 1=大 2=更大
         public static string CustomTimeFormat = "";  // 非空时优先生效（DateTime 格式串）
         public static string MainTzId = "China Standard Time"; // 主时区（F3）：时钟/日历/提醒跟随；特殊值 "Local"=跟随本机（Z2 兼容别名）
         public static bool MainTzFollowSystem = false; // Z1：主时区跟随系统；勾选后与 Windows 时区一致，MainTzId 仍保存用户选定的固定时区，取消勾选即恢复
@@ -23,6 +24,9 @@ namespace ChinaClock
         public static string SecondTzId = "UTC";     // Windows 时区 Id
         public static string SecondTzLabel = "UTC";
         public static bool ShowWeekNumbers = false;  // 日历左侧周数列（B2）
+        public static bool CalendarWheelByMonth = true;
+        internal const int MaxCalendarFontSize = 10;
+        public static int CalendarFontSize = 0;      // 100% 起，每档增加 10%
         public static bool ShowLocalClock = true;    // 本机时间行（F2）：本机时区≠主时区时显示（一致自动隐藏）
         public static int ThemeMode = 0;             // 0=跟随系统 1=浅色 2=深色（C1）
         public static string Accent = "#4472C4";     // 强调色（C3）
@@ -89,6 +93,9 @@ namespace ChinaClock
 
         private static void LoadMissingFile()
         {
+            ClockFontSize = 0;
+            CalendarWheelByMonth = true;
+            CalendarFontSize = 0;
             ResetPanelPosition();
             ResetFeishu();
             FeishuApi.InvalidateToken();
@@ -98,6 +105,9 @@ namespace ChinaClock
 
         internal static void LoadLines(IEnumerable<string> lines)
         {
+            ClockFontSize = 0;
+            CalendarWheelByMonth = true;
+            CalendarFontSize = 0;
             ResetPanelPosition();
             string oldAppId = FeishuAppId, oldSecret = FeishuSecretEnc;
             ResetFeishu();
@@ -134,6 +144,10 @@ namespace ChinaClock
                 case "ShowSeconds": ShowSeconds = GetBool(v, ShowSeconds); break;
                 case "ShowWeekday": ShowWeekday = GetBool(v, ShowWeekday); break;
                 case "ShowDateLine": ShowDateLine = GetBool(v, ShowDateLine); break;
+                case "ClockFontSize":
+                    int fontSize = GetInt(v, 0);
+                    ClockFontSize = fontSize >= 0 && fontSize <= 2 ? fontSize : 0;
+                    break;
                 case "CustomTimeFormat": CustomTimeFormat = v; break;
                 case "MainTzId": if (v.Length > 0) MainTzId = v; break;
                 case "MainTzFollowSystem": MainTzFollowSystem = GetBool(v, MainTzFollowSystem); break; // Z1
@@ -141,6 +155,11 @@ namespace ChinaClock
                 case "SecondTzId": if (v.Length > 0) SecondTzId = v; break;
                 case "SecondTzLabel": SecondTzLabel = v; break;
                 case "ShowWeekNumbers": ShowWeekNumbers = GetBool(v, ShowWeekNumbers); break;
+                case "CalendarWheelByMonth": CalendarWheelByMonth = GetBool(v, CalendarWheelByMonth); break;
+                case "CalendarFontSize":
+                    int calendarFontSize = GetInt(v, 0);
+                    CalendarFontSize = calendarFontSize >= 0 && calendarFontSize <= MaxCalendarFontSize ? calendarFontSize : 0;
+                    break;
                 case "ShowLocalClock": ShowLocalClock = GetBool(v, ShowLocalClock); break;
                 case "ThemeMode": ThemeMode = GetInt(v, ThemeMode); break;
                 case "Accent": if (v.Length > 0) Accent = v; break;
@@ -212,6 +231,7 @@ namespace ChinaClock
                 lines.Add("ShowSeconds=" + ShowSeconds);
                 lines.Add("ShowWeekday=" + ShowWeekday);
                 lines.Add("ShowDateLine=" + ShowDateLine);
+                lines.Add("ClockFontSize=" + ClockFontSize);
                 lines.Add("CustomTimeFormat=" + CustomTimeFormat);
                 lines.Add("MainTzId=" + MainTzId);
                 lines.Add("MainTzFollowSystem=" + MainTzFollowSystem); // Z1
@@ -219,6 +239,8 @@ namespace ChinaClock
                 lines.Add("SecondTzId=" + SecondTzId);
                 lines.Add("SecondTzLabel=" + SecondTzLabel);
                 lines.Add("ShowWeekNumbers=" + ShowWeekNumbers);
+                lines.Add("CalendarWheelByMonth=" + CalendarWheelByMonth);
+                lines.Add("CalendarFontSize=" + CalendarFontSize);
                 lines.Add("ShowLocalClock=" + ShowLocalClock);
                 lines.Add("ThemeMode=" + ThemeMode);
                 lines.Add("Accent=" + Accent);
@@ -259,6 +281,7 @@ namespace ChinaClock
             ShowSeconds = true;
             ShowWeekday = true;
             ShowDateLine = true;
+            ClockFontSize = 0;
             CustomTimeFormat = "";
             MainTzId = "China Standard Time";
             MainTzFollowSystem = false; // Z1：默认不跟随系统（保持原默认行为不变）
@@ -266,6 +289,8 @@ namespace ChinaClock
             SecondTzId = "UTC";
             SecondTzLabel = "UTC";
             ShowWeekNumbers = false;
+            CalendarWheelByMonth = true;
+            CalendarFontSize = 0;
             ShowLocalClock = true;
             ThemeMode = 0;
             Accent = "#4472C4";
