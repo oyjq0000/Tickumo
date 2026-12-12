@@ -368,11 +368,10 @@ namespace ChinaClock
 
             if (!Visible) Show();
             if (!IsWindowEnabled(hwnd)) EnableWindow(hwnd, true);
-            if (!IsWindowVisible(hwnd))
-            {
-                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                RefreshClock();
-            }
+            if (!IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            // Show() 的 VisibleChanged 可能早于原生窗口可见，此时 RefreshClock 会提前返回。
+            // 两条显示路径都结束后再检查计时器，避免停在全屏前的时间，也不打断正常节拍。
+            if (!_uiTimer.Enabled) RefreshClock();
             if (NeedsTopmostRepair(hwnd))
                 SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }

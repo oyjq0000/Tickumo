@@ -101,6 +101,14 @@ try {
     if ($mainTest.ExitCode -ne 0) { throw ('Main self-test exited with code ' + $mainTest.ExitCode) }
     Assert-PassingReport 'Main self-test' $mainReport 301
 
+    # Exercise actual window visibility and WinForms ticks outside the user's desktop.
+    $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    $clockTest = Join-Path $ArtifactDirectory 'ClockResumeTest.exe'
+    & $csc -nologo -codepage:65001 -target:exe ('-out:' + $clockTest) -r:System.Drawing.dll -r:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'ClockResumeTest.cs')
+    if ($LASTEXITCODE -ne 0) { throw 'Clock resume test compilation failed.' }
+    & $clockTest $mainExe
+    if ($LASTEXITCODE -ne 0) { throw 'Clock resume test failed.' }
+
     $davReportPath = Join-Path $ArtifactDirectory 'caldav-selftest-result.txt'
     if (Test-Path -LiteralPath $davReportPath) { Remove-Item -LiteralPath $davReportPath -Force }
     $davTest = Start-Process -FilePath $mainExe -ArgumentList '--caldav-selftest' -WindowStyle Hidden -Wait -PassThru
@@ -134,7 +142,7 @@ try {
     Save-Report 'mcp-protocol-test.txt' $protocolReport
     Assert-PassingReport 'MCP protocol test' $protocolReport 26
 
-    Write-Host 'Windows build and all five verification suites passed.'
+    Write-Host 'Windows build and all five verification suites plus the fullscreen clock check passed.'
 }
 finally {
     Pop-Location
