@@ -666,7 +666,7 @@ namespace ChinaClock
             }
 
             // F1：窄栏宽度自适应——放不下的行隐藏（时间行必须保留），仍超宽则缩字号。
-            // 缩字号/藏行的宽度阈值留白必须与下方 w 的 +16 完全一致：FitTarget 左移钳制的
+            // 缩字号/藏行的宽度阈值留白必须与下方 w 的 padding 完全一致：FitTarget 左移钳制的
             // 容纳上限恰为 maxW（=屏幕右缘-2 减 原生钟左缘-4），若阈值用更小的 +14，
             // 末轮字号可能比预算宽 2px，左移被拒回退右锚，正好压住音量按钮
             // （实测 26200 zh-CN：s1=100 时 114≤115 过检 → w=116 被拒 → 左缘 1764 压音量）。
@@ -677,7 +677,9 @@ namespace ChinaClock
             // 思路：窄槽位优先保证可读而非把两行硬缩小），连 Stacked 都不行再 NoWeek
             // （去星期两行，星期仍在悬停提示与日历面板），最后才回旧版“-0.08 逐步缩到
             // 0.55”兜底——任何环境下都不比旧版差。
-            const int Pad = 16;
+            bool timeOnly = _weekText.Length == 0 && _dateText.Length == 0 && _tzText.Length == 0;
+            // 纯时间的手动大字号优先使用两侧留白，文字和覆盖窗仍受原有槽位宽度约束。
+            int padding = timeOnly ? 16 - 6 * Settings.ClockFontSize : 16;
             int h = r.Height + 4;
             if (!vertical) h = Math.Min(h, _trayRect.Height - 2); // Win11 原生钟矩形=任务栏全高，+4 会顶出屏幕下缘
             _hideDate = _hideTz = false;
@@ -703,8 +705,8 @@ namespace ChinaClock
                 snapTz[i] = TextRenderer.MeasureText(_tzText, _f3);
                 // 日期/第二时区放不下的隐藏判定与旧版一致（最终在选定档统一落 _hideDate/_hideTz）；
                 // 隐藏行不参与宽度约束 → PickLineMode 传 wDate=0
-                bool hd = _dateText.Length > 0 && snapDate[i].Width + Pad > maxW;
-                bool ht = _tzText.Length > 0 && snapTz[i].Width + Pad > maxW;
+                bool hd = _dateText.Length > 0 && snapDate[i].Width + padding > maxW;
+                bool ht = _tzText.Length > 0 && snapTz[i].Width + padding > maxW;
                 int wDate = hd ? 0 : snapDate[i].Width;
                 // Stacked 高度按实际将绘制的行集合（OnPaint 的 total 算法：每行间 1px、末行不加）
                 int stackH = snapCore[i].Height + snapWeek[i].Height;
@@ -714,7 +716,7 @@ namespace ChinaClock
                 if (rows > 1) stackH += rows - 1;
                 ClockLineMode m = TaskbarLayout.PickLineMode(Settings.ShowWeekday,
                     snapInline[i].Width, snapCore[i].Width, snapWeek[i].Width, wDate,
-                    maxW, Pad, stackH, maxHeight);
+                    maxW, padding, stackH, maxHeight);
                 if (m == ClockLineMode.Inline) { inlineIdx = i; break; } // 档位从大到小，最先命中即最大可用档
                 if (m == ClockLineMode.Stacked && stackedIdx < 0) stackedIdx = i; // 仅备选：更小档仍优先找 Inline
                 if (m == ClockLineMode.NoWeek && noWeekIdx < 0) noWeekIdx = i;
@@ -742,7 +744,7 @@ namespace ChinaClock
                 _fontScale = 1f;
                 RecalcFonts(h, 1f);
                 s1 = TextRenderer.MeasureText(_timeText, _f1);
-                while (s1.Width + Pad > maxW && _fontScale > 0.55f)
+                while (s1.Width + padding > maxW && _fontScale > 0.55f)
                 {
                     _fontScale = Math.Max(0.55f, _fontScale - 0.08f);
                     RecalcFonts(h, _fontScale);
@@ -752,8 +754,8 @@ namespace ChinaClock
                 s4 = TextRenderer.MeasureText(_tzText, _f3);
             }
             _lineMode = mode;
-            if (_dateText.Length > 0 && s2.Width + Pad > maxW) _hideDate = true;
-            if (_tzText.Length > 0 && s4.Width + Pad > maxW) _hideTz = true;
+            if (_dateText.Length > 0 && s2.Width + padding > maxW) _hideDate = true;
+            if (_tzText.Length > 0 && s4.Width + padding > maxW) _hideTz = true;
 
             string timeRow = mode == ClockLineMode.Inline ? _timeText : _timeCore;
             Size timeSize = mode == ClockLineMode.Inline ? s1 : TextRenderer.MeasureText(timeRow, _f1);
@@ -764,10 +766,9 @@ namespace ChinaClock
             if (_tzText.Length > 0 && !_hideTz) extraRowsHeight += s4.Height + 1;
 
             // 先确定能完整显示的行，再用剩余空间放大主时间。
-            bool timeOnly = _weekText.Length == 0 && _dateText.Length == 0 && _tzText.Length == 0;
             Size enlargedSize;
             Font enlargedFont = FitLargerTimeFont(timeRow, (int)_f1.Size, Settings.ClockFontSize, timeOnly,
-                new Size(maxW - Pad, maxHeight - extraRowsHeight), out enlargedSize);
+                new Size(maxW - padding, maxHeight - extraRowsHeight), out enlargedSize);
             if (enlargedFont != null)
             {
                 _f1.Dispose();
@@ -778,7 +779,7 @@ namespace ChinaClock
 
             int w = Math.Max(r.Width + 10,
                 Math.Max(Math.Max(Math.Max(timeSize.Width, weekSize.Width), _hideDate ? 0 : s2.Width),
-                    _hideTz ? 0 : s4.Width) + Pad);
+                    _hideTz ? 0 : s4.Width) + padding);
             if (vertical)
             {
                 // 侧边栏可按多行内容加高。
@@ -1352,7 +1353,12 @@ namespace ChinaClock
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics;
+            DrawClockFace(e.Graphics, ClientRectangle);
+            base.OnPaint(e);
+        }
+
+        internal void DrawClockFace(Graphics g, Rectangle bounds)
+        {
             Color c1 = _lightTaskbar ? Color.FromArgb(26, 26, 26) : Color.FromArgb(242, 242, 242);
             Color c2 = _lightTaskbar ? Color.FromArgb(96, 96, 96) : Color.FromArgb(197, 197, 197);
 
@@ -1387,7 +1393,7 @@ namespace ChinaClock
             int total = 0;
             foreach (Line ln in ls) total += TextRenderer.MeasureText(ln.Text, ln.Font).Height + 1;
             if (ls.Count > 0) total -= 1;
-            int y = Math.Max(1, (ClientSize.Height - total) / 2);
+            int y = bounds.Top + Math.Max(1, (bounds.Height - total) / 2);
             foreach (Line ln in ls)
             {
                 Size sz = TextRenderer.MeasureText(ln.Text, ln.Font);
@@ -1395,12 +1401,10 @@ namespace ChinaClock
                 // +7px，窄槽位限宽（Win10）后窗口比文字宽 ~35px，右侧整块留白、离操作中心
                 // 很远而左边贴着托盘图标，观感左紧右松；居中后两侧对称紧凑。
                 TextRenderer.DrawText(g, ln.Text, ln.Font,
-                    new Rectangle(0, y, ClientSize.Width, sz.Height), ln.Color,
+                    new Rectangle(bounds.Left, y, bounds.Width, sz.Height), ln.Color,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.SingleLine);
                 y += sz.Height + 1;
             }
-
-            base.OnPaint(e);
         }
 
         private struct Line

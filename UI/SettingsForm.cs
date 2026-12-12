@@ -42,7 +42,7 @@ namespace ChinaClock
         private TextBox _tbFormat, _tbTzLabel;
         private ComboBox _cboTz, _cboMainTz, _cboClickL, _cboClickM, _cboAdv;
         private ComboBox _cboCalendarWheel;
-        private FontSizeOption[] _clockFontChoices;
+        private ComboBox _cboClockFontSize;
         private TrackBar _calendarFontSlider;
         private Label _calendarFontValue;
         private Button _calendarPreviewButton;
@@ -280,7 +280,7 @@ namespace ChinaClock
                 Controls.Remove(_content);
                 _content.Dispose();
             }
-            _clockFontChoices = null;
+            _cboClockFontSize = null;
             _calendarFontSlider = null;
             _calendarFontValue = null;
             _calendarPreviewButton = null;
@@ -452,33 +452,50 @@ namespace ChinaClock
             return rb;
         }
 
-        private void AddClockFontChoices()
+        private void AddClockFontPreview()
         {
-            string[] labels = { "自动", "大", "更大" };
-            string sample = Settings.ShowSeconds ? "12:34:56" : "12:34";
-            var group = new Panel { Height = Scale(82), BackColor = P.Back };
-            AddRowFull("任务栏字号", "实际字号随任务栏空间调整", group);
-            int gap = Scale(8);
-            int width = (group.Width - (labels.Length - 1) * gap) / labels.Length;
-            _clockFontChoices = new FontSizeOption[labels.Length];
+            int previewHeight = Scale(58);
+            if (_clock != null) previewHeight = Math.Max(previewHeight, _clock.ClientSize.Height + Scale(8));
+            var group = new Panel { Height = previewHeight, BackColor = P.Back };
+            AddRowFull("任务栏字号", "切换后实时更新，字号随任务栏空间调整", group);
+            _cboClockFontSize = NewCombo(Scale(126), Settings.ClockFontSize, new[] { "自动", "大", "更大" });
+            _cboClockFontSize.AccessibleName = "任务栏字号";
+            _cboClockFontSize.Font = _fCtl;
+            _cboClockFontSize.Location = new Point(group.Width - _cboClockFontSize.Width,
+                (group.Height - _cboClockFontSize.Height) / 2);
 
-            for (int i = 0; i < labels.Length; i++)
+            var preview = new DbPanel
             {
-                Font font = new Font("Segoe UI", TimeSampleSize(i), FontStyle.Regular, GraphicsUnit.Pixel);
-                var option = new FontSizeOption(P, Scale(6), sample, font)
+                AccessibleName = "任务栏时钟预览",
+                BackColor = P.Back,
+                Size = new Size(group.Width - _cboClockFontSize.Width - Scale(12), group.Height),
+            };
+            preview.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                bool hasClock = _clock != null && !_clock.IsDisposed;
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var outline = new Rectangle(0, 0, preview.Width - 1, preview.Height - 1);
+                using (GraphicsPath path = UiDraw.RoundedPath(outline, Scale(6)))
+                using (var fill = new SolidBrush(hasClock ? _clock.BackColor : P.BtnBg))
+                using (var border = new Pen(P.Border))
                 {
-                    Location = new Point(i * (width + gap), 0),
-                    Size = new Size(width, group.Height),
-                    Font = _fCtl,
-                    Text = labels[i],
-                    AccessibleName = "任务栏字号 " + labels[i],
-                    TabIndex = i,
-                    Checked = i == Settings.ClockFontSize,
-                };
-                _clockFontChoices[i] = option;
-                option.CheckedChanged += delegate { if (option.Checked) Apply(); };
-                group.Controls.Add(option);
+                    g.FillPath(fill, path);
+                    g.DrawPath(border, path);
+                }
+                if (hasClock)
+                {
+                    outline.Inflate(-Scale(8), -Scale(3));
+                    _clock.DrawClockFace(g, outline);
+                }
+            };
+            if (_clock != null)
+            {
+                InvalidateEventHandler refreshPreview = delegate { preview.Invalidate(); };
+                _clock.Invalidated += refreshPreview;
+                preview.Disposed += delegate { _clock.Invalidated -= refreshPreview; };
             }
+            group.Controls.AddRange(new Control[] { preview, _cboClockFontSize });
         }
 
         private void AddCalendarFontSlider()
@@ -580,12 +597,6 @@ namespace ChinaClock
             preview.Close();
             if (_calendarPreviewButton != null && !_calendarPreviewButton.IsDisposed)
                 _calendarPreviewButton.Text = "预览日历";
-        }
-
-        private int TimeSampleSize(int choice)
-        {
-            bool timeOnly = !Settings.ShowWeekday && !Settings.ShowDateLine && !Settings.ShowSecondClock;
-            return ClockForm.PreferredTimeFontSize(Scale(14), choice, timeOnly);
         }
 
         private RoundButton NewButton(string text, int w, bool primary)
@@ -721,7 +732,7 @@ namespace ChinaClock
         private void BuildClock()
         {
             AddPageTitle("时钟");
-            AddClockFontChoices();
+            AddClockFontPreview();
             _cbSeconds = NewCheck(Settings.ShowSeconds);
             AddRow("显示秒", "时间末尾追加秒数", _cbSeconds, false);
             _cbWeekday = NewCheck(Settings.ShowWeekday);
@@ -1074,8 +1085,7 @@ namespace ChinaClock
                     Settings.Accent = _accent;
                     break;
                 case 1:
-                    int selectedFont = Array.FindIndex(_clockFontChoices, option => option.Checked);
-                    if (selectedFont >= 0) Settings.ClockFontSize = selectedFont;
+                    if (_cboClockFontSize.SelectedIndex >= 0) Settings.ClockFontSize = _cboClockFontSize.SelectedIndex;
                     Settings.ShowSeconds = _cbSeconds.Checked;
                     Settings.ShowWeekday = _cbWeekday.Checked;
                     Settings.ShowDateLine = _cbDateLine.Checked;
@@ -1092,9 +1102,6 @@ namespace ChinaClock
                         if (_tbTzLabel.Text.Trim().Length > 0) Settings.SecondTzLabel = _tbTzLabel.Text.Trim();
                         else Settings.SecondTzLabel = tz.Label;
                     }
-                    string sample = Settings.ShowSeconds ? "12:34:56" : "12:34";
-                    for (int i = 0; i < _clockFontChoices.Length; i++)
-                        _clockFontChoices[i].UpdateTimeSample(sample, TimeSampleSize(i));
                     break;
                 case 2:
                     if (_cboClickL.SelectedIndex >= 0) Settings.ClickActionLeft = _cboClickL.SelectedIndex;

@@ -1616,12 +1616,12 @@ namespace ChinaClock
             const TextFormatFlags centered = MonthTextClip | TextFormatFlags.HorizontalCenter;
 
             Rectangle numRect = new Rectangle(r.X, r.Y + Scale(6), r.Width, Scale(22));
+            int circleSize = Scale(24);
+            Rectangle todayCircle = new Rectangle(r.X + (r.Width - circleSize) / 2, r.Y + Scale(4), circleSize, circleSize);
             if (d == _todayCache)
             {
-                int dsz = Scale(24);
-                Rectangle c = new Rectangle(r.X + (r.Width - dsz) / 2, r.Y + Scale(4), dsz, dsz);
-                using (SolidBrush b = new SolidBrush(_cAccent)) g.FillEllipse(b, c);
-                DrawInkCentered(g, d.Day.ToString(), _fDay, c, Color.White);
+                using (SolidBrush b = new SolidBrush(_cAccent)) g.FillEllipse(b, todayCircle);
+                DrawInkCentered(g, d.Day.ToString(), _fDay, todayCircle, Color.White);
             }
             else
             {
@@ -1642,13 +1642,15 @@ namespace ChinaClock
 
             if (badge)
             {
-                bool work = di.Badge == "班";
-                Color bg = work ? _cWorkBg : _cRestBg;
-                Color fg = work ? _cWorkFg : _cRestFg;
-                Rectangle br = new Rectangle(r.Right - Scale(19), r.Y + Scale(2), Scale(17), Scale(15));
-                using (SolidBrush b = new SolidBrush(bg)) FillRounded(g, b, br, Scale(4));
-                TextRenderer.DrawText(g, di.Badge, _fSmall, br, fg,
-                    centered | TextFormatFlags.VerticalCenter);
+                Color bg = workBadge ? _cWorkBg : _cRestBg;
+                Color fg = workBadge ? _cWorkFg : _cRestFg;
+                // 每格按今天圆圈的位置留出间距，角标跨行对齐。
+                int badgeRight = r.Right - Math.Max(1, Scale(1));
+                int badgeLeft = Math.Max(badgeRight - Scale(17), todayCircle.Right + Math.Max(2, Scale(2)));
+                var badgeRect = new Rectangle(badgeLeft, r.Y + Scale(2), badgeRight - badgeLeft, Scale(15));
+                using (SolidBrush b = new SolidBrush(bg)) FillRounded(g, b, badgeRect, Scale(4));
+                TextRenderer.DrawText(g, di.Badge, _fSmall, badgeRect, fg,
+                    centered | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
             }
 
             // B4：有日程的日子画圆点（左上角，避让节日小字行）

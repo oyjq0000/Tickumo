@@ -16,6 +16,7 @@ namespace ChinaClock
             CalendarWheelPaging(check);
             CalendarFontSizing(check);
             CalendarRendering(check);
+            CalendarTodayBadgeRendering(check);
             SettingsHeaderRendering(check);
             SettingsFontPreviews(check);
             SavedPanelPosition(check);
@@ -342,6 +343,45 @@ namespace ChinaClock
             }
         }
 
+        private static void CalendarTodayBadgeRendering(Action<string, bool, string> check)
+        {
+            int savedSize = Settings.CalendarFontSize;
+            DateTime saturday = new DateTime(2026, 12, 12);
+            try
+            {
+                foreach (int size in new[] { 0, 4, Settings.MaxCalendarFontSize })
+                {
+                    Settings.CalendarFontSize = size;
+                    using (var panel = new CalendarPanel(new Rectangle(0, 0, 4096, 4096)))
+                    {
+                        var cell = new Rectangle(0, 0, Read<int>(panel, "_cellW"), Read<int>(panel, "_cellH"));
+                        float scale = Read<float>(panel, "_s");
+                        int circleRight = (cell.Width + (int)Math.Round(24 * scale)) / 2;
+                        int gap = Math.Max(2, (int)Math.Round(2 * scale));
+                        int badgeBottom = (int)Math.Round(2 * scale) + (int)Math.Round(15 * scale);
+                        using (var bitmap = new Bitmap(cell.Width, cell.Height))
+                        using (Graphics graphics = Graphics.FromImage(bitmap))
+                        {
+                            Write(panel, "_todayCache", saturday);
+                            Write(panel, "_selected", DateTime.MinValue);
+                            graphics.Clear(panel.BackColor);
+                            graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                            panel.GetType().GetMethod("DrawCell", PrivateInstance)
+                                .Invoke(panel, new object[] { graphics, cell, saturday, saturday });
+
+                            int background = panel.BackColor.ToArgb();
+                            // GDI+ antialiasing can paint the pixel at the circle's right edge.
+                            var gapArea = new Rectangle(circleRight + 1, 0, gap - 1, badgeBottom);
+                            var badgeArea = Rectangle.FromLTRB(gapArea.Right, 0, cell.Right, badgeBottom);
+                            check("今天圆圈与休假角标保留间距 " + (100 + size * 10) + "%",
+                                InkBounds(bitmap, gapArea, background).IsEmpty && !InkBounds(bitmap, badgeArea, background).IsEmpty, "");
+                        }
+                    }
+                }
+            }
+            finally { Settings.CalendarFontSize = savedSize; }
+        }
+
         private static Rectangle InkBounds(Bitmap bitmap, Rectangle area, int background)
         {
             int left = area.Right, top = area.Bottom, right = area.Left, bottom = area.Top;
@@ -383,10 +423,20 @@ namespace ChinaClock
             using (var clock = new SettingsForm(null, 1))
             using (var calendar = new SettingsForm(null, 0))
             {
-                FontSizeOption[] clockChoices = Read<FontSizeOption[]>(clock, "_clockFontChoices");
-                check("时钟设置并排显示三档不同字号，标出当前选择",
-                    FontSizesIncrease(clockChoices, "_sampleFont")
-                    && Array.FindIndex(clockChoices, option => option.Checked) == Settings.ClockFontSize, "");
+                ComboBox clockSize = Read<ComboBox>(clock, "_cboClockFontSize");
+                int savedClockSize = Settings.ClockFontSize;
+                bool loadsClockSize = clockSize.SelectedIndex == savedClockSize;
+                int previewCount = 0;
+                foreach (Control control in clockSize.Parent.Controls)
+                    if (control.AccessibleName == "任务栏时钟预览") previewCount++;
+                try
+                {
+                    clockSize.SelectedIndex = (savedClockSize + 1) % 3;
+                    check("时钟设置使用一个预览框，切换三档字号立即应用",
+                        previewCount == 1 && loadsClockSize && clockSize.Items.Count == 3
+                        && Settings.ClockFontSize == clockSize.SelectedIndex, "");
+                }
+                finally { Settings.ClockFontSize = savedClockSize; Settings.Save(); }
 
                 TrackBar slider = Read<TrackBar>(calendar, "_calendarFontSlider");
                 Label fontValue = Read<Label>(calendar, "_calendarFontValue");
@@ -432,12 +482,6 @@ namespace ChinaClock
                 }
             }
             finally { Settings.CalendarFontSize = savedSize; }
-        }
-
-        private static bool FontSizesIncrease(FontSizeOption[] options, string fontField)
-        {
-            return options.Length == 3 && Read<Font>(options[0], fontField).Size < Read<Font>(options[1], fontField).Size
-                && Read<Font>(options[1], fontField).Size < Read<Font>(options[2], fontField).Size;
         }
 
         private static void SavedPanelPosition(Action<string, bool, string> check)
