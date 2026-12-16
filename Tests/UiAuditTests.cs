@@ -18,6 +18,7 @@ namespace ChinaClock
             CalendarRendering(check);
             CalendarTodayBadgeRendering(check);
             SettingsHeaderRendering(check);
+            TaskbarSettings(check);
             SettingsFontPreviews(check);
             SavedPanelPosition(check);
             AgendaDefaults(check);
@@ -415,6 +416,47 @@ namespace ChinaClock
                         content.Top == headerHeight + 1 && frame.GetPixel(content.Left + 4, headerHeight).ToArgb() == border
                         && page.GetPixel(4, 0).ToArgb() == content.BackColor.ToArgb(), "");
                 }
+            }
+        }
+
+        private static void TaskbarSettings(Action<string, bool, string> check)
+        {
+            Settings.Save();
+            try
+            {
+                Settings.LoadLines(new[] { "EmbedInTaskbar=True", "TaskbarWidth=200" });
+                Settings.LoadLines(new[] { "ShowSeconds=False" });
+                check("旧配置默认漂浮，植入宽度默认 160", !Settings.EmbedInTaskbar && Settings.TaskbarWidth == 160, "");
+                Settings.LoadLines(new[] { "EmbedInTaskbar=bad", "TaskbarWidth=-5" });
+                check("非法植入设置恢复默认值", !Settings.EmbedInTaskbar && Settings.TaskbarWidth == 160, "");
+            }
+            finally { Settings.Load(); }
+
+            bool savedMode = Settings.EmbedInTaskbar;
+            int savedWidth = Settings.TaskbarWidth;
+            try
+            {
+                Settings.EmbedInTaskbar = false;
+                using (var page = new SettingsForm(null, 5))
+                {
+                    var enabled = Read<CheckBox>(page, "_cbEmbed");
+                    var widths = Read<ComboBox>(page, "_cboTaskbarWidth");
+                    check("漂浮模式禁用植入宽度", !enabled.Checked && !widths.Enabled, "");
+                    enabled.Checked = true;
+                    widths.SelectedIndex = 2;
+                    Settings.Load();
+                    check("植入开关和宽度即时保存", Settings.EmbedInTaskbar && widths.Enabled
+                        && widths.Items.Count == 3 && Settings.TaskbarWidth == 200, "");
+                    enabled.Checked = false;
+                    Settings.Load();
+                    check("关闭植入保留宽度", !Settings.EmbedInTaskbar && !widths.Enabled && Settings.TaskbarWidth == 200, "");
+                }
+            }
+            finally
+            {
+                Settings.EmbedInTaskbar = savedMode;
+                Settings.TaskbarWidth = savedWidth;
+                Settings.Save();
             }
         }
 

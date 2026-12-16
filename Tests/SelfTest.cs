@@ -16,6 +16,55 @@ namespace ChinaClock
     //  - 1949-10-01 = 甲子日（史实）
     internal static class SelfTest
     {
+        private static void CheckTaskbarSpace(List<string> lines, ref int fails)
+        {
+            bool measurementGate = !TaskbarSpace.ShouldMeasureTaskbarSpace(false, false)
+                && !TaskbarSpace.ShouldMeasureTaskbarSpace(false, true)
+                && !TaskbarSpace.ShouldMeasureTaskbarSpace(true, false)
+                && TaskbarSpace.ShouldMeasureTaskbarSpace(true, true);
+            Check(lines, ref fails, "仅系统时钟隐藏且启用植入时测量任务栏空白", measurementGate, "");
+
+            var tray = new Rectangle(0, 1392, 2560, 48);
+            var occupied = new List<Rectangle> {
+                new Rectangle(2316, 1392, 240, 48), new Rectangle(2261, 1398, 49, 36)
+            };
+            var gap = TaskbarSpace.FindGap(tray, 1633, 2316, occupied);
+            var wide = TaskbarSpace.Fit(gap, 200);
+            Check(lines, ref fails, "托盘图标补位后避开相邻第三方控件",
+                wide == new Rectangle(2057, 2, 200, 44), wide.ToString());
+            var narrow = TaskbarSpace.FindGap(tray, 2140, 2316, occupied);
+            Check(lines, ref fails, "空间不足时缩窄并保持右对齐",
+                TaskbarSpace.Fit(narrow, 160) == new Rectangle(2144, 2, 113, 44), narrow.ToString());
+            Check(lines, ref fails, "拥挤任务栏让出图标",
+                TaskbarSpace.FindGap(tray, 2200, 2316, occupied).IsEmpty, "");
+            Check(lines, ref fails, "缺少应用边界时等待实测",
+                TaskbarSpace.FindGap(tray, 0, 2316, occupied).IsEmpty, "");
+            var compactTray = new Rectangle(950, 1438, 1610, 48);
+            var appList = new Rectangle(950, 1438, 572, 48);
+            var notifyArea = new Rectangle(2284, 1438, 276, 48);
+            var thirdPartyButton = new Rectangle(2229, 1444, 49, 36);
+            int appListEnd = TaskbarSpace.ExtendAppsEndFromContainer("MSTaskSwWClass", appList,
+                compactTray, compactTray.Left);
+            var measuredGap = TaskbarSpace.FindGap(compactTray, appListEnd, notifyArea.Left,
+                new List<Rectangle> { notifyArea, thirdPartyButton });
+            Check(lines, ref fails, "任务列表容器提供应用区边界并避开托盘控件",
+                appListEnd == appList.Right && TaskbarSpace.Fit(measuredGap, 160) == new Rectangle(1115, 2, 160, 44),
+                measuredGap.ToString());
+            Check(lines, ref fails, "未知控件不被当作应用列表边界",
+                TaskbarSpace.ExtendAppsEndFromContainer("UnknownTaskbarPane", appList, compactTray,
+                    compactTray.Left) == compactTray.Left, "");
+            occupied.Add(tray);
+            Check(lines, ref fails, "未知整栏控件禁止占位",
+                TaskbarSpace.FindGap(tray, 1633, 2316, occupied).IsEmpty, "");
+            var scaled = new Rectangle(-1920, 0, 1920, 72);
+            var icons = new List<Rectangle> { new Rectangle(-550, 0, 200, 72) };
+            var right = TaskbarSpace.FindGap(scaled, -920, -550, icons);
+            Check(lines, ref fails, "负坐标和 150% 缩放下优先右端并预留显示桌面",
+                TaskbarSpace.Fit(right, 300) == new Rectangle(1596, 2, 300, 68), right.ToString());
+            Check(lines, ref fails, "垂直栏不植入",
+                TaskbarSpace.FindGap(new Rectangle(0, 0, 48, 1080), 10, 30, icons).IsEmpty, "");
+        }
+
         public static void Run()
         {
             List<string> lines = new List<string>();
@@ -38,6 +87,7 @@ namespace ChinaClock
                 stable &= pos.Y==1393+dy && ClockForm.Follow(pos,moved,dock)==face;
             }
             Check(lines,ref fails,"48 帧往返不漂移",stable,"");
+            CheckTaskbarSpace(lines, ref fails);
 
             DateTime d = new DateTime(2026, 11, 2);
             CalendarData.DayInfo di = CalendarData.Get(d);

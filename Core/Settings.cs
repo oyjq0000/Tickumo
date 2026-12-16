@@ -17,6 +17,9 @@ namespace ChinaClock
         public static bool ShowWeekday = true;
         public static bool ShowDateLine = true;
         public static int ClockFontSize = 0;        // 0=自动 1=大 2=更大
+        public static bool EmbedInTaskbar;
+        internal static readonly int[] TaskbarWidths = { 120, 160, 200 };
+        public static int TaskbarWidth = 160;       // 96 DPI 下的目标宽度
         public static string CustomTimeFormat = "";  // 非空时优先生效（DateTime 格式串）
         public static string MainTzId = "China Standard Time"; // 主时区（F3）：时钟/日历/提醒跟随；特殊值 "Local"=跟随本机（Z2 兼容别名）
         public static bool MainTzFollowSystem = false; // Z1：主时区跟随系统；勾选后与 Windows 时区一致，MainTzId 仍保存用户选定的固定时区，取消勾选即恢复
@@ -93,6 +96,7 @@ namespace ChinaClock
 
         private static void LoadMissingFile()
         {
+            ResetTaskbar();
             ClockFontSize = 0;
             CalendarWheelByMonth = true;
             CalendarFontSize = 0;
@@ -105,6 +109,7 @@ namespace ChinaClock
 
         internal static void LoadLines(IEnumerable<string> lines)
         {
+            ResetTaskbar();
             ClockFontSize = 0;
             CalendarWheelByMonth = true;
             CalendarFontSize = 0;
@@ -127,6 +132,12 @@ namespace ChinaClock
             FinishLoad();
         }
 
+        private static void ResetTaskbar()
+        {
+            EmbedInTaskbar = false;
+            TaskbarWidth = 160;
+        }
+
         private static void ResetFeishu()
         {
             FeishuEnabled = false;
@@ -144,6 +155,11 @@ namespace ChinaClock
                 case "ShowSeconds": ShowSeconds = GetBool(v, ShowSeconds); break;
                 case "ShowWeekday": ShowWeekday = GetBool(v, ShowWeekday); break;
                 case "ShowDateLine": ShowDateLine = GetBool(v, ShowDateLine); break;
+                case "EmbedInTaskbar": EmbedInTaskbar = GetBool(v, false); break;
+                case "TaskbarWidth":
+                    int width = GetInt(v, 160);
+                    TaskbarWidth = Array.IndexOf(TaskbarWidths, width) >= 0 ? width : 160;
+                    break;
                 case "ClockFontSize":
                     int fontSize = GetInt(v, 0);
                     ClockFontSize = fontSize >= 0 && fontSize <= 2 ? fontSize : 0;
@@ -231,6 +247,8 @@ namespace ChinaClock
                 lines.Add("ShowSeconds=" + ShowSeconds);
                 lines.Add("ShowWeekday=" + ShowWeekday);
                 lines.Add("ShowDateLine=" + ShowDateLine);
+                lines.Add("EmbedInTaskbar=" + EmbedInTaskbar);
+                lines.Add("TaskbarWidth=" + TaskbarWidth);
                 lines.Add("ClockFontSize=" + ClockFontSize);
                 lines.Add("CustomTimeFormat=" + CustomTimeFormat);
                 lines.Add("MainTzId=" + MainTzId);
@@ -278,6 +296,7 @@ namespace ChinaClock
     // 与飞书同步配置不受影响）
     public static void ResetToDefaults()
         {
+            ResetTaskbar();
             ShowSeconds = true;
             ShowWeekday = true;
             ShowDateLine = true;

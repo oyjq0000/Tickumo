@@ -180,7 +180,7 @@ namespace ChinaClock
         private void RefreshClock()
         {
             _uiTimer.Stop();
-            if (!Visible || !IsHandleCreated || !IsWindowVisible(Handle)) return;
+            if (!ClockVisible) return;
             DateTime utc = DateTime.UtcNow;
             UpdateTime(utc);
             // 自定义格式可能含秒；系统短格式只有确知不含秒时才用分钟节拍。
@@ -215,11 +215,7 @@ namespace ChinaClock
             if (_msgTaskbarCreated != 0 && m.Msg == (int)_msgTaskbarCreated)
             {
                 RecreateTrayIcon();
-                _nativeRect = Rectangle.Empty;
-                _lastFitSig = "";
-                FitToNativeClock(Rectangle.Empty);
-                WatchTray();
-                ReprobeAsync(true);
+                Recalibrate();
             }
             else if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HotkeyId) SmartPanelToggle(); // C6：弹窗组开着优先拉回
             else if (m.Msg == WM_POWERBROADCAST && m.WParam.ToInt32() == PBT_APMRESUMEAUTOMATIC && _keepTopRunning)
@@ -231,7 +227,12 @@ namespace ChinaClock
             else if (m.Msg == WM_TIMECHANGE || m.Msg == WM_SETTINGCHANGE)
             {
                 PollSystemZoneFromUi(); // Z2
-                if (m.Msg == WM_TIMECHANGE && _keepTopRunning && Visible)
+                if (m.Msg == WM_SETTINGCHANGE && _keepTopRunning)
+                {
+                    FitToNativeClock(Rectangle.Empty);
+                    ReprobeAsync(true);
+                }
+                if (m.Msg == WM_TIMECHANGE && _keepTopRunning && ClockVisible)
                 {
                     _lastStamp = _lastTipMinute = -1;
                     RefreshClock();
@@ -302,8 +303,7 @@ namespace ChinaClock
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            // 先按几何估算立即定位显示（Empty 不入库，仅兜底展示）；实测矩形稍后在
-            // 后台线程补一次微调，失败时 fitTimer 周期重试，成功后每 5 分钟刷新
+            // 系统时钟可见时先几何对位；启用植入且系统时钟隐藏时等待 UIA 确认空白。
             FitToNativeClock(Rectangle.Empty);
             _fitTimer.Start();
             _bgTimer.Start();
@@ -321,7 +321,7 @@ namespace ChinaClock
             _hookReorder = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, IntPtr.Zero, _hookProc, 0, 0, WINEVENT_OUTOFCONTEXT);
             ReapplyHotkey(); // A6：全局热键 Ctrl+Alt+C（设置可关，冲突时静默失败）
 
-            // 任务栏移动时密集采样；稳定后每 100ms 检查全屏、显隐和层级。
+            // 位置按 32ms 采样，检测到移动时按 8ms 跟随；显隐状态每 100ms 检查。
             _keepTopRunning = true;
             WatchTray();
             System.Threading.Thread t = new System.Threading.Thread(KeepTopLoop);
@@ -338,7 +338,8 @@ namespace ChinaClock
                 Thread.Sleep(burst > 0 ? 8 : 32);
                 if (burst > 0) burst--;
                 if (!_keepTopRunning || Interlocked.CompareExchange(ref _topmostRepairPending, 0, 0) != 0) continue;
-                IntPtr hwnd = Interlocked.CompareExchange(ref _keepTopHwnd, IntPtr.Zero, IntPtr.Zero);
+                IntPtr child = _childHwnd;
+                IntPtr hwnd = child != IntPtr.Zero ? child : Interlocked.CompareExchange(ref _keepTopHwnd, IntPtr.Zero, IntPtr.Zero);
                 if (hwnd == IntPtr.Zero) continue;
                 RECT r;
                 var tray = _trayHwnd;
@@ -353,9 +354,11 @@ namespace ChinaClock
                 {
                     if (unchecked(Environment.TickCount - lastCheck) < 100) continue;
                     lastCheck = Environment.TickCount;
+                    if (_waitingForSpace) continue;
                     bool visible = IsWindowVisible(hwnd);
                     bool hide = _trayHidden || IsFullscreenOnClockScreen(hwnd, GetForegroundWindow());
-                    if (hide ? !visible : visible && IsWindowEnabled(hwnd) && !NeedsTopmostRepair(hwnd)) continue;
+                    if (hide ? !visible : visible && IsWindowEnabled(hwnd)
+                        && (child != IntPtr.Zero || !NeedsTopmostRepair(hwnd))) continue;
                 }
                 Interlocked.Exchange(ref _topmostRepairPending, 1);
                 try
@@ -379,29 +382,33 @@ namespace ChinaClock
             if (evt != EVENT_SYSTEM_FOREGROUND && hwnd != _trayHwnd) return;
             if (evt == LocationChange && (idObject != 0 || idChild != 0)) return;
             UpdateClockVisibility(GetForegroundWindow());
+            if (_systemClockHidden && evt == EVENT_OBJECT_REORDER && !_trayHidden) ReprobeAsync(false);
         }
 
         private void UpdateClockVisibility(IntPtr foreground)
         {
             if (!_keepTopRunning || IsDisposed || Disposing || !IsHandleCreated) return;
-            IntPtr hwnd = Handle;
-            if (!SyncTray(hwnd) || IsFullscreenOnClockScreen(hwnd, foreground))
+            bool child = _childHwnd != IntPtr.Zero;
+            IntPtr hwnd = child ? _childHwnd : Handle;
+            if (!SyncTray(hwnd) || _waitingForSpace || IsFullscreenOnClockScreen(hwnd, foreground))
             {
-                if (!IsWindowVisible(hwnd)) return;
-                HideTip();
+                if (IsWindowVisible(hwnd))
+                {
+                    HideTip();
+                    ShowWindow(hwnd, SW_HIDE);
+                }
+                // WM_SHOWWINDOW 可能在原生可见位清除前同步触发 VisibleChanged。
                 _uiTimer.Stop();
-                // 保留主窗口与消息循环，只隐藏覆盖层。
-                ShowWindow(hwnd, SW_HIDE);
                 return;
             }
 
-            if (!Visible) Show();
+            if (!child && !Visible) Show();
             if (!IsWindowEnabled(hwnd)) EnableWindow(hwnd, true);
             if (!IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             // Show() 的 VisibleChanged 可能早于原生窗口可见，此时 RefreshClock 会提前返回。
             // 两条显示路径都结束后再检查计时器，避免停在全屏前的时间，也不打断正常节拍。
             if (!_uiTimer.Enabled) RefreshClock();
-            if (NeedsTopmostRepair(hwnd))
+            if (!child && NeedsTopmostRepair(hwnd))
                 SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
 
@@ -651,15 +658,43 @@ namespace ChinaClock
         // 供设置窗「时钟」页调用：重新对位覆盖窗并重探任务栏（原右键菜单「重新校准位置」）
         internal void Recalibrate()
         {
+            ResetSpace();
             FitToNativeClock(Rectangle.Empty);
-            ReprobeAsync(true);
+            if (!TaskbarLayout.PretendDock.HasValue) ReprobeAsync(true);
         }
 
         // r 为空时使用缓存位置或几何估算
         private void FitToNativeClock(Rectangle r)
         {
             EnsureTrayRect();
-            if (TaskbarLayout.PretendDock.HasValue) r = GeometricGuess(); // 调试模式：纯几何定位，不用 UIA 实测
+            bool hidden = !TaskbarLayout.PretendDock.HasValue && TaskbarSpace.SystemClockHidden();
+            bool measuringSpace = TaskbarSpace.ShouldMeasureTaskbarSpace(hidden, Settings.EmbedInTaskbar);
+            if (_systemClockHidden != hidden || _measuringTaskbarSpace != measuringSpace) ResetSpace();
+            _systemClockHidden = hidden;
+            _measuringTaskbarSpace = measuringSpace;
+            _fitTimer.Interval = measuringSpace ? 1000 : 4000;
+            FitClockRect(r);
+        }
+
+        private void FitClockRect(Rectangle r)
+        {
+            if (_trayRect.IsEmpty && !TaskbarLayout.PretendDock.HasValue)
+            {
+                WaitForSpace();
+                return;
+            }
+            if (_systemClockHidden && Settings.EmbedInTaskbar)
+            {
+                if (_gap.IsEmpty)
+                {
+                    WaitForSpace();
+                    return;
+                }
+                r = TaskbarSpace.Fit(_gap, TargetWidth());
+                r.Offset(_trayRect.Location);
+            }
+            else if (_systemClockHidden) r = _nativeRect.IsEmpty ? GeometricGuess() : _nativeRect;
+            else if (TaskbarLayout.PretendDock.HasValue) r = GeometricGuess();
             else if (r.IsEmpty) r = _nativeRect.IsEmpty ? GeometricGuess() : _nativeRect;
             else _nativeRect = r;
             if (r.IsEmpty || _trayRect.IsEmpty) return;
@@ -671,7 +706,7 @@ namespace ChinaClock
                 + "|" + _trayRect.X + "," + _trayRect.Y + "," + _trayRect.Width + "," + _trayRect.Height
                 + "|" + (int)_dock
                 + "|" + _notifyRect.X + "," + _notifyRect.Y + "," + _notifyRect.Width + "," + _notifyRect.Height
-                + "|" + Settings.ClockFontSize
+                + "|" + Settings.ClockFontSize + "|" + Settings.EmbedInTaskbar + "|" + Settings.TaskbarWidth
                 + "|" + _timeCore + "|" + _weekText + "|" + _timeText + "|" + _dateText + "|" + _tzText;
             if (sig == _lastFitSig) { UpdateClockVisibility(GetForegroundWindow()); return; }
 
@@ -679,7 +714,8 @@ namespace ChinaClock
             // 侧边窄栏的可用宽度；Win11 水平停靠同样限宽——上限=原生钟左缘到屏幕右缘
             // （内容过宽时向右扩盖铃带、不压左侧图标，见 FitTarget；放不下先缩字号/藏行）
             int maxW;
-            if (vertical) maxW = _trayRect.Width - 6;
+            if (_systemClockHidden) maxW = r.Width;
+            else if (vertical) maxW = _trayRect.Width - 6;
             else if (!TaskbarLayout.Win10StyleTaskbar)
                 maxW = Math.Max(60, (_trayRect.Right - 2) - (r.Left - 4));
             else
@@ -708,7 +744,7 @@ namespace ChinaClock
             bool timeOnly = _weekText.Length == 0 && _dateText.Length == 0 && _tzText.Length == 0;
             // 纯时间的手动大字号优先使用两侧留白，文字和覆盖窗仍受原有槽位宽度约束。
             int padding = timeOnly ? 16 - 6 * Settings.ClockFontSize : 16;
-            int h = r.Height + 4;
+            int h = _systemClockHidden ? r.Height : r.Height + 4;
             if (!vertical) h = Math.Min(h, _trayRect.Height - 2); // Win11 原生钟矩形=任务栏全高，+4 会顶出屏幕下缘
             _hideDate = _hideTz = false;
 
@@ -820,12 +856,9 @@ namespace ChinaClock
             // 操作中心按钮）、取不到通知区时一律走旧逻辑（rightAnchor=0）。
             int rightAnchor = (!vertical && !TaskbarLayout.Win10StyleTaskbar && !_notifyRect.IsEmpty)
                 ? _notifyRect.Right : 0;
-            var target = TaskbarLayout.FitTarget(r, _trayRect, _dock, w, h, TaskbarLayout.Win10StyleTaskbar, rightAnchor);
-            _anchorClock = target;
-            _anchorTray = _trayRect;
-            if (Bounds != target) Bounds = target;
-            Invalidate();
-            UpdateClockVisibility(GetForegroundWindow());
+            var target = _systemClockHidden ? r :
+                TaskbarLayout.FitTarget(r, _trayRect, _dock, w, h, TaskbarLayout.Win10StyleTaskbar, rightAnchor);
+            PlaceClock(target);
             _lastFitSig = sig;
         }
 
@@ -834,15 +867,24 @@ namespace ChinaClock
         private void EnsureTrayRect()
         {
             IntPtr tray = FindWindow("Shell_TrayWnd", null);
-            if (tray == IntPtr.Zero) return;
+            if (tray == IntPtr.Zero)
+            {
+                if (_trayHwnd != IntPtr.Zero) ResetSpace();
+                _trayHwnd = IntPtr.Zero;
+                _trayRect = _notifyRect = Rectangle.Empty;
+                return;
+            }
+            bool trayChanged = tray != _trayHwnd;
             _trayHwnd = tray;
             if (_keepTopRunning && _watchedTray != tray) WatchTray();
             RECT tr;
             if (!GetWindowRect(tray, out tr)) return;
             Rectangle current = Rectangle.FromLTRB(tr.Left, tr.Top, tr.Right, tr.Bottom);
-            if (!_nativeRect.IsEmpty && !_trayRect.IsEmpty && _trayRect.Size == current.Size)
+            if (trayChanged || _trayRect.Size != current.Size) ResetSpace();
+            else if (!_nativeRect.IsEmpty && !_trayRect.IsEmpty)
                 _nativeRect = Follow(_nativeRect, _trayRect, current);
-            else if (_trayRect.Size != current.Size) _nativeRect = Rectangle.Empty;
+            Rectangle previousNotify = _notifyRect;
+            if (!previousNotify.IsEmpty) previousNotify = Follow(previousNotify, _trayRect, current);
             _trayRect = current;
             _dock = TaskbarLayout.PretendDock ?? TaskbarLayout.Detect(_trayRect, Screen.PrimaryScreen.Bounds);
             // 托盘通知区（TrayNotifyWnd）：Win11 水平停靠时用它的右缘锚定覆盖窗右缘——
@@ -860,6 +902,7 @@ namespace ChinaClock
                     if (n.Width > 0 && n.Height > 0) _notifyRect = n;
                 }
             }
+            if (_systemClockHidden && !trayChanged && _notifyRect != previousNotify) ResetSpace();
         }
 
         // 仅在 UI 线程调用：后台线程实测系统时钟矩形（Win32 类名路径优先，UIA 兜底）。
@@ -875,6 +918,8 @@ namespace ChinaClock
             public Rectangle Rect;
             public Rectangle Tray;
             public bool FromWin32;
+            public int Version;
+            public bool MeasuringSpace;
         }
 
         private DateTime _lastProbeAt = DateTime.MinValue;
@@ -884,25 +929,52 @@ namespace ChinaClock
 
         private void ReprobeAsync(bool force)
         {
+            if (_trayHwnd == IntPtr.Zero || TaskbarLayout.PretendDock.HasValue) return;
+            bool measuringSpace = TaskbarSpace.ShouldMeasureTaskbarSpace(_systemClockHidden, Settings.EmbedInTaskbar);
+            if (_systemClockHidden && !measuringSpace) return;
             DateTime now = DateTime.UtcNow;
             // 拒收后的快速重探：探测结果被判为不可信（多半是切虚拟桌面动画期的 UIA 瞬时
             // 失真）时，800ms 后允许绕过 300s 节流再探一次；否则错误矩形会被 4s 的
             // fitTimer 用缓存反复应用，而下一次真实重探又被 300s 节流 ⇒ 病态最长 5 分钟。
             // 连续被拒 3 次后不再快探（避免真出问题时无休止重探）。
             bool retry = _probeRetries > 0 && _probeRetries < 3 && now >= _probeRetryAt;
-            if (!force && !retry && (now - _lastProbeAt).TotalSeconds < (_nativeRect.IsEmpty ? 4 : 300)) return;
+            if (measuringSpace)
+            {
+                if (_trayRect.Width <= _trayRect.Height) return;
+                if (_trayHidden) return;
+                if (!force && (now - _lastProbeAt).TotalMilliseconds < 500) return;
+            }
+            else if (!force && !retry && (now - _lastProbeAt).TotalSeconds < (_nativeRect.IsEmpty ? 4 : 300)) return;
             if (System.Threading.Interlocked.CompareExchange(ref _probeInFlight, 1, 0) != 0) return;
             _lastProbeAt = now;
+            IntPtr taskbar = _trayHwnd;
+            int version = _layoutVersion;
+            Rectangle notify = _notifyRect;
+            Rectangle measuredTray = _trayRect;
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
-                    ProbeResult pr = new ProbeResult();
-                    pr.Rect = TryWin32ClockRect();
-                    pr.FromWin32 = !pr.Rect.IsEmpty;
-                    if (pr.Rect.IsEmpty) pr.Rect = TryUiaRect();
-                    pr.Tray = TryTrayRect();
-                    if (!pr.Rect.IsEmpty && IsHandleCreated)
+                    ProbeResult pr = new ProbeResult { Version = version, MeasuringSpace = measuringSpace };
+                    if (measuringSpace)
+                    {
+                        pr.Tray = TryTrayRect();
+                        if (pr.Tray.IsEmpty || pr.Tray.Size != measuredTray.Size
+                            || !Screen.PrimaryScreen.Bounds.Contains(pr.Tray)) return;
+                        if (!notify.IsEmpty) notify = Follow(notify, measuredTray, pr.Tray);
+                        using (var process = Process.GetCurrentProcess())
+                            pr.Rect = TaskbarSpace.Measure(taskbar, pr.Tray, notify, process.Id);
+                        // 任务栏在跨进程读取期间发生移动，此时子控件坐标可能来自不同帧。
+                        if (pr.Tray != TryTrayRect()) return;
+                    }
+                    else
+                    {
+                        pr.Rect = TryWin32ClockRect();
+                        pr.FromWin32 = !pr.Rect.IsEmpty;
+                        if (pr.Rect.IsEmpty) pr.Rect = TryUiaRect();
+                        pr.Tray = TryTrayRect();
+                    }
+                    if ((measuringSpace || !pr.Rect.IsEmpty) && IsHandleCreated)
                     {
                         ProbeResult captured = pr;
                         try
@@ -924,6 +996,14 @@ namespace ChinaClock
         // 拒收后安排一次 800ms 后的快探。采纳时清零重试计数。
         private void ApplyProbeResult(ProbeResult pr)
         {
+            if (pr.Version != _layoutVersion || pr.MeasuringSpace != _measuringTaskbarSpace) return;
+            if (pr.MeasuringSpace)
+            {
+                if (!_gap.IsEmpty && _gap == pr.Rect) return;
+                _gap = pr.Rect;
+                FitToNativeClock(Rectangle.Empty);
+                return;
+            }
             if (pr.Rect.IsEmpty) return;
             Rectangle tray = pr.Tray.IsEmpty ? _trayRect : pr.Tray;
             if (!TaskbarLayout.ProbeRectPlausible(pr.Rect, tray, _dock, TaskbarLayout.Win10StyleTaskbar,
@@ -1104,7 +1184,7 @@ namespace ChinaClock
         // 注意：绝不能在 UI 线程逐点 GetPixel，会卡住界面。
         private void SampleBackgroundAsync()
         {
-            if (!Visible || !IsHandleCreated || !IsWindowVisible(Handle) || _backgroundSamplePending != 0) return;
+            if (!ClockVisible || _backgroundSamplePending != 0) return;
             IntPtr tray = FindWindow("Shell_TrayWnd", null);
             if (tray == IntPtr.Zero) return;
             RECT tr;
@@ -1117,7 +1197,7 @@ namespace ChinaClock
             // 任务栏自动隐藏收起后坐标已移出屏幕，采样会抓到无关窗口（如深色终端），直接跳过
             Rectangle screen = Screen.PrimaryScreen.Bounds;
             if (tr.Top >= screen.Bottom || tr.Bottom <= screen.Top || tr.Left >= screen.Right || tr.Right <= screen.Left) return;
-            Rectangle clock = Bounds;
+            Rectangle clock = ClockSurface.RectangleToScreen(ClockSurface.ClientRectangle);
             Interlocked.Exchange(ref _backgroundSamplePending, 1);
             if (!ThreadPool.QueueUserWorkItem(delegate
             {
@@ -1127,7 +1207,7 @@ namespace ChinaClock
                     if (IsHandleCreated)
                         BeginInvoke((MethodInvoker)delegate
                         {
-                            if (!IsDisposed && !Disposing && IsHandleCreated && IsWindowVisible(Handle)) ApplyBackground(color);
+                            if (!IsDisposed && !Disposing && ClockVisible) ApplyBackground(color);
                         });
                 }
                 catch (InvalidOperationException) { } // 窗口已关闭或正在重建句柄
@@ -1274,9 +1354,10 @@ namespace ChinaClock
             if (col == _bg) return;
             _bg = col;
             BackColor = col;
+            if (_embedded != null) _embedded.BackColor = col;
             double lum = 0.299 * col.R + 0.587 * col.G + 0.114 * col.B;
             _lightTaskbar = lum > 140;
-            Invalidate();
+            ClockSurface.Invalidate();
         }
 
         // ---- 时间文字 ----
@@ -1317,7 +1398,7 @@ namespace ChinaClock
             _timeText = t + week;
             _dateText = date;
             _tzText = tz;
-            if (Visible) Invalidate();
+            if (ClockVisible) ClockSurface.Invalidate();
         }
 
         // A3：第二时区行 "标签 HH:mm"
@@ -1349,13 +1430,14 @@ namespace ChinaClock
             if (text == _lastTipText) return;
             _lastTipText = text;
             _tip.SetToolTip(this, text);
+            if (_embedded != null) _tip.SetToolTip(_embedded, text);
         }
 
         // 弹出菜单/面板/设置窗前收掉悬停提示：这些弹层都盖在时钟上方区域，
         // tooltip 不主动隐藏时会叠在其上互相遮挡
         private void HideTip()
         {
-            if (_tip != null) _tip.Hide(this);
+            if (_tip != null && ClockSurface.IsHandleCreated) _tip.Hide(ClockSurface);
         }
 
         private string BuildTipText(DateTime now, CalendarData.DayInfo di)
@@ -1459,9 +1541,10 @@ namespace ChinaClock
             {
                 RefreshClock();
                 FitToNativeClock(Rectangle.Empty);
+                if (_waitingForSpace) ReprobeAsync(true);
             }
             else UpdateTime(DateTime.UtcNow);
-            Invalidate();
+            ClockSurface.Invalidate();
             ReapplyHotkey(); // 热键开关即时生效
             // 主题/强调色在面板构造时读取：面板开着时关掉重开一次立即生效（原"下次打开才生效"）
             if (_panel != null && !_panel.IsDisposed && _panel.Visible)
@@ -1478,6 +1561,11 @@ namespace ChinaClock
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            HandleClockClick(e);
+        }
+
+        private void HandleClockClick(MouseEventArgs e)
+        {
             if (e.Button == MouseButtons.Left)
             {
                 if ((DateTime.Now - _lastToggle).TotalMilliseconds > 600)
@@ -1568,7 +1656,7 @@ namespace ChinaClock
             _miAutoStart = new ToolStripMenuItem("开机自启") { CheckOnClick = true, Checked = IsAutoStart() };
             _miAutoStart.Click += delegate { SetAutoStart(_miAutoStart.Checked); };
 
-            var miExit = new ToolStripMenuItem("退出（恢复系统时钟）");
+            var miExit = new ToolStripMenuItem("退出刻豆");
             miExit.Click += delegate { Close(); };
 
             var menu = new ContextMenuStrip();
@@ -1618,6 +1706,7 @@ namespace ChinaClock
         {
             CalDavSync.ApplyUi = null;
             _keepTopRunning = false;
+            ReleaseChild();
             if (_motionHook != IntPtr.Zero) UnhookWinEvent(_motionHook);
             _uiTimer.Dispose();
             _fitTimer.Dispose();
