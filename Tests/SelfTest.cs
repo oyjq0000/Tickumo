@@ -20,6 +20,24 @@ namespace ChinaClock
         {
             List<string> lines = new List<string>();
             int fails = 0;
+            Check(lines,ref fails,"Windows 10 通知快捷键", ClockForm.NotificationShortcutKey(19045) == 0x41,"");
+            Check(lines,ref fails,"Windows 11 通知快捷键", ClockForm.NotificationShortcutKey(22000) == 0x4E,"");
+            Check(lines,ref fails,"Windows 11 25H2 通知快捷键", ClockForm.NotificationShortcutKey(26200) == 0x4E,"");
+            var screen = new Rectangle(0,0,2560,1440);
+            var dock = new Rectangle(0,1392,2560,48);
+            var face = new Rectangle(2480,1393,79,46);
+            Check(lines,ref fails,"底部仅剩唤醒边缘", !ClockForm.TrayExposed(new Rectangle(0,1439,2560,48), screen),"");
+            Check(lines,ref fails,"顶部隐藏", !ClockForm.TrayExposed(new Rectangle(0,-46,2560,48), screen),"");
+            Check(lines,ref fails,"左侧隐藏", !ClockForm.TrayExposed(new Rectangle(-47,0,48,1440), screen),"");
+            Check(lines,ref fails,"右侧隐藏", !ClockForm.TrayExposed(new Rectangle(2559,0,48,1440), screen),"");
+            Check(lines,ref fails,"动画露出立即跟随", ClockForm.TrayExposed(new Rectangle(0,1436,2560,48),screen),"");
+            bool stable = true;
+            for(int dy=0;dy<48;dy++) {
+                var moved = new Rectangle(0,1392+dy,2560,48);
+                var pos = ClockForm.Follow(face,dock,moved);
+                stable &= pos.Y==1393+dy && ClockForm.Follow(pos,moved,dock)==face;
+            }
+            Check(lines,ref fails,"48 帧往返不漂移",stable,"");
 
             DateTime d = new DateTime(2026, 11, 2);
             CalendarData.DayInfo di = CalendarData.Get(d);

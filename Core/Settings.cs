@@ -32,8 +32,8 @@ namespace ChinaClock
         public static string Accent = "#4472C4";     // 强调色（C3）
         public static bool AutoFetchHolidays = true; // B1：每日自动更新假日数据
         public static string HolidaysFetchedAt = "";
-        public static int ClickActionLeft = 0;       // 时钟左键单击：0=日历面板 1=设置 2=新建日程 3=无（A6）
-        public static int ClickActionMiddle = 1;     // 时钟中键：0=无 1=设置 2=新建日程 3=日历面板
+        public static int ClickActionLeft = 0;       // 时钟左键单击：0=日历面板 1=设置 2=新建日程 3=无 4=通知中心
+        public static int ClickActionMiddle = 1;     // 中键：0=日历面板 1=设置 2=新建日程 3=无 4=通知中心
         public static int RemindAdvanceMinutes = 0;  // 日程到点提醒提前量（分钟，0=到点才提醒）
         public static bool HotkeyEnabled = true;     // 全局热键 Ctrl+Alt+C 开/关日历面板
         private static int PanelX = -1, PanelY = -1;

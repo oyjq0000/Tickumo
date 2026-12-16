@@ -58,8 +58,8 @@ namespace ChinaClock
 
         private static readonly string[] NavItems = { "外观", "时钟", "提醒与交互", "假日与日程", "数据与备份" };
 
-        // 时钟点击动作文案（下标即动作枚举：0=面板 1=设置 2=新建日程 3=无）
-        private static readonly string[] ClickActions = { "打开日历面板", "打开设置", "新建日程", "无操作" };
+        // 时钟点击动作文案（下标即动作枚举：0=面板 1=设置 2=新建日程 3=无 4=通知中心）
+        private static readonly string[] ClickActions = { "打开日历面板", "打开设置", "新建日程", "无操作", "Windows 通知中心" };
         private static readonly int[] _advOptions = { 0, 1, 3, 5, 10, 15, 30 };
 
         // F3：主时区候选（北京默认 + 常用城市）；第二时区沿用城市表。
