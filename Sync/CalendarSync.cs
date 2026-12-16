@@ -61,6 +61,7 @@ namespace ChinaClock
         {
             FeishuSync.MaybePoll(clock);
             CalDavSync.MaybePoll(clock);
+            IcsSubscriptions.MaybePoll(clock, false);
         }
     }
 }

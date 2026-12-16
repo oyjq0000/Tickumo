@@ -468,6 +468,8 @@ namespace ChinaClock
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            IcsSubscriptions.Changed += RefreshSubscriptions;
+            IcsSubscriptions.Initialize(this);
             UpdateClockVisibility(GetForegroundWindow());
             RefreshClock();
             if (_openPanel) TogglePanel();
@@ -1450,6 +1452,11 @@ namespace ChinaClock
             public Line(string t, Font f, Color c) { Text = t; Font = f; Color = c; }
         }
 
+        private void RefreshSubscriptions()
+        {
+            if (_panel != null && !_panel.IsDisposed) _panel.RefreshAgenda();
+        }
+
         // 设置窗保存后调用：重置缓存并立即刷新
         public void RefreshSettings()
         {
@@ -1457,6 +1464,7 @@ namespace ChinaClock
             _lastStamp = _lastTipMinute = -1; // 设置变更立即重算文本和提示
             if (_keepTopRunning)
             {
+                IcsSubscriptions.MaybePoll(this, false);
                 RefreshClock();
                 FitToNativeClock(Rectangle.Empty);
             }
@@ -1617,6 +1625,7 @@ namespace ChinaClock
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             CalDavSync.ApplyUi = null;
+            IcsSubscriptions.Changed -= RefreshSubscriptions;
             _keepTopRunning = false;
             if (_motionHook != IntPtr.Zero) UnhookWinEvent(_motionHook);
             _uiTimer.Dispose();

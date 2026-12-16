@@ -904,6 +904,14 @@ namespace ChinaClock
                 catch (Exception ex) { MessageBox.Show("打开日程管理失败：" + ex.Message, Brand.DisplayName); }
             };
 
+            RoundButton ics = NewButton("管理订阅…", Scale(116), false);
+            Label icsStatus = AddRow("日历订阅（ICS）", IcsSubscriptions.Summary, ics, false);
+            ics.Click += delegate
+            {
+                using (var form = new IcsForm(_clock)) form.ShowDialog(this);
+                if (!icsStatus.IsDisposed) icsStatus.Text = IcsSubscriptions.Summary;
+            };
+
             RoundButton fs = NewButton("飞书同步…", Scale(116), false);
             _lblFeishu = AddRow("飞书同步", FeishuSyncStatusText(), fs, false); // U5：行摘要与弹窗同一状态来源
             fs.Click += delegate

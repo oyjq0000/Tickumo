@@ -55,6 +55,8 @@ namespace ChinaClock
                 throw new InvalidOperationException("自测日程目录隔离失败。");
             using (var service = new DavFixture())
             {
+                IcsTests.CheckTransport(service.Endpoint, Path.Combine(directory, "fixture-ics.dat"),
+                    (name, passed) => Check(report, name, passed));
                 var client = new CalDavClient(service.Endpoint, Account, Password);
                 List<CalDavCalendar> calendars = client.Discover();
                 Check(report, "从 well-known 发现账号日历及只读权限",
@@ -603,6 +605,15 @@ namespace ChinaClock
 
             private void Handle(NetworkStream stream, FixtureHttpRequest request)
             {
+                if (request.Method == "GET" && string.IsNullOrEmpty(request.Header("Authorization")))
+                {
+                    if (request.Path == "/private-feed.ics")
+                        Reply(stream, 200, CalendarBody("X-WR-CALNAME:测试订阅", "BEGIN:VEVENT", "UID:read-only",
+                            "DTSTART;VALUE=DATE:" + FirstOccurrence.ToString("yyyyMMdd", CultureInfo.InvariantCulture),
+                            "SUMMARY:测试日程", "END:VEVENT"));
+                    else Reply(stream, 200, "<html>Login</html>");
+                    return;
+                }
                 if (request.Header("Authorization") != Authorization)
                 {
                     Reply(stream, 401, extra: "WWW-Authenticate: Basic realm=\"Tickumo selftest\"\r\n");

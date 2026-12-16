@@ -1274,6 +1274,7 @@ namespace ChinaClock
                 Check(lines, ref fails, name, passed, detail);
             };
             FileAuditTests.Run(report);
+            IcsTests.Run(report);
             UiAuditTests.Run(report);
             ReminderAuditTests.Run(report);
 
