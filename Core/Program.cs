@@ -1,10 +1,10 @@
 // 刻豆 · Tickumo — 任务栏时钟 + 中国农历与日程面板（TaskbarChinaClock）
-// 原理：Windows 11 不允许修改任务栏时钟的渲染内容，所以用一个外观一致、
-//       置顶且不抢焦点的小窗口精确覆盖在系统时钟上方，背景色取自任务栏
-//       本身，视觉上就像系统时钟被换成了中国时间（默认北京时间 UTC+8，
+// 原理：默认用一个外观一致、置顶且不抢焦点的小窗口覆盖在 Windows 时钟位置；
+//       用户隐藏系统时钟并在设置中启用植入后，只在检测到的任务栏空白创建子控件。
+//       背景色取自任务栏本身，视觉上显示中国时间（默认北京时间 UTC+8，
 //       主时区可在设置中指定（Z1 起可勾选「跟随系统」），时钟/日历/提醒全部跟随，
 //       见 MainClock F3/Z1/Z2）。
-//       不修改系统时区、不改任何系统设置；本程序退出即恢复原样。
+//       不修改系统时区或任务栏设置；退出后系统时钟显隐状态由 Windows 设置决定。
 // 交互：左键单击时钟 = 打开/关闭日历面板（月历：农历、节气、节日、
 //       干支纪年月日、法定假日"休"角标）；右键 = 菜单。
 // 自测：命令行 --selftest 可校验农历/干支/节气算法，结果写入 selftest-result.txt。
@@ -121,13 +121,13 @@ namespace ChinaClock
                 return;
             }
             bool openPanel = Array.IndexOf(a, "--show-panel") >= 0;
-            int openSettings = Array.IndexOf(a, "--settings") >= 0 ? 0 : -1; // Z5：--settings 或 --settings:N 直开设置窗（-1=不开；N=页号 0..4）
+            int openSettings = Array.IndexOf(a, "--settings") >= 0 ? 0 : -1;
             foreach (string x in a)
                 if (x.StartsWith("--settings:", StringComparison.OrdinalIgnoreCase))
                 {
                     int pg;
                     if (int.TryParse(x.Substring("--settings:".Length).Trim(), out pg)
-                        && pg >= 0 && pg <= 4) openSettings = pg; // 设置窗共 5 页（0 外观 .. 4 数据与备份）
+                        && pg >= 0 && pg < SettingsForm.PageCount) openSettings = pg;
                 }
             bool agendaDemo = Array.IndexOf(a, "--agenda-demo") >= 0;
             bool listDemo = Array.IndexOf(a, "--list-demo") >= 0;

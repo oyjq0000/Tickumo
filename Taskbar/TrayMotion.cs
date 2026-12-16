@@ -56,14 +56,16 @@ namespace ChinaClock
             _trayHidden = !TrayExposed(tray, monitor);
             if (_trayHidden)
             {
-                _measureOnReveal = _nativeRect.IsEmpty;
+                _measureOnReveal = _systemClockHidden || _nativeRect.IsEmpty;
                 return false;
             }
             if (_measureOnReveal && monitor.Contains(tray))
             {
                 _measureOnReveal = false;
-                if (_nativeRect.IsEmpty) ReprobeAsync(true);
+                if (_systemClockHidden || _nativeRect.IsEmpty) ReprobeAsync(true);
             }
+            // 子窗口跟随父窗口移动，重复设置屏幕坐标会让表盘偏移两次。
+            if (_waitingForSpace || _childHwnd != IntPtr.Zero) return true;
             Rectangle target = Follow(_anchorClock, _anchorTray, tray);
             if (Bounds.Location != target.Location)
                 SetWindowPos(clock, HWND_TOPMOST, target.X, target.Y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);

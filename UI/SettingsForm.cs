@@ -27,7 +27,7 @@ namespace ChinaClock
         private readonly List<Font> _fonts = new List<Font>(); // 统一在窗体关闭时释放
 
         private Panel _nav, _content;
-        private int _page;                 // 当前导航页：0 外观 1 时钟 2 提醒与交互 3 假日与日程 4 数据与备份
+        private int _page;
         private int _navHot = -1;
         private bool _closeHot;
         private Rectangle _closeRect;
@@ -43,6 +43,9 @@ namespace ChinaClock
         private ComboBox _cboTz, _cboMainTz, _cboClickL, _cboClickM, _cboAdv;
         private ComboBox _cboCalendarWheel;
         private ComboBox _cboClockFontSize;
+        private CheckBox _cbEmbed;
+        private ComboBox _cboTaskbarWidth;
+        private Label _taskbarStatus;
         private TrackBar _calendarFontSlider;
         private Label _calendarFontValue;
         private Button _calendarPreviewButton;
@@ -56,7 +59,8 @@ namespace ChinaClock
         private Button[] _swatchBtns;   // 强调色色板（选中态标 ✓）
         private string[] _swatchHtml;
 
-        private static readonly string[] NavItems = { "外观", "时钟", "提醒与交互", "假日与日程", "数据与备份" };
+        private static readonly string[] NavItems = { "外观", "时钟", "提醒与交互", "假日与日程", "数据与备份", "植入任务栏" };
+        internal static int PageCount { get { return NavItems.Length; } }
 
         // 时钟点击动作文案（下标即动作枚举：0=面板 1=设置 2=新建日程 3=无 4=通知中心）
         private static readonly string[] ClickActions = { "打开日历面板", "打开设置", "新建日程", "无操作", "Windows 通知中心" };
@@ -281,6 +285,7 @@ namespace ChinaClock
                 _content.Dispose();
             }
             _cboClockFontSize = null;
+            _taskbarStatus = null;
             _calendarFontSlider = null;
             _calendarFontValue = null;
             _calendarPreviewButton = null;
@@ -300,6 +305,7 @@ namespace ChinaClock
                 case 2: BuildInteract(); break;
                 case 3: BuildHoliday(); break;
                 case 4: BuildData(); break;
+                case 5: BuildTaskbar(); break;
             }
             // 尾部留白（撑出滚动余量）
             Label tail = new Label();
@@ -826,8 +832,59 @@ namespace ChinaClock
             }
         }
 
-        // ---------- 页 2 提醒与交互 ----------
+        // ---------- 页 5 植入任务栏 ----------
 
+        private void BuildTaskbar()
+        {
+            AddPageTitle("植入任务栏");
+            bool windows10 = TaskbarLayout.WindowsBuild < 22000;
+            RoundButton clock = NewButton("任务栏设置", Scale(96), false);
+            AddRow("隐藏系统时钟", windows10
+                ? "在通知区域的系统图标设置中关闭“时钟”"
+                : "在任务栏行为中关闭“在系统托盘中显示时间和日期”", clock, false);
+            clock.Click += delegate { OpenWindowsPage("ms-settings:taskbar"); };
+
+            RoundButton notifications = windows10 ? NewButton("任务栏设置", Scale(96), false) : null;
+            AddRow(windows10 ? "通知图标（可选）" : "Windows 通知中心",
+                windows10 ? "可隐藏「操作中心」图标；Win+A 仍可查看通知"
+                    : "隐藏系统时钟不会关闭通知，Win+N 仍可查看通知和日历", notifications, false);
+            if (notifications != null)
+                notifications.Click += delegate { OpenWindowsPage("ms-settings:taskbar"); };
+
+            _cbEmbed = NewCheck(Settings.EmbedInTaskbar);
+            _cbEmbed.AccessibleName = "启用任务栏植入";
+            AddRow("启用任务栏植入", "默认漂浮。开启后只使用检测到的空白，找不到空位时隐藏表盘", _cbEmbed, false);
+            _cboTaskbarWidth = NewCombo(Scale(120), Array.IndexOf(Settings.TaskbarWidths, Settings.TaskbarWidth),
+                Array.ConvertAll(Settings.TaskbarWidths, width => width + " 像素"));
+            _cboTaskbarWidth.AccessibleName = "植入宽度";
+            _cboTaskbarWidth.Enabled = _cbEmbed.Checked;
+            AddRow("植入宽度", "随屏幕缩放调整，空间不足时自动收窄", _cboTaskbarWidth, false);
+
+            RoundButton retry = NewButton("重新检测", Scale(96), false);
+            _taskbarStatus = AddRow("当前状态", "", retry, false);
+            RefreshTaskbarStatus();
+            retry.Click += delegate { if (_clock != null && !_clock.IsDisposed) _clock.Recalibrate(); };
+            RoundButton restore = NewButton("任务栏设置", Scale(96), false);
+            AddRow("恢复系统时钟", "关闭植入后，在任务栏设置中重新开启系统时钟", restore, false);
+            restore.Click += delegate { OpenWindowsPage("ms-settings:taskbar"); };
+        }
+
+        internal void RefreshTaskbarStatus()
+        {
+            if (_taskbarStatus != null && !_taskbarStatus.IsDisposed)
+                _taskbarStatus.Text = _clock == null ? "漂浮显示" : _clock.TaskbarStatus;
+        }
+
+        private void OpenWindowsPage(string uri)
+        {
+            try { Process.Start(uri); }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                MessageBox.Show(this, "请按 Win+I，手动打开对应的 Windows 设置页。", Brand.DisplayName);
+            }
+        }
+
+        // ---------- 页 2 提醒与交互 ----------
         private void BuildInteract()
         {
             AddPageTitle("提醒与交互");
@@ -1114,6 +1171,12 @@ namespace ChinaClock
                     break;
                 case 4:
                     ClockForm.SetAutoStart(_cbAutoStart.Checked);
+                    break;
+                case 5:
+                    _cboTaskbarWidth.Enabled = _cbEmbed.Checked;
+                    Settings.EmbedInTaskbar = _cbEmbed.Checked;
+                    if (_cboTaskbarWidth.SelectedIndex >= 0)
+                        Settings.TaskbarWidth = Settings.TaskbarWidths[_cboTaskbarWidth.SelectedIndex];
                     break;
             }
             Settings.Save();
