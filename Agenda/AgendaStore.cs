@@ -19,6 +19,7 @@ namespace ChinaClock
     internal sealed class AgendaItem : AgendaLine
     {
         public int Seq;                             // 排序辅助（同日多条保持文件顺序）
+        internal System.Drawing.Color SubscriptionColor; // 只用于日历面板中的 ICS 来源标记
         public string SourceLine;                   // 加载时的 agenda.txt 原始行（Trim 后）= 行级编辑身份；null=内存新建
         internal DateTime? ReminderStartUtc;         // 远端事件的准确起点，仅用于提醒。
 

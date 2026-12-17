@@ -11,3 +11,5 @@ ChinaClockMcpBridge.exe
 preview/
 .zcode/
 artifacts/
+
+.codegraph/

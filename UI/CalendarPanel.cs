@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -517,7 +518,8 @@ namespace ChinaClock
             {
                 if (hd != _hotDate) { _hotDate = hd; Invalidate(); }
                 UpdateDayTip(hd);
-                Cursor = AgendaStore.Has(hd) || CalDavSubscription.Has(hd) ? Cursors.Hand : Cursors.Default;
+                Cursor = AgendaStore.Has(hd) || CalDavSubscription.Has(hd) || IcsSubscriptions.Marks(hd).Any()
+                    ? Cursors.Hand : Cursors.Default;
             }
             else
             {
@@ -536,7 +538,7 @@ namespace ChinaClock
             CalendarData.DayInfo di = CalendarData.Get(d);
             string reason = CalendarData.BadgeReason(d, di.Badge, di.Festival);
             List<string> agenda = AgendaStore.For(d);
-            foreach (AgendaItem item in CalDavSubscription.On(d))
+            foreach (AgendaItem item in CalDavSubscription.On(d).Concat(IcsSubscriptions.On(d)))
                 agenda.Add((item.Time == null ? "" : item.Time + " ") + item.Text);
             if (agenda.Count == 0 && (reason == null || reason == "周末"))
             {
@@ -806,8 +808,12 @@ namespace ChinaClock
         {
             DateTime from = Now().Date;
             _listItems = AgendaStore.Upcoming(from, 14);
-            if (!Settings.CalDav.HasSubscription && !Settings.CalDav.Writes) return;
-            for (int i = 0; i < 14; i++) _listItems.AddRange(CalDavSubscription.On(from.AddDays(i)));
+            if (!Settings.CalDav.HasSubscription && !Settings.CalDav.Writes && !IcsSubscriptions.Any) return;
+            for (int i = 0; i < 14; i++)
+            {
+                _listItems.AddRange(CalDavSubscription.On(from.AddDays(i)));
+                _listItems.AddRange(IcsSubscriptions.On(from.AddDays(i)));
+            }
             // Preserve the original file order for same-day local rows.
             for (int i = 0; i < _listItems.Count; i++) _listItems[i].Seq = i;
             _listItems.Sort(delegate(AgendaItem a, AgendaItem b)
@@ -998,13 +1004,17 @@ namespace ChinaClock
 
         private void GoToday()
         {
-            DateTime n = Now().Date;
-            _selected = n;
-            DateTime m = new DateTime(n.Year, n.Month, 1);
+            SelectDate(Now().Date);
+        }
+
+        internal void SelectDate(DateTime date)
+        {
+            _selected = date.Date;
+            if (_cardOpen) _cardDay = _selected;
             _pickMode = 0;
-            StopAnim(); // 复位任何滚动状态后再对齐今天所在月
+            StopAnim();
             _monthWheelDelta = 0;
-            _viewMonth = m;
+            _viewMonth = new DateTime(date.Year, date.Month, 1);
             _scrollOffset = 0;
             Invalidate();
         }
@@ -1226,6 +1236,7 @@ namespace ChinaClock
             List<AgendaItem> items = AgendaStore.On(d);
             bool emptyAgenda = items.Count == 0;
             items.AddRange(CalDavSubscription.On(d));
+            items.AddRange(IcsSubscriptions.On(d));
             if (items.Count == 0)
             {
                 TextRenderer.DrawText(g, "暂无日程，点下方按钮添加", _fSmall,
@@ -1247,8 +1258,10 @@ namespace ChinaClock
                         break;
                     }
                     string row = (it.Time != null ? it.Time + " " : "") + it.Text;
-                    TextRenderer.DrawText(g, "· " + row, _fWeek, new Rectangle(rx, y, rw, Scale(18)),
-                        _cText, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                    int offset = DrawSubscriptionDot(g, it, rx, y + Scale(9));
+                    TextRenderer.DrawText(g, (offset == 0 ? "· " : "") + row, _fWeek,
+                        new Rectangle(rx + offset, y, rw - offset, Scale(18)), _cText,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                     y += Scale(22);
                     shown++;
                 }
@@ -1488,12 +1501,21 @@ namespace ChinaClock
                     it.Countdown ? _cAccent : (today ? _cAccent : _cSub),
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
                 string rowText = (it.Time != null ? it.Time + " " : "") + it.Text; // 带上日程自带时间
+                int inset = Scale(72) + DrawSubscriptionDot(g, it, rr.X + Scale(72), rr.Y + rowH / 2);
                 TextRenderer.DrawText(g, rowText, _fWeek,
-                    new Rectangle(rr.X + Scale(72), rr.Y, rr.Width - Scale(72), rowH),
+                    new Rectangle(rr.X + inset, rr.Y, rr.Width - inset, rowH),
                     it.Countdown ? _cAccent : _cText,
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             }
             g.ResetClip();
+        }
+
+        private int DrawSubscriptionDot(Graphics g, AgendaItem item, int x, int center)
+        {
+            if (item.SubscriptionColor.IsEmpty) return 0;
+            using (var brush = new SolidBrush(item.SubscriptionColor))
+                g.FillEllipse(brush, x + Scale(2), center - Scale(3), Scale(6), Scale(6));
+            return Scale(11);
         }
 
         private void DrawPickCell(Graphics g, int i)
@@ -1654,11 +1676,22 @@ namespace ChinaClock
             }
 
             // B4：有日程的日子画圆点（左上角，避让节日小字行）
-            if (!other && (AgendaStore.Has(d) || CalDavSubscription.Has(d)))
+            if (!other)
             {
-                int dsz = Scale(5);
-                using (SolidBrush b = new SolidBrush(_cDot))
-                    g.FillEllipse(b, r.X + Scale(6), r.Y + Scale(8), dsz, dsz);
+                int dsz = Scale(5), y = r.Y + Scale(8);
+                bool local = AgendaStore.Has(d) || CalDavSubscription.Has(d);
+                if (local)
+                    using (var brush = new SolidBrush(_cDot))
+                        g.FillEllipse(brush, r.X + Scale(6), y, dsz, dsz);
+                if (IcsSubscriptions.Any)
+                {
+                    if (local) y += Scale(7);
+                    foreach (Color mark in IcsSubscriptions.Marks(d).Distinct().Take(local ? 2 : 3))
+                    {
+                        using (var brush = new SolidBrush(mark)) g.FillEllipse(brush, r.X + Scale(6), y, dsz, dsz);
+                        y += Scale(7);
+                    }
+                }
             }
         }
 

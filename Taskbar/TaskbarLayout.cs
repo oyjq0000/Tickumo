@@ -40,20 +40,28 @@ namespace ChinaClock
         private static readonly bool Win10Style = DetectWin10StyleTaskbar();
         internal static bool Win10StyleTaskbar { get { return Win10Style; } }
 
+        internal static int WindowsBuild
+        {
+            get
+            {
+                try
+                {
+                    using (RegistryKey k = Registry.LocalMachine.OpenSubKey(
+                        @"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                    {
+                        object v = k != null ? k.GetValue("CurrentBuildNumber") : null;
+                        int build;
+                        if (v != null && int.TryParse(v.ToString(), out build)) return build;
+                    }
+                }
+                catch { }
+                return Environment.OSVersion.Version.Build;
+            }
+        }
+
         private static bool DetectWin10StyleTaskbar()
         {
-            try
-            {
-                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(
-                    @"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
-                {
-                    object v = k != null ? k.GetValue("CurrentBuildNumber") : null;
-                    int build;
-                    if (v != null && int.TryParse(v.ToString(), out build)) return build < 22000;
-                }
-            }
-            catch { }
-            return Environment.OSVersion.Version.Build < 22000; // 注册表读不到再退回（可能被垫片谎报）
+            return WindowsBuild < 22000;
         }
 
         // 当前任务栏矩形 + 停靠边；找不到任务栏返回 false（dock 回退 Bottom）

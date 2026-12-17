@@ -17,7 +17,7 @@ namespace ChinaClock
 
     // Project only the parts of VEVENT the agenda can express. Keep the complete resource as
     // the basis of every PUT, so reminders, notes, locations and extension properties survive.
-    internal static class ICalendar
+    internal static partial class ICalendar
     {
         private const string DatePattern = "yyyyMMdd";
         private const string TimePattern = "yyyyMMdd'T'HHmmss";
@@ -513,7 +513,9 @@ namespace ChinaClock
             public readonly string Uid;
             private readonly Dictionary<string, ICalendarZones.CalendarZone> _zones = new Dictionary<string, ICalendarZones.CalendarZone>();
 
-            public Document(string source)
+            // A subscription contains many independent UIDs. A CalDAV resource must
+            // still contain exactly one series, including any detached instances.
+            public Document(string source, bool subscription = false)
             {
                 var stack = new Stack<Component>();
                 foreach (string raw in Unfold(source))
@@ -550,12 +552,13 @@ namespace ChinaClock
                 {
                     if (child.Name != "VEVENT") continue;
                     string uid = Unescape(child.Value("UID") ?? "");
-                    if (string.IsNullOrWhiteSpace(uid) || uid.IndexOfAny(new[] { '\n', '\r', '\0' }) >= 0 || (Uid != null && Uid != uid))
+                    if (string.IsNullOrWhiteSpace(uid) || uid.IndexOfAny(new[] { '\n', '\r', '\0' }) >= 0 || (!subscription && Uid != null && Uid != uid))
                         throw new FormatException("CalDAV 事件 UID 缺失或不一致。");
                     Uid = uid;
                     Events.Add(child);
                 }
-                if (Uid == null) throw new FormatException("CalDAV 日历响应没有 VEVENT。");
+                if (Uid == null && (!subscription || Root.Value("VERSION") != "2.0"))
+                    throw new FormatException("CalDAV 日历响应没有 VEVENT。");
             }
 
             public ICalendarZones.CalendarZone Zone(string id)
