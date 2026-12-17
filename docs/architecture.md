@@ -67,7 +67,7 @@ CC Switch 是可信内置只读插件：`Resources/QuotaPlugins/cc-switch/plugin
 后续审核问题和回归结果见 [8c1ef0a 审核修复](audit-8c1ef0a.md)。
 
 真实 iCloud、飞书、Nextcloud 与 Synology 账户，Win10 实机、多显示器和多 DPI、实际 Explorer 重启及虚拟桌面切换待验证。
-本次验证使用独立数据目录。v1.8 发布包由带版本标签的 CI 构建生成。
+本次验证使用独立数据目录。v1.8.1 发布包由带版本标签的 CI 构建生成。
 
 ## 已知限制与后续验证
 

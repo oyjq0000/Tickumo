@@ -1,5 +1,5 @@
 shot.png
-r*.png
+/r*.png
 selftest-result.txt
 caldav-selftest-result.txt
 fetch-result.txt
