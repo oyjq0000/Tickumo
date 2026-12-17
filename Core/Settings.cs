@@ -53,6 +53,22 @@ namespace ChinaClock
                 PanelY = p.Y;
             }
         }
+        // 桌面伙伴与订阅额度独立启停；--quota-demo 临时同时预览，不修改这些设置。
+        public static bool CompanionEnabled = false;
+        public static bool QuotaEnabled = false;
+        public static int QuotaRefreshMinutes = 1;
+        public static int QuotaWarningPercent = 20; // 0 表示只对耗尽预警；周期额度低于该值进入偏低状态。
+        public static string QuotaNormalColor = ""; // 空=跟随主题；非空固定为 #RRGGBB。
+        public static string QuotaWarningColor = "";
+        public static string QuotaDepletedColor = "";
+        public static int OverlayX = -1, OverlayY = -1;
+        public static bool OverlayPositionSaved = false;
+        // 新功能直接使用 ProviderInstanceID v1；不读取未发布实验版本的旧来源键。
+        // SelectionSaved=false 表示首次使用（默认最多 3 个）；true + 空数组表示用户主动全不选。
+        public static string[] QuotaProviderInstanceIds = new string[0];
+        public static bool QuotaProviderSelectionSaved = false;
+        public static string CompanionLastNightReminder = ""; // 每个夜晚只提醒一次，跨午夜沿用前一晚日期
+        public static string CompanionLastBirthdayReminder = ""; // 每个自然日最多一次生日动作
         // 飞书多端同步（B10）：App Secret 经 DPAPI 加密后存 FeishuSecretEnc（明文不落盘）
         public static bool FeishuEnabled = false;
         public static string FeishuAppId = "";
@@ -97,6 +113,7 @@ namespace ChinaClock
             CalendarWheelByMonth = true;
             CalendarFontSize = 0;
             ResetPanelPosition();
+            ResetDesktopModules();
             ResetFeishu();
             FeishuApi.InvalidateToken();
             CalDav = CalDavProfile.Empty;
@@ -109,6 +126,7 @@ namespace ChinaClock
             CalendarWheelByMonth = true;
             CalendarFontSize = 0;
             ResetPanelPosition();
+            ResetDesktopModules();
             string oldAppId = FeishuAppId, oldSecret = FeishuSecretEnc;
             ResetFeishu();
             CalendarSyncPausedAfterRestore = false;
@@ -125,6 +143,21 @@ namespace ChinaClock
             if (!CalDav.SameAs(loaded)) CalDav = loaded;
             if (FeishuAppId != oldAppId || FeishuSecretEnc != oldSecret) FeishuApi.InvalidateToken();
             FinishLoad();
+        }
+
+        private static void ResetDesktopModules()
+        {
+            CompanionEnabled = false;
+            QuotaEnabled = false;
+            QuotaRefreshMinutes = 1;
+            QuotaWarningPercent = 20;
+            QuotaNormalColor = QuotaWarningColor = QuotaDepletedColor = "";
+            OverlayX = OverlayY = -1;
+            OverlayPositionSaved = false;
+            QuotaProviderInstanceIds = new string[0];
+            QuotaProviderSelectionSaved = false;
+            CompanionLastNightReminder = "";
+            CompanionLastBirthdayReminder = "";
         }
 
         private static void ResetFeishu()
@@ -175,6 +208,20 @@ namespace ChinaClock
                     bool saved;
                     if (bool.TryParse(v, out saved)) _panelPositionSaved = saved;
                     break;
+                case "CompanionEnabled": CompanionEnabled = GetBool(v, CompanionEnabled); break;
+                case "QuotaEnabled": QuotaEnabled = GetBool(v, QuotaEnabled); break;
+                case "QuotaRefreshMinutes": QuotaRefreshMinutes = Math.Max(1, Math.Min(1440, GetInt(v, 1))); break;
+                case "QuotaWarningPercent": QuotaWarningPercent = Math.Max(0, Math.Min(99, GetInt(v, 20))); break;
+                case "QuotaNormalColor": QuotaNormalColor = QuotaAppearance.NormalizeColor(v); break;
+                case "QuotaWarningColor": QuotaWarningColor = QuotaAppearance.NormalizeColor(v); break;
+                case "QuotaDepletedColor": QuotaDepletedColor = QuotaAppearance.NormalizeColor(v); break;
+                case "OverlayX": OverlayX = GetInt(v, OverlayX); break;
+                case "OverlayY": OverlayY = GetInt(v, OverlayY); break;
+                case "OverlayPositionSaved": OverlayPositionSaved = GetBool(v, OverlayPositionSaved); break;
+                case "QuotaProviderInstanceIds": QuotaProviderInstanceIds = QuotaSourceSelection.NormalizeIds(v.Split(',')); break;
+                case "QuotaProviderSelectionSaved": QuotaProviderSelectionSaved = GetBool(v, QuotaProviderSelectionSaved); break;
+                case "CompanionLastNightReminder": CompanionLastNightReminder = v; break;
+                case "CompanionLastBirthdayReminder": CompanionLastBirthdayReminder = v; break;
                 case "FeishuEnabled": FeishuEnabled = GetBool(v, FeishuEnabled); break;
                 case "FeishuAppId": FeishuAppId = v; break;
                 case "FeishuSecretEnc": FeishuSecretEnc = v; break;
@@ -253,6 +300,20 @@ namespace ChinaClock
                 lines.Add("PanelX=" + PanelX);
                 lines.Add("PanelY=" + PanelY);
                 lines.Add("PanelPositionSaved=" + PanelPosition.HasValue);
+                lines.Add("CompanionEnabled=" + CompanionEnabled);
+                lines.Add("QuotaEnabled=" + QuotaEnabled);
+                lines.Add("QuotaRefreshMinutes=" + QuotaRefreshMinutes);
+                lines.Add("QuotaWarningPercent=" + QuotaWarningPercent);
+                lines.Add("QuotaNormalColor=" + QuotaNormalColor);
+                lines.Add("QuotaWarningColor=" + QuotaWarningColor);
+                lines.Add("QuotaDepletedColor=" + QuotaDepletedColor);
+                lines.Add("OverlayX=" + OverlayX);
+                lines.Add("OverlayY=" + OverlayY);
+                lines.Add("OverlayPositionSaved=" + OverlayPositionSaved);
+                lines.Add("QuotaProviderInstanceIds=" + string.Join(",", QuotaSourceSelection.NormalizeIds(QuotaProviderInstanceIds)));
+                lines.Add("QuotaProviderSelectionSaved=" + QuotaProviderSelectionSaved);
+                lines.Add("CompanionLastNightReminder=" + CompanionLastNightReminder);
+                lines.Add("CompanionLastBirthdayReminder=" + CompanionLastBirthdayReminder);
                 lines.Add("FeishuEnabled=" + FeishuEnabled);
                 lines.Add("FeishuAppId=" + FeishuAppId);
                 lines.Add("FeishuSecretEnc=" + FeishuSecretEnc);
@@ -301,6 +362,7 @@ namespace ChinaClock
             RemindAdvanceMinutes = 0;
             HotkeyEnabled = true;
             ResetPanelPosition();
+            ResetDesktopModules();
             Save();
         }
     }

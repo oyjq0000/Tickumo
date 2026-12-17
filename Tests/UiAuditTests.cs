@@ -19,6 +19,10 @@ namespace ChinaClock
             CalendarTodayBadgeRendering(check);
             SettingsHeaderRendering(check);
             SettingsFontPreviews(check);
+            SecondTimezoneSetting(check);
+            SettingsTextSpacing(check);
+            SettingsControlConsistency(check);
+            HolidayHeaderLayout(check);
             SavedPanelPosition(check);
             AgendaDefaults(check);
         }
@@ -420,11 +424,13 @@ namespace ChinaClock
 
         private static void SettingsFontPreviews(Action<string, bool, string> check)
         {
-            using (var clock = new SettingsForm(null, 1))
+            using (var clock = new TaskbarTimeDialog(null))
             using (var calendar = new SettingsForm(null, 0))
             {
                 ComboBox clockSize = Read<ComboBox>(clock, "_cboClockFontSize");
                 int savedClockSize = Settings.ClockFontSize;
+                bool savedSeconds = Settings.ShowSeconds, savedWeekday = Settings.ShowWeekday, savedDateLine = Settings.ShowDateLine;
+                string savedFormat = Settings.CustomTimeFormat;
                 bool loadsClockSize = clockSize.SelectedIndex == savedClockSize;
                 int previewCount = 0;
                 foreach (Control control in clockSize.Parent.Controls)
@@ -432,11 +438,37 @@ namespace ChinaClock
                 try
                 {
                     clockSize.SelectedIndex = (savedClockSize + 1) % 3;
-                    check("时钟设置使用一个预览框，切换三档字号立即应用",
+                    check("任务栏时间弹窗使用一个预览框，切换三档字号立即应用",
                         previewCount == 1 && loadsClockSize && clockSize.Items.Count == 3
                         && Settings.ClockFontSize == clockSize.SelectedIndex, "");
+
+                    CheckBox seconds = Read<CheckBox>(clock, "_cbSeconds");
+                    CheckBox weekday = Read<CheckBox>(clock, "_cbWeekday");
+                    CheckBox dateLine = Read<CheckBox>(clock, "_cbDateLine");
+                    TextBox format = Read<TextBox>(clock, "_tbFormat");
+                    seconds.Checked = !savedSeconds;
+                    weekday.Checked = !savedWeekday;
+                    dateLine.Checked = !savedDateLine;
+                    format.Text = "HH:mm";
+                    check("任务栏时间弹窗整合显示选项与自定义格式并即时应用",
+                        Settings.ShowSeconds == seconds.Checked && Settings.ShowWeekday == weekday.Checked
+                        && Settings.ShowDateLine == dateLine.Checked && Settings.CustomTimeFormat == "HH:mm", "");
+
+                    RoundButton[] quickFormats = Read<RoundButton[]>(clock, "_formatButtons");
+                    typeof(Control).GetMethod("OnClick", PrivateInstance).Invoke(quickFormats[2], new object[] { EventArgs.Empty });
+                    check("快捷时间格式点击后立即生效并显示选中态",
+                        Settings.CustomTimeFormat == "HH:mm:ss" && format.Text == "HH:mm:ss"
+                        && quickFormats[2].Primary && !quickFormats[1].Primary, "");
                 }
-                finally { Settings.ClockFontSize = savedClockSize; Settings.Save(); }
+                finally
+                {
+                    Settings.ClockFontSize = savedClockSize;
+                    Settings.ShowSeconds = savedSeconds;
+                    Settings.ShowWeekday = savedWeekday;
+                    Settings.ShowDateLine = savedDateLine;
+                    Settings.CustomTimeFormat = savedFormat;
+                    Settings.Save();
+                }
 
                 TrackBar slider = Read<TrackBar>(calendar, "_calendarFontSlider");
                 Label fontValue = Read<Label>(calendar, "_calendarFontValue");
@@ -482,6 +514,112 @@ namespace ChinaClock
                 }
             }
             finally { Settings.CalendarFontSize = savedSize; }
+        }
+
+        private static void SecondTimezoneSetting(Action<string, bool, string> check)
+        {
+            bool savedVisible = Settings.ShowSecondClock, savedMainFollow = Settings.MainTzFollowSystem;
+            string savedId = Settings.SecondTzId, savedLabel = Settings.SecondTzLabel, savedMainId = Settings.MainTzId;
+            try
+            {
+                Settings.ShowSecondClock = false;
+                Settings.MainTzFollowSystem = false;
+                Settings.MainTzId = "China Standard Time";
+                Settings.SecondTzId = "GMT Standard Time";
+                Settings.SecondTzLabel = "伦敦";
+                using (var form = new SettingsForm(null, 1))
+                {
+                    ComboBox main = Read<ComboBox>(form, "_cboMainTz");
+                    ComboBox second = Read<ComboBox>(form, "_cboTz");
+                    bool singleChoice = main.Items.Count == 13 && main.GetItemText(main.Items[0]) == "跟随系统"
+                        && main.SelectedIndex == 1 && second.Items.Count == 12
+                        && second.GetItemText(second.Items[0]) == "不显示" && second.SelectedIndex == 0;
+                    main.SelectedIndex = 0;
+                    bool mainFollows = Settings.MainTzFollowSystem && Settings.MainTzId == "China Standard Time";
+                    main.SelectedIndex = 1;
+                    bool mainFixed = !Settings.MainTzFollowSystem;
+                    second.SelectedIndex = 1;
+                    bool enabled = Settings.ShowSecondClock && Settings.SecondTzId == "UTC"
+                        && Settings.SecondTzLabel == "协调世界时";
+                    second.SelectedIndex = 0;
+                    check("主时区和第二时区均用单个下拉完成切换与关闭",
+                        singleChoice && mainFollows && mainFixed && enabled && !Settings.ShowSecondClock, "");
+                }
+            }
+            finally
+            {
+                Settings.ShowSecondClock = savedVisible;
+                Settings.MainTzFollowSystem = savedMainFollow;
+                Settings.MainTzId = savedMainId;
+                Settings.SecondTzId = savedId;
+                Settings.SecondTzLabel = savedLabel;
+                Settings.Save();
+            }
+        }
+
+        private static void SettingsTextSpacing(Action<string, bool, string> check)
+        {
+            using (var form = new SettingsForm(null, 4))
+            {
+                Panel content = Read<Panel>(form, "_content");
+                Label description = null;
+                Panel buttons = null;
+                foreach (Control control in content.Controls)
+                {
+                    Label label = control as Label;
+                    if (label != null && label.Text == "替换人物图片与动作") description = label;
+                    Panel panel = control as Panel;
+                    if (panel == null || panel.Controls.Count != 2) continue;
+                    if (panel.Controls[0] is RoundButton && panel.Controls[1] is RoundButton) buttons = panel;
+                }
+                check("设置行说明文字与按钮组保留固定间距",
+                    description != null && buttons != null && description.AutoEllipsis
+                    && description.Right + 8 <= buttons.Left, "");
+            }
+        }
+
+        private static void SettingsControlConsistency(Action<string, bool, string> check)
+        {
+            using (var interact = new SettingsForm(null, 2))
+            using (var quota = new SettingsForm(null, 5))
+            {
+                ComboBox left = Read<ComboBox>(interact, "_cboClickL");
+                ComboBox middle = Read<ComboBox>(interact, "_cboClickM");
+                ComboBox advance = Read<ComboBox>(interact, "_cboAdv");
+                check("提醒与交互页三个下拉框保持等宽",
+                    left.Width == middle.Width && middle.Width == advance.Width, "");
+
+                RoundNumericUpDown threshold = Read<NumericUpDown>(quota, "_numQuotaWarning") as RoundNumericUpDown;
+                RoundButton[] colors = Read<RoundButton[]>(quota, "_quotaColorButtons");
+                bool rounded = threshold != null && colors.Length == 3;
+                foreach (RoundButton button in colors)
+                    if (button == null || !button.Primary) rounded = false;
+                check("订阅阈值输入框和三种状态配色按钮使用统一圆角控件", rounded, "");
+            }
+        }
+
+        private static void HolidayHeaderLayout(Action<string, bool, string> check)
+        {
+            using (var form = new HolidayOverrideForm())
+            {
+                Rectangle previous = InvokeRectangle(form, "TopPrev");
+                Rectangle title = InvokeRectangle(form, "TopTitle");
+                Rectangle next = InvokeRectangle(form, "TopNext");
+                check("节假日月份标题在箭头之间居中且互不重叠",
+                    previous.Right <= title.Left && title.Right <= next.Left
+                    && title.Left + title.Width / 2 == (previous.Right + next.Left) / 2, "");
+
+                DateTime before = Read<DateTime>(form, "_viewMonth");
+                form.GetType().GetMethod("TopClick", PrivateInstance).Invoke(form,
+                    new object[] { null, new MouseEventArgs(MouseButtons.Left, 1, next.X + 2, next.Y + 2, 0) });
+                check("节假日点击下一月立即更新月份状态",
+                    Read<DateTime>(form, "_viewMonth") == before.AddMonths(1), "");
+            }
+        }
+
+        private static Rectangle InvokeRectangle(object target, string method)
+        {
+            return (Rectangle)target.GetType().GetMethod(method, PrivateInstance).Invoke(target, null);
         }
 
         private static void SavedPanelPosition(Action<string, bool, string> check)

@@ -222,6 +222,40 @@ p { margin: 0; }
 .card h3 { font-size: 19px; margin-bottom: 8px; }
 .card p { color: var(--ink-2); font-size: 15px; }
 
+/* ---------- 桌面伙伴与额度：实际截图 + 非对称编辑式说明 ---------- */
+.companion-grid {
+  display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: 72px; align-items: center;
+}
+.companion-visual { margin: 0 0 0 -24px; align-self: center; }
+.companion-visual img {
+  width: min(100%, 330px); margin: 0 auto; border-radius: 18px;
+  box-shadow: 0 22px 48px rgba(41, 29, 54, .14);
+}
+.companion-visual figcaption {
+  margin-top: 18px; text-align: center; color: var(--ink-3); font-size: 13px;
+}
+.companion-copy { padding-top: 24px; }
+.companion-copy .section-title { margin-top: 18px; }
+.companion-copy .section-sub { max-width: 35em; }
+.companion-facts { margin: 30px 0 0; }
+.companion-facts > div {
+  display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 20px;
+  padding: 18px 0; border-top: 1px solid var(--line);
+}
+.companion-facts > div:last-child { border-bottom: 1px solid var(--line); }
+.companion-facts dt { font-weight: 700; }
+.companion-facts dd { margin: 0; color: var(--ink-2); font-size: 15px; }
+.companion-note { margin-top: 22px; color: var(--ink-3); font-size: 14px; }
+@media (max-width: 980px) {
+  .companion-grid { grid-template-columns: 1fr; gap: 36px; }
+  .companion-visual { margin: 0; order: 2; }
+  .companion-copy { padding-top: 0; }
+}
+@media (max-width: 620px) {
+  .companion-facts > div { grid-template-columns: 1fr; gap: 5px; }
+}
+
 /* ---------- 截图画廊 ---------- */
 .gallery { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; margin-top: 40px; }
 .shot {

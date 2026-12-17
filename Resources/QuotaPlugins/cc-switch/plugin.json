@@ -1,0 +1,12 @@
+{
+  "protocolVersion": 1,
+  "id": "cc-switch",
+  "name": "CC Switch",
+  "version": "1.0.0",
+  "execution": "builtin",
+  "adapter": "cc-switch",
+  "providerKind": "cc-switch",
+  "capabilities": ["quotaWindow", "balance"],
+  "autoConfigure": true,
+  "description": "只读自动发现 CC Switch 中已启用额度查询的订阅，复用其协议与凭据配置。"
+}

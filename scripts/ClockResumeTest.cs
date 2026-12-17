@@ -31,7 +31,9 @@ internal static class ClockResumeTest
             IntPtr desktop = CreateDesktop(id, IntPtr.Zero, IntPtr.Zero, 0, 0x1ff, IntPtr.Zero);
             if (desktop == IntPtr.Zero || !SetThreadDesktop(desktop))
                 throw new System.ComponentModel.Win32Exception();
-            Check(Assembly.LoadFrom(args[0]));
+            Assembly app = Assembly.LoadFrom(args[0]);
+            Check(app);
+            CheckQuotaDemo(app);
             Console.WriteLine("PASS taskbar clock resumes immediately and keeps ticking after fullscreen.");
             return 0;
         }
@@ -50,7 +52,7 @@ internal static class ClockResumeTest
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
         Type type = app.GetType("ChinaClock.ClockForm", true);
-        using (var clock = (Form)Activator.CreateInstance(type, false, -1, false, false, false, false, false, false))
+        using (var clock = (Form)Activator.CreateInstance(type, false, -1, false, false, false, false, false, false, false))
         using (var window = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual })
         {
             clock.Show();
@@ -84,5 +86,59 @@ internal static class ClockResumeTest
                 throw new Exception("The restored clock did not advance.");
             clock.Close();
         }
+    }
+
+    // The hidden quota-demo main form still needs a real handle. Closing its visible
+    // overlay must run FormClosed cleanup and terminate Application.Run's message loop.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckQuotaDemo(Assembly app)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        Type type = app.GetType("ChinaClock.ClockForm", true);
+        using (var clock = (Form)Activator.CreateInstance(type, false, -1, false, false, false, false, false, false, true))
+        {
+            string failure = null;
+            bool mainHandleCreated = false;
+            var closeTimer = new System.Windows.Forms.Timer { Interval = 150 };
+            var watchdog = new System.Windows.Forms.Timer { Interval = 4000 };
+            closeTimer.Tick += delegate
+            {
+                closeTimer.Stop();
+                try
+                {
+                    mainHandleCreated = clock.IsHandleCreated;
+                    if (clock.Visible || (mainHandleCreated && IsWindowVisible(clock.Handle)))
+                        throw new Exception("Quota demo must not show the taskbar clock.");
+                    var overlay = (Form)type.GetField("_desktopOverlay", fields).GetValue(clock);
+                    if (overlay == null || overlay.IsDisposed || !overlay.Visible)
+                        throw new Exception("Quota demo did not create a visible overlay.");
+                    overlay.Close();
+                }
+                catch (Exception error)
+                {
+                    failure = error.ToString();
+                    Application.ExitThread();
+                }
+            };
+            watchdog.Tick += delegate
+            {
+                watchdog.Stop();
+                failure = "Closing the quota demo overlay did not exit the message loop.";
+                Application.ExitThread();
+            };
+            closeTimer.Start();
+            watchdog.Start();
+            Application.Run(clock);
+            closeTimer.Stop();
+            watchdog.Stop();
+            closeTimer.Dispose();
+            watchdog.Dispose();
+            if (failure != null) throw new Exception(failure);
+            if (!mainHandleCreated)
+                throw new Exception("Quota demo main form has no handle for Close/BeginInvoke.");
+            if (type.GetField("_quotaService", fields).GetValue(clock) != null)
+                throw new Exception("Quota demo shutdown did not dispose its quota service.");
+        }
+        Console.WriteLine("PASS quota demo hides the main clock and exits when its overlay closes.");
     }
 }

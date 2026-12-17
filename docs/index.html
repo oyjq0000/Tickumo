@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>刻豆 · Tickumo — 小小一颗，记着每一刻</title>
-<meta name="description" content="刻豆 Tickumo：免费开源的 Windows 任务栏时钟与日历。把系统时钟换成北京时间，点开是带农历、节气、黄历、休班角标和日程提醒的月历；支持飞书多端同步与 MCP 接入。不改系统时区，退出即恢复。">
+<meta name="description" content="刻豆 Tickumo：免费开源的 Windows 任务栏时钟与日历。北京时间、农历、黄历、休班角标、日程提醒与飞书同步，也可按需开启二次元桌面伙伴和 CC Switch 订阅额度能量条。不改系统时区，退出即恢复。">
 <link rel="canonical" href="https://oyjq0000.github.io/Tickumo/">
 <meta name="theme-color" content="#FF6B28">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="刻豆 · Tickumo">
 <meta property="og:title" content="刻豆 · Tickumo — 小小一颗，记着每一刻">
-<meta property="og:description" content="Windows 任务栏上的北京时间、农历、黄历与日程提醒。免费开源，不改系统时区，退出即恢复。">
+<meta property="og:description" content="Windows 任务栏上的北京时间、农历、日程提醒，以及可按需开启的桌面伙伴与订阅额度。免费开源，不改系统时区，退出即恢复。">
 <meta property="og:url" content="https://oyjq0000.github.io/Tickumo/">
 <meta property="og:image" content="https://oyjq0000.github.io/Tickumo/social-preview.png">
 <meta property="og:locale" content="zh_CN">
@@ -29,6 +29,7 @@
     </a>
     <nav class="nav-links" aria-label="页面导航">
       <a href="#features">功能</a>
+      <a href="#companion">伙伴与额度</a>
       <a href="#shots">截图</a>
       <a href="#download">下载</a>
       <a href="https://github.com/oyjq0000/Tickumo#readme" target="_blank" rel="noopener">文档</a>
@@ -50,12 +51,12 @@
         <a class="btn btn-primary" href="https://github.com/oyjq0000/Tickumo/releases/latest" target="_blank" rel="noopener">下载最新版<span class="ext" aria-hidden="true">↗</span></a>
         <a class="btn btn-ghost" href="https://github.com/oyjq0000/Tickumo" target="_blank" rel="noopener">在 GitHub 查看源码</a>
       </div>
-      <p class="release-line">当前发布版 <a href="https://github.com/oyjq0000/Tickumo/releases/tag/v1.6.2" target="_blank" rel="noopener">v1.6.2</a> · <a href="https://github.com/oyjq0000/Tickumo/releases/tag/v1.6.2" target="_blank" rel="noopener">发布说明</a></p>
+      <p class="release-line">当前发布版 <a href="https://github.com/oyjq0000/Tickumo/releases/tag/v1.7" target="_blank" rel="noopener">v1.7</a> · <a href="https://github.com/oyjq0000/Tickumo/releases/tag/v1.7" target="_blank" rel="noopener">发布说明</a></p>
       <ul class="hero-meta">
         <li>单文件，双击即用</li>
         <li>零第三方依赖</li>
         <li>无需管理员权限</li>
-        <li>数据全在本机</li>
+        <li>本地数据可备份</li>
       </ul>
     </div>
 
@@ -70,9 +71,9 @@
 
 <section class="strip" aria-label="一句话亮点">
   <div class="wrap strip-grid">
-    <div class="strip-item"><span class="strip-k">时钟</span><span>主时区可选，可勾选「跟随系统」</span></div>
+    <div class="strip-item"><span class="strip-k">时钟</span><span>主时区可选，跟随系统只需一步</span></div>
     <div class="strip-item"><span class="strip-k">日历</span><span>农历 · 节气 · 黄历 · 休班角标</span></div>
-    <div class="strip-item"><span class="strip-k">同步</span><span>日程与飞书多维表格双向同步</span></div>
+    <div class="strip-item"><span class="strip-k">同步</span><span>日程与飞书日历双向同步</span></div>
     <div class="strip-item"><span class="strip-k">AI</span><span>本地 AI 通过 MCP 读写日程</span></div>
   </div>
 </section>
@@ -86,7 +87,7 @@
       <article class="card">
         <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
         <h3>任务栏时钟</h3>
-        <p>默认显示北京时间，主时区可改选任意城市，也可勾选「跟随系统」与 Windows 时区保持一致。可追加第二时区、自定义时间格式和字号，悬停可看农历与假期倒计时。任务栏窄槽位会自动切换排版，进入全屏时隐藏时钟。</p>
+        <p>默认显示北京时间，主时区通过下拉选择常用城市或「跟随系统」。第二时区也可直接选择或关闭；任务栏时间的字号、显示项与常用格式集中调整，实时预览。悬停可看农历与假期倒计时，窄槽位自动切换排版，全屏时隐藏时钟。</p>
       </article>
 
       <article class="card">
@@ -108,9 +109,21 @@
       </article>
 
       <article class="card">
+        <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M9 10h.01M15 10h.01M9 14c1.8 1.4 4.2 1.4 6 0M12 4V2"/></svg></div>
+        <h3>桌面伙伴</h3>
+        <p>内置 26 组动作，会翻日历、写日程、摸头互动，也会在深夜安静休息。人物与额度可分别启停；支持按动作替换透明 PNG，缺图自动跳过，不必重做整套资源。</p>
+      </article>
+
+      <article class="card">
+        <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><path d="M4 7h12M4 12h8M4 17h15"/></svg></div>
+        <h3>订阅额度能量条</h3>
+        <p>自动发现 CC Switch 中已启用查询的来源，无需重填 Token 或接口地址。最多同时展示三个订阅，摘要优先五小时周期；默认每分钟刷新，也可手动刷新，重置时间按第一时区显示。</p>
+      </article>
+
+      <article class="card">
         <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2M3 12a9 9 0 0 1 15.5-6.2M3 17v-4h4M21 7v4h-4"/></svg></div>
         <h3>飞书多端同步</h3>
-        <p>日程与你自己的飞书多维表格双向同步：手机上改，电脑上的日历和提醒自动跟上，三步接入。数据只写入你自己的飞书租户，不经过任何第三方服务器；同步状态与故障在界面上一目了然。</p>
+        <p>日程与你自己的飞书日历双向同步：手机上改，电脑上的日历和提醒自动跟上，三步接入。数据只写入你自己的飞书租户，不经过任何第三方服务器；同步状态与故障在界面上一目了然。</p>
       </article>
 
       <article class="card">
@@ -124,7 +137,36 @@
   </div>
 </section>
 
-<section id="shots" class="section section-alt">
+<section id="companion" class="section section-alt">
+  <div class="wrap companion-grid">
+    <figure class="companion-visual">
+      <img src="companion-quota.png" alt="刻豆桌面伙伴与三条订阅额度能量条的实际收起界面" width="330" height="230" loading="lazy">
+      <figcaption>实际界面 · 人物与三条能量条同时显示</figcaption>
+    </figure>
+    <div class="companion-copy">
+      <p class="eyebrow">桌面伙伴 · 订阅额度</p>
+      <h2 class="section-title">人物有动作，<br>额度有数。</h2>
+      <p class="section-sub">不是另一张占满屏幕的面板。人物待在桌面一角，能量条保持小巧，需要时单击展开详情。</p>
+      <dl class="companion-facts">
+        <div>
+          <dt>少填，或者不填</dt>
+          <dd>检测到 CC Switch 后自动发现可用来源，当前使用优先，默认最多选三个；不必重新填写 Token 或接口地址。</dd>
+        </div>
+        <div>
+          <dt>外面简要，里面完整</dt>
+          <dd>收起时优先五小时周期，没有则显示每周；展开后查看多个周期、重置时间和更新时间，均按第一时区显示。</dd>
+        </div>
+        <div>
+          <dt>各管各的，也彼此配合</dt>
+          <dd>人物和额度可分别启停。只有当前展示的全部订阅都确认偏低或耗尽，人物才进入低能量状态。</dd>
+        </div>
+      </dl>
+      <p class="companion-note">默认每 1 分钟刷新，可调整频率；切换账号后在「设置 → 订阅额度」重新扫描并立即刷新。自定义人物只需替换对应动作的 PNG 和清单，缺图自动跳过。</p>
+    </div>
+  </div>
+</section>
+
+<section id="shots" class="section">
   <div class="wrap">
     <h2 class="section-title">看看长什么样</h2>
     <p class="section-sub">点击图片查看原尺寸。</p>
@@ -151,10 +193,14 @@
       </a>
       <a class="shot" href="settings.png" target="_blank" rel="noopener">
         <img src="settings.png" alt="设置窗口的「时钟」页" width="719" height="519" loading="lazy">
-        <span>设置窗口：主时区可勾选「跟随系统」</span>
+        <span>设置窗口：主时区通过下拉选择跟随系统或城市</span>
+      </a>
+      <a class="shot" href="taskbar-time.png" target="_blank" rel="noopener">
+        <img src="taskbar-time.png" alt="任务栏时间设置弹窗：字号、显示项、快捷格式与实时预览" width="440" height="392" loading="lazy">
+        <span>任务栏时间：集中调整，实时预览</span>
       </a>
       <a class="shot" href="feishu-sync.png" target="_blank" rel="noopener">
-        <img src="feishu-sync.png" alt="飞书同步状态卡片" width="519" height="239" loading="lazy">
+        <img src="feishu-sync.png" alt="飞书同步状态卡片" width="519" height="397" loading="lazy">
         <span>飞书同步：已连接 · 自动同步中</span>
       </a>
     </div>
@@ -191,7 +237,7 @@
     </details>
     <details>
       <summary>我的数据保存在哪里？</summary>
-      <p>全部在本机 <code>%APPDATA%\ChinaClock\</code> 目录，纯文本（<code>settings.ini</code>、<code>agenda.txt</code>），不经过任何第三方服务器。开启飞书同步后，日程只写入你自己飞书租户里的多维表格，应用密钥经 Windows DPAPI 加密落盘。</p>
+      <p>本地数据保存在 <code>%APPDATA%\ChinaClock\</code> 目录，纯文本（<code>settings.ini</code>、<code>agenda.txt</code>）。开启飞书同步后，日程只写入你自己飞书租户里的日历，应用密钥经 Windows DPAPI 加密落盘；开启订阅额度后，刻豆会向所选供应商发起只读查询，不经过第三方中转服务。</p>
     </details>
     <details>
       <summary>支持多显示器或任务栏竖排吗？</summary>
@@ -204,6 +250,14 @@
     <details>
       <summary>怎么把日程同步到手机？</summary>
       <p>设置 →「假日与日程」→「飞书同步…」，按引导创建自己的飞书应用并粘贴 App ID / Secret，约 3 分钟完成。之后手机飞书、其他电脑和任务栏日历保持同步。</p>
+    </details>
+    <details>
+      <summary>查看订阅额度，需要重新填写 Token 吗？</summary>
+      <p>不需要。刻豆自动发现本机 CC Switch 中已启用额度查询、且内置适配器支持的来源。默认每 1 分钟刷新，可在设置中调整频率或点击「立即刷新」；「重新扫描」只读取本地配置，不发起额度请求。当前不会执行 CC Switch 自定义脚本，也未开放第三方脚本插件。</p>
+    </details>
+    <details>
+      <summary>人物和订阅额度必须一起开启吗？</summary>
+      <p>不用。「桌面伙伴」和「订阅额度」在设置中分别启停，可以只显示人物或只显示能量条。人物资源支持逐动作替换，其他动作继续用内置图片，缺失的可选动作会自动跳过。</p>
     </details>
     <details>
       <summary>为什么叫「刻豆」？</summary>

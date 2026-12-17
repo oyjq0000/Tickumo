@@ -121,13 +121,14 @@ namespace ChinaClock
                 return;
             }
             bool openPanel = Array.IndexOf(a, "--show-panel") >= 0;
-            int openSettings = Array.IndexOf(a, "--settings") >= 0 ? 0 : -1; // Z5：--settings 或 --settings:N 直开设置窗（-1=不开；N=页号 0..4）
+            bool quotaDemo = Array.IndexOf(a, "--quota-demo") >= 0;
+            int openSettings = Array.IndexOf(a, "--settings") >= 0 ? 0 : -1; // Z5：--settings 或 --settings:N 直开设置窗（-1=不开；N=页号 0..6）
             foreach (string x in a)
                 if (x.StartsWith("--settings:", StringComparison.OrdinalIgnoreCase))
                 {
                     int pg;
                     if (int.TryParse(x.Substring("--settings:".Length).Trim(), out pg)
-                        && pg >= 0 && pg <= 4) openSettings = pg; // 设置窗共 5 页（0 外观 .. 4 数据与备份）
+                        && pg >= 0 && pg <= 6) openSettings = pg; // 设置窗共 7 页（0 外观 .. 6 数据与备份）
                 }
             bool agendaDemo = Array.IndexOf(a, "--agenda-demo") >= 0;
             bool listDemo = Array.IndexOf(a, "--list-demo") >= 0;
@@ -162,7 +163,7 @@ namespace ChinaClock
                 try { NativeMethods.SetProcessDPIAware(); } catch { }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new ClockForm(openPanel, openSettings, agendaDemo, listDemo, pickerDemo, dayDemo, feishuDemo, feishuDemoMore)); // Z5：openSettings 现为页号（-1=不开）
+                Application.Run(new ClockForm(openPanel, openSettings, agendaDemo, listDemo, pickerDemo, dayDemo, feishuDemo, feishuDemoMore, quotaDemo)); // Z5：openSettings 现为页号（-1=不开）
             }
         }
 

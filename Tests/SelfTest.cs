@@ -1258,6 +1258,8 @@ namespace ChinaClock
             FileAuditTests.Run(report);
             UiAuditTests.Run(report);
             ReminderAuditTests.Run(report);
+            // 额度测试会在隔离目录内重载全套设置，放在最后避免影响其他套件。
+            QuotaAuditTests.Run(report);
 
             lines.Add(fails == 0 ? "RESULT: ALL PASS (" + lines.Count + " checks)" : "RESULT: " + fails + " FAILURES");
             string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "selftest-result.txt");

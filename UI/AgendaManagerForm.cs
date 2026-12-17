@@ -15,6 +15,7 @@ namespace ChinaClock
     // 无法解析的历史行都原样保留，不再用旧快照重建整文件
     internal sealed class AgendaManagerForm : ThemedDialog
     {
+        internal static event EventHandler UserAgendaSaved;
         private Panel _list;
         private ContextMenuStrip _rowMenu;   // 条目右键菜单（编辑/删除）
 
@@ -292,6 +293,13 @@ namespace ChinaClock
                 string err = AgendaStore.SaveManagerEdits(edits);
                 if (err != null) { MessageBox.Show(err, "日程管理"); return; }
                 CalendarSync.PushSoon();
+                bool written = false;
+                foreach (AgendaStore.ManagerEdit edit in edits) if (edit.Item != null) written = true;
+                if (written)
+                {
+                    try { if (UserAgendaSaved != null) UserAgendaSaved(null, EventArgs.Empty); }
+                    catch { }
+                }
             }
             ReloadRows();
             RebuildList();

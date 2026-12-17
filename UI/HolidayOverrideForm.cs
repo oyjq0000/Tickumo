@@ -131,8 +131,8 @@ namespace ChinaClock
         // ---------- 顶栏：翻月 + 画笔 ----------
 
         private Rectangle TopPrev() { return new Rectangle(Scale(8), Scale(2), Scale(32), Scale(32)); }
-        private Rectangle TopNext() { return new Rectangle(Scale(96), Scale(2), Scale(32), Scale(32)); }
-        private Rectangle TopTitle() { return new Rectangle(Scale(44), 0, Scale(120), _top.Height); }
+        private Rectangle TopNext() { return new Rectangle(Scale(160), Scale(2), Scale(32), Scale(32)); }
+        private Rectangle TopTitle() { return new Rectangle(Scale(44), 0, Scale(112), _top.Height); }
 
         private Rectangle TopChip(int i)   // 0=休 1=班 2=清除（右侧从右往左排）
         {
@@ -160,7 +160,7 @@ namespace ChinaClock
             TextRenderer.DrawText(g, "›", _fClose, TopNext(), P.Text,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             TextRenderer.DrawText(g, _viewMonth.ToString("yyyy年M月"), _fTitle, TopTitle(), P.Text,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             string[] names = { "休", "班", "清除" };
             for (int i = 0; i < 3; i++)
             {
@@ -196,8 +196,8 @@ namespace ChinaClock
             if (e.Button != MouseButtons.Left) return;
             for (int i = 0; i < 3; i++)
                 if (TopChip(i).Contains(e.Location)) { _brush = i; _top.Invalidate(); return; }
-            if (TopPrev().Contains(e.Location)) { _viewMonth = _viewMonth.AddMonths(-1); _cal.Invalidate(); return; }
-            if (TopNext().Contains(e.Location)) { _viewMonth = _viewMonth.AddMonths(1); _cal.Invalidate(); return; }
+            if (TopPrev().Contains(e.Location)) { _viewMonth = _viewMonth.AddMonths(-1); _top.Invalidate(); _cal.Invalidate(); return; }
+            if (TopNext().Contains(e.Location)) { _viewMonth = _viewMonth.AddMonths(1); _top.Invalidate(); _cal.Invalidate(); return; }
         }
 
         // ---------- 月历编辑区 ----------

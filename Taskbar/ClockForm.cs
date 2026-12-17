@@ -97,8 +97,17 @@ namespace ChinaClock
         private readonly bool _openDayDetail;
         private readonly bool _openFeishuDemo;
         private readonly bool _openFeishuDemoMore; // V2：--feishu-demo:more
+        private readonly bool _openQuotaDemo;
+        private QuotaService _quotaService;
+        private DesktopOverlayForm _desktopOverlay;
+        private bool _quotaDemoDismissed;
+        private bool _quotaDemoInitialized;
+        private bool _replacingOverlay;
+        private bool _overlayFailureNotified;
+        private bool _companionDisabledByOverlayFailure;
+        private bool _quotaDisabledByOverlayFailure;
 
-        public ClockForm(bool openPanel, int openSettingsPage, bool openAgendaDemo, bool openListDemo, bool openPickerDemo, bool openDayDetail, bool openFeishuDemo, bool openFeishuDemoMore)
+        public ClockForm(bool openPanel, int openSettingsPage, bool openAgendaDemo, bool openListDemo, bool openPickerDemo, bool openDayDetail, bool openFeishuDemo, bool openFeishuDemoMore, bool openQuotaDemo)
         {
             _openPanel = openPanel;
             _openSettingsPage = openSettingsPage;
@@ -108,6 +117,7 @@ namespace ChinaClock
             _openDayDetail = openDayDetail;
             _openFeishuDemo = openFeishuDemo;
             _openFeishuDemoMore = openFeishuDemoMore;
+            _openQuotaDemo = openQuotaDemo;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
@@ -135,8 +145,9 @@ namespace ChinaClock
             UpdateTime(DateTime.UtcNow);
             _msgTaskbarCreated = RegisterWindowMessage("TaskbarCreated");
 
-            // N1：托盘图标（提醒气泡、点击气泡打开面板、右键复用主菜单）
-            WireTrayIcon();
+            // 额度预览是独立的轻量演示：不创建第二个任务栏时钟，也不添加第二个托盘图标。
+            // 正常模式仍由主菜单/设置启用同一个悬浮助手。
+            if (!_openQuotaDemo) WireTrayIcon();
 
             _uiTimer.Tick += delegate { RefreshClock(); };
             _fitTimer.Interval = 4000;
@@ -157,6 +168,29 @@ namespace ChinaClock
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override void SetVisibleCore(bool value)
+        {
+            // 演示入口只显示独立悬浮窗。隐藏主窗会跳过 OnLoad，因此必须先主动初始化预览。
+            if (_openQuotaDemo)
+            {
+                // Application.Run 的主窗即使不可见也必须有句柄：否则悬浮窗关闭后的
+                // BeginInvoke(Close) 会失败，Close/FormClosed 清理和消息循环退出都不会发生。
+                if (!IsHandleCreated) CreateHandle();
+                if (value) InitializeQuotaDemo();
+                base.SetVisibleCore(false);
+                return;
+            }
+            base.SetVisibleCore(value);
+        }
+
+        private void InitializeQuotaDemo()
+        {
+            if (_quotaDemoInitialized) return;
+            _quotaDemoInitialized = true;
+            SyncDesktopOverlay();
+            if (_openSettingsPage >= 0) ShowSettings(_openSettingsPage);
+        }
 
         protected override void OnHandleCreated(EventArgs e)
         {
@@ -292,6 +326,11 @@ namespace ChinaClock
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
+            if (_openQuotaDemo)
+            {
+                InitializeQuotaDemo();
+                return;
+            }
             // 先按几何估算立即定位显示（Empty 不入库，仅兜底展示）；实测矩形稍后在
             // 后台线程补一次微调，失败时 fitTimer 周期重试，成功后每 5 分钟刷新
             FitToNativeClock(Rectangle.Empty);
@@ -327,7 +366,7 @@ namespace ChinaClock
                 IntPtr hwnd = Interlocked.CompareExchange(ref _keepTopHwnd, IntPtr.Zero, IntPtr.Zero);
                 if (hwnd == IntPtr.Zero) continue;
                 bool visible = IsWindowVisible(hwnd);
-                bool fullscreen = IsFullscreenOnClockScreen(hwnd, GetForegroundWindow());
+                bool fullscreen = IsFullscreenOnWindowScreen(hwnd, GetForegroundWindow());
                 if (fullscreen ? !visible : visible && IsWindowEnabled(hwnd) && !NeedsTopmostRepair(hwnd)) continue;
                 Interlocked.Exchange(ref _topmostRepairPending, 1);
                 try
@@ -356,7 +395,7 @@ namespace ChinaClock
         {
             if (!_keepTopRunning || IsDisposed || Disposing || !IsHandleCreated) return;
             IntPtr hwnd = Handle;
-            if (IsFullscreenOnClockScreen(hwnd, foreground))
+            if (IsFullscreenOnWindowScreen(hwnd, foreground))
             {
                 if (!IsWindowVisible(hwnd)) return;
                 HideTip();
@@ -376,7 +415,7 @@ namespace ChinaClock
                 SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
 
-        private static bool IsFullscreenOnClockScreen(IntPtr clock, IntPtr foreground)
+        internal static bool IsFullscreenOnWindowScreen(IntPtr clock, IntPtr foreground)
         {
             if (foreground == IntPtr.Zero || foreground == clock) return false;
             Rectangle screen = Screen.FromHandle(clock).Bounds;
@@ -439,6 +478,7 @@ namespace ChinaClock
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            if (_openQuotaDemo) return; // InitializeQuotaDemo 已显示悬浮预览及可选设置页；不启动任务栏逻辑。
             UpdateClockVisibility(GetForegroundWindow());
             RefreshClock();
             if (_openPanel) TogglePanel();
@@ -480,6 +520,7 @@ namespace ChinaClock
                 }
                 catch { }
             }
+            if (Settings.CompanionEnabled || Settings.QuotaEnabled || _openQuotaDemo) SyncDesktopOverlay();
             CheckReminders(); // 启动即检查一次当天日程（带时间的到点后由 15s 定时器补发）
             SampleBackgroundAsync(); // 首次显示后立刻按"可见状态"重新采底色（不等 15s 定时器）
         }
@@ -548,6 +589,12 @@ namespace ChinaClock
             {
                 File.AppendAllText(Path.Combine(AgendaStore.DataDir, "reminder-log.txt"),
                     DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " [" + title + "] " + text.Replace("\n", " / ") + "\r\n");
+            }
+            catch { }
+            try
+            {
+                if (snoozable && _desktopOverlay != null && !_desktopOverlay.IsDisposed)
+                    _desktopOverlay.NotifyReminder();
             }
             catch { }
             try
@@ -1412,6 +1459,223 @@ namespace ChinaClock
             public Line(string t, Font f, Color c) { Text = t; Font = f; Color = c; }
         }
 
+        internal static DesktopOverlayLayout? ResolveOverlayLayout(bool companion, bool quota)
+        {
+            if (companion && quota) return DesktopOverlayLayout.Combined;
+            if (companion) return DesktopOverlayLayout.CompanionOnly;
+            if (quota) return DesktopOverlayLayout.QuotaOnly;
+            return null;
+        }
+
+        private DesktopOverlayLayout? DesiredOverlayLayout()
+        {
+            if (_openQuotaDemo && !_quotaDemoDismissed) return DesktopOverlayLayout.Combined;
+            return ResolveOverlayLayout(Settings.CompanionEnabled, Settings.QuotaEnabled);
+        }
+
+        private void SyncDesktopOverlay()
+        {
+            DesktopOverlayLayout? desired = DesiredOverlayLayout();
+            if (!desired.HasValue)
+            {
+                CloseDesktopOverlay();
+                DisposeQuotaService();
+                return;
+            }
+            DesktopOverlayLayout layout = desired.Value;
+            if (_desktopOverlay != null && !_desktopOverlay.IsDisposed)
+            {
+                if (_desktopOverlay.OverlayLayout == layout)
+                {
+                    try
+                    {
+                        _desktopOverlay.ApplySettings();
+                        return;
+                    }
+                    catch
+                    {
+                        // 应用设置可能遇到瞬时 GDI+ 异常：先原布局重建，只有重建失败才停用模块。
+                        CloseDesktopOverlay();
+                        if (_openQuotaDemo)
+                        {
+                            HandleOverlayFailure(layout != DesktopOverlayLayout.QuotaOnly, null);
+                            return;
+                        }
+                    }
+                }
+                else CloseDesktopOverlay();
+            }
+
+            bool needsQuota = layout != DesktopOverlayLayout.CompanionOnly;
+            if (!needsQuota) DisposeQuotaService();
+            else if (_quotaService == null)
+            {
+                try { _quotaService = new QuotaService(_openQuotaDemo); }
+                catch { HandleOverlayFailure(false, null); return; }
+            }
+
+            DesktopOverlayForm overlay = null;
+            try
+            {
+                overlay = new DesktopOverlayForm(layout, needsQuota ? _quotaService : null);
+                _desktopOverlay = overlay;
+                overlay.OpenCalendarRequested += delegate { TogglePanel(); };
+                overlay.CompanionSettingsRequested += delegate { ShowSettings(4); };
+                overlay.QuotaSettingsRequested += delegate { ShowSettings(5); };
+                overlay.DisableCompanionRequested += delegate { DisableOverlayModule(true); };
+                overlay.DisableQuotaRequested += delegate { DisableOverlayModule(false); };
+                overlay.FormClosed += delegate
+                {
+                    if (ReferenceEquals(_desktopOverlay, overlay)) _desktopOverlay = null;
+                    if (_replacingOverlay || IsDisposed || Disposing) return;
+                    if (_openQuotaDemo)
+                    {
+                        _quotaDemoDismissed = true;
+                        try { BeginInvoke((MethodInvoker)Close); }
+                        catch (InvalidOperationException) { }
+                    }
+                };
+                overlay.Show();
+                NoteOverlayCreated(layout);
+            }
+            catch { HandleOverlayFailure(layout != DesktopOverlayLayout.QuotaOnly, overlay); }
+        }
+
+        internal static bool OverlayFailureRecovered(DesktopOverlayLayout layout, bool companionDisabled, bool quotaDisabled)
+        {
+            return (layout != DesktopOverlayLayout.QuotaOnly && companionDisabled)
+                || (layout != DesktopOverlayLayout.CompanionOnly && quotaDisabled);
+        }
+
+        private void NoteOverlayCreated(DesktopOverlayLayout layout)
+        {
+            // 只有曾被自动停用的模块由用户重新启用并创建成功，才重新允许失败提示。
+            // 另一模块在级联恢复中创建成功不会重置标志，因此两个模块连续失败也只提示一次。
+            bool recovered = OverlayFailureRecovered(layout,
+                _companionDisabledByOverlayFailure, _quotaDisabledByOverlayFailure);
+            if (layout != DesktopOverlayLayout.QuotaOnly) _companionDisabledByOverlayFailure = false;
+            if (layout != DesktopOverlayLayout.CompanionOnly) _quotaDisabledByOverlayFailure = false;
+            if (recovered) _overlayFailureNotified = false;
+        }
+
+        private void HandleOverlayFailure(bool companion, DesktopOverlayForm overlay)
+        {
+            if (overlay != null)
+            {
+                _replacingOverlay = true;
+                try { overlay.Close(); }
+                catch { try { overlay.Dispose(); } catch { } }
+                finally { _replacingOverlay = false; }
+            }
+            if (ReferenceEquals(_desktopOverlay, overlay) || overlay == null) _desktopOverlay = null;
+            if (!companion) DisposeQuotaService();
+
+            if (_openQuotaDemo)
+            {
+                _quotaDemoDismissed = true;
+                NotifyOverlayFailure(companion);
+                try { BeginInvoke((MethodInvoker)Close); }
+                catch (InvalidOperationException) { }
+                return;
+            }
+            if (companion)
+            {
+                Settings.CompanionEnabled = false;
+                _companionDisabledByOverlayFailure = true;
+            }
+            else
+            {
+                Settings.QuotaEnabled = false;
+                _quotaDisabledByOverlayFailure = true;
+            }
+            Settings.Save();
+            NotifyOverlayFailure(companion);
+            // 组合布局中一个模块失败后，立即按剩余开关恢复另一个模块。
+            // 每次调用都会再停用一个模块，最多级联两次，不会形成停用循环。
+            SyncDesktopOverlay();
+        }
+
+        private void NotifyOverlayFailure(bool companion)
+        {
+            if (_overlayFailureNotified) return;
+            _overlayFailureNotified = true;
+            string module = companion ? "桌面伙伴" : "订阅额度";
+            try
+            {
+                MessageBox.Show(this, module + "初始化失败，已自动停用该模块。\n日历与时钟会继续正常运行；请检查自定义资源或额度来源后重新开启。",
+                    Brand.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            catch { }
+        }
+
+        private void CloseDesktopOverlay()
+        {
+            if (_desktopOverlay == null || _desktopOverlay.IsDisposed) { _desktopOverlay = null; return; }
+            _replacingOverlay = true;
+            try { _desktopOverlay.Close(); }
+            finally { _replacingOverlay = false; _desktopOverlay = null; }
+        }
+
+        private void DisableOverlayModule(bool companion)
+        {
+            if (_openQuotaDemo) { _quotaDemoDismissed = true; Close(); return; }
+            if (companion) Settings.CompanionEnabled = false;
+            else Settings.QuotaEnabled = false;
+            Settings.Save();
+            RefreshSettings();
+        }
+
+        private void DisposeQuotaService()
+        {
+            if (_quotaService == null) return;
+            _quotaService.Dispose();
+            _quotaService = null;
+        }
+
+        internal void RefreshQuota()
+        {
+            if (_quotaService != null && (Settings.QuotaEnabled || _openQuotaDemo)) _quotaService.Refresh();
+        }
+
+        internal void RestartQuotaRefresh()
+        {
+            if (_quotaService != null && (Settings.QuotaEnabled || _openQuotaDemo)) _quotaService.RestartRefresh();
+        }
+
+        internal string ReloadCompanionArt()
+        {
+            if (_desktopOverlay == null || _desktopOverlay.IsDisposed) return "自定义资源目录已就绪；开启桌面伙伴后会自动加载";
+            return _desktopOverlay.ReloadCompanionArt();
+        }
+
+        internal string QuotaStatusText()
+        {
+            if (_quotaService != null) return _quotaService.StatusText;
+            return Settings.QuotaEnabled ? "订阅额度正在初始化" : "订阅额度已停用 · 可预先勾选来源";
+        }
+
+        internal QuotaSourceInfo[] GetQuotaSources(out string error)
+        {
+            try
+            {
+                if (_quotaService != null) return _quotaService.GetAvailableSources(out error);
+                // 停用额度时只读本地 CC Switch 来源供预先配置，不创建网络查询或保留后台服务。
+                using (QuotaService discovery = new QuotaService(_openQuotaDemo))
+                    return discovery.GetAvailableSources(out error);
+            }
+            catch (Exception ex)
+            {
+                // 本地数据库损坏、组件缺失或清单异常不应阻塞整个设置页。
+                error = QuotaService.SafeError(ex);
+                return new QuotaSourceInfo[0];
+            }
+        }
+
+        internal bool QuotaIsRefreshing()
+        {
+            return _quotaService != null && _quotaService.IsRefreshing;
+        }
+
         // 设置窗保存后调用：重置缓存并立即刷新
         public void RefreshSettings()
         {
@@ -1425,6 +1689,9 @@ namespace ChinaClock
             else UpdateTime(DateTime.UtcNow);
             Invalidate();
             ReapplyHotkey(); // 热键开关即时生效
+            SyncDesktopOverlay();
+            if (_miCompanion != null) _miCompanion.Checked = Settings.CompanionEnabled;
+            if (_miQuota != null) _miQuota.Checked = Settings.QuotaEnabled;
             // 主题/强调色在面板构造时读取：面板开着时关掉重开一次立即生效（原"下次打开才生效"）
             if (_panel != null && !_panel.IsDisposed && _panel.Visible)
             {
@@ -1509,6 +1776,7 @@ namespace ChinaClock
         }
 
         private ToolStripMenuItem _miAutoStart;
+        private ToolStripMenuItem _miCompanion, _miQuota;
 
         private void BuildMenu()
         {
@@ -1517,6 +1785,30 @@ namespace ChinaClock
 
             var miPanel = new ToolStripMenuItem("打开日历面板");
             miPanel.Click += delegate { TogglePanel(); };
+
+            _miCompanion = new ToolStripMenuItem("桌面伙伴")
+            {
+                CheckOnClick = true,
+                Checked = Settings.CompanionEnabled
+            };
+            _miCompanion.Click += delegate
+            {
+                Settings.CompanionEnabled = _miCompanion.Checked;
+                Settings.Save();
+                RefreshSettings();
+            };
+
+            _miQuota = new ToolStripMenuItem("订阅额度")
+            {
+                CheckOnClick = true,
+                Checked = Settings.QuotaEnabled
+            };
+            _miQuota.Click += delegate
+            {
+                Settings.QuotaEnabled = _miQuota.Checked;
+                Settings.Save();
+                RefreshSettings();
+            };
 
             // A6：直跳 Windows 日期时间设置（ElevenClock 同款入口；设置窗「时钟」页也有同款行）
             var miTimeSettings = new ToolStripMenuItem("打开系统时间设置");
@@ -1535,6 +1827,8 @@ namespace ChinaClock
             var menu = new ContextMenuStrip();
             menu.Items.Add(miSettings);
             menu.Items.Add(miPanel);
+            menu.Items.Add(_miCompanion);
+            menu.Items.Add(_miQuota);
             menu.Items.Add(miTimeSettings);
             menu.Items.Add(_miAutoStart);
             menu.Items.Add(new ToolStripSeparator());
@@ -1543,7 +1837,12 @@ namespace ChinaClock
             ContextMenuStrip = menu;
             // 菜单弹出（右键/Shift+F10）前收掉悬停提示：tooltip 不会随弹层自动隐藏，
             // 会一直叠在菜单文字上（提示气泡与菜单互相遮挡）
-            menu.Opened += delegate { HideTip(); };
+            menu.Opened += delegate
+            {
+                HideTip();
+                _miCompanion.Checked = Settings.CompanionEnabled;
+                _miQuota.Checked = Settings.QuotaEnabled;
+            };
         }
 
         // ---- 开机自启（HKCU Run，无需管理员）----
@@ -1587,6 +1886,10 @@ namespace ChinaClock
             if (_hookReorder != IntPtr.Zero) UnhookWinEvent(_hookReorder);
             _hookProc = null;
             if (_panel != null && !_panel.IsDisposed) _panel.Close();
+            _replacingOverlay = true;
+            if (_desktopOverlay != null && !_desktopOverlay.IsDisposed) _desktopOverlay.Close();
+            _desktopOverlay = null;
+            DisposeQuotaService();
             if (_tip != null) _tip.Dispose();
             if (_icon != null) { _icon.Visible = false; _icon.Dispose(); }
             if (ContextMenuStrip != null) ContextMenuStrip.Dispose();

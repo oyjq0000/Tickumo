@@ -34,8 +34,13 @@ namespace ChinaClock
             }
         }
 
-        // 主时区的当前时间（时钟/面板/提醒统一入口）
-        public static DateTime Now { get { return TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Zone); } }
+        // 第一时区的当前时间及时刻换算入口：时钟、日程与额度共用，不依赖 Windows 系统时区。
+        public static DateTime Now { get { return ConvertFromUtc(DateTime.UtcNow); } }
+
+        public static DateTime ConvertFromUtc(DateTime utc)
+        {
+            return TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), Zone);
+        }
 
         // Z2：时区签名——Id/基准偏移/是否夏令时/当前偏移/半年后偏移，任一变化都算
         // "系统时区变了"（供 PollSystemZone 与 --selftest 的 ShouldSwitchZone 判定）
