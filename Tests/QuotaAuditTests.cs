@@ -1240,7 +1240,14 @@ namespace ChinaClock
                             && art.Duration((CompanionAction)action, frame) >= 50;
                     }
                 }
-                check("刻豆二十六个内置动作共 210 帧完整，且仅三组核心动作常驻", complete, "");
+                check("刻豆二十六个内置动作共 210 帧完整，启动时仅三组核心动作常驻", complete, "");
+                int idleDuration = 0, workingDuration = 0;
+                for (int frame = 0; frame < art.FrameCount(CompanionAction.Idle); frame++)
+                    idleDuration += art.Duration(CompanionAction.Idle, frame);
+                for (int frame = 0; frame < art.FrameCount(CompanionAction.Working); frame++)
+                    workingDuration += art.Duration(CompanionAction.Working, frame);
+                check("待机和工作循环缩短长停顿但保留完整眨眼节奏",
+                    idleDuration == 1900 && workingDuration == 1660, idleDuration + "/" + workingDuration);
 
                 Rectangle fit = CompanionArt.Fit(new Rectangle(10, 20, 120, 200),
                     CompanionArt.FrameWidth, CompanionArt.FrameHeight);
@@ -1306,6 +1313,13 @@ namespace ChinaClock
                     && playback.FrameIndex == 0, "");
                 playback.Sync(false, false, now);
                 check("额度恢复后回到待机动作", playback.Action == CompanionAction.Idle, "");
+                playback.Reset(now);
+                long idleDue = playback.NextAtUtcTicks;
+                long lateTicks = 30 * TimeSpan.TicksPerMillisecond;
+                playback.Advance(idleDue + lateTicks);
+                check("偶发 UI 延迟不会累积到后续动画帧",
+                    playback.FrameIndex == 1 && playback.NextAtUtcTicks ==
+                    idleDue + art.Duration(CompanionAction.Idle, 1) * TimeSpan.TicksPerMillisecond, "");
 
                 bool oneShots = true;
                 for (int action = 0; action < CompanionArt.ActionCount; action++)
@@ -1325,6 +1339,18 @@ namespace ChinaClock
                     oneShots &= playback.Action == CompanionAction.Idle;
                 }
                 check("二十一个内置单次动作完整播放，所有动作结束后回到待机", oneShots, "");
+            }
+            using (CompanionArt warmed = CompanionArt.Load(""))
+            {
+                warmed.Prewarm();
+                CompanionPlayback cachedPlayback = new CompanionPlayback(warmed);
+                long now = DateTime.UtcNow.Ticks;
+                cachedPlayback.PlayOnce(CompanionAction.Happy, now);
+                for (int frame = 0; frame < warmed.FrameCount(CompanionAction.Happy); frame++)
+                    cachedPlayback.Advance(cachedPlayback.NextAtUtcTicks);
+                check("全部动作可后台预热且单次播放结束后保留帧缓存",
+                    warmed.LoadedClipCount == CompanionArt.ActionCount
+                    && cachedPlayback.Action == CompanionAction.Idle, "");
             }
 
             ExternalCompanionTests(check);
@@ -1493,8 +1519,8 @@ namespace ChinaClock
                     check("拖动持续循环且提醒暂存后在松开时补播",
                         dragging && playback.Action == CompanionAction.Reminder, "");
                     playback.Advance(playback.NextAtUtcTicks);
-                    check("单次提醒结束后释放非核心动作并回到待机",
-                        playback.Action == CompanionAction.Idle && art.LoadedClipCount == 3, "");
+                    check("单次提醒结束后保留非核心动作缓存并回到待机",
+                        playback.Action == CompanionAction.Idle && art.LoadedClipCount == 5, "");
 
                     playback.SetSleeping(true, now);
                     bool sleeping = playback.Action == CompanionAction.Sleep && !playback.IsPlayingOnce;
@@ -1514,35 +1540,35 @@ namespace ChinaClock
                     playback.SetDragging(false, now);
                     latest &= playback.Action == CompanionAction.Sit;
                     playback.Reset(now);
-                    check("连续暂存只保留最新动作且重置释放拖动与暂存帧",
-                        latest && playback.Action == CompanionAction.Idle && art.LoadedClipCount == 3, "");
+                    check("连续暂存只保留最新动作且重置状态但不清空帧缓存",
+                        latest && playback.Action == CompanionAction.Idle && art.LoadedClipCount == 7, "");
                 }
 
                 DateTime created = new DateTime(2026, 12, 16, 12, 0, 0, DateTimeKind.Utc);
                 CompanionAmbientScheduler scheduler = new CompanionAmbientScheduler(created);
                 CompanionAction ambient;
-                bool early = scheduler.TryGetAmbient(created.AddMinutes(2),
+                bool early = scheduler.TryGetAmbient(created.AddSeconds(20),
                     delegate(CompanionAction action) { return true; }, out ambient);
-                bool lean = scheduler.TryGetAmbient(created.AddMinutes(4),
+                bool lean = scheduler.TryGetAmbient(created.AddSeconds(30),
                     delegate(CompanionAction action) { return action == CompanionAction.Lean; }, out ambient)
                     && ambient == CompanionAction.Lean;
-                bool cooling = scheduler.TryGetAmbient(created.AddMinutes(4).AddSeconds(1),
+                bool cooling = scheduler.TryGetAmbient(created.AddSeconds(31),
                     delegate(CompanionAction action) { return true; }, out ambient);
-                bool sit = scheduler.TryGetAmbient(created.AddMinutes(9),
+                bool sit = scheduler.TryGetAmbient(created.AddSeconds(105),
                     delegate(CompanionAction action) { return action == CompanionAction.Sit; }, out ambient)
                     && ambient == CompanionAction.Sit;
-                check("待机小动作按可用资源轮播且具有五分钟后冷却",
+                check("待机小动作按可用资源轮播且启动三十秒后出现、间隔七十五秒",
                     !early && lean && !cooling && sit, "");
                 bool peek = scheduler.TryPeek(created);
-                bool repeatedPeek = scheduler.TryPeek(created.AddMinutes(1));
-                bool nextPeek = scheduler.TryPeek(created.AddMinutes(3));
+                bool repeatedPeek = scheduler.TryPeek(created.AddSeconds(44));
+                bool nextPeek = scheduler.TryPeek(created.AddSeconds(45));
                 bool earlySleep = scheduler.ShouldSleep(new DateTime(2026, 12, 17, 1, 0, 0),
                     created.AddHours(1), created.AddHours(1).AddMinutes(-9));
                 bool sleep = scheduler.ShouldSleep(new DateTime(2026, 12, 17, 1, 0, 0),
                     created.AddHours(1), created.AddHours(1).AddMinutes(-10));
                 bool daySleep = scheduler.ShouldSleep(new DateTime(2026, 12, 17, 12, 0, 0),
                     created.AddHours(2), created.AddHours(1));
-                check("探头按三分钟冷却且睡眠只在零点到六点安静十分钟后进入",
+                check("探头按四十五秒冷却且睡眠只在零点到六点安静十分钟后进入",
                     peek && !repeatedPeek && nextPeek && !earlySleep && sleep && !daySleep, "");
             }
             finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }

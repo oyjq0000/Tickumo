@@ -189,6 +189,8 @@ namespace ChinaClock
             Render();
             _timer.Start();
             SyncAnimation();
+            if (HasCompanion)
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate { _art.Prewarm(); });
         }
 
         private bool HasWarning

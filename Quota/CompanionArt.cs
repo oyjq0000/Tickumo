@@ -68,6 +68,8 @@ namespace ChinaClock
         private string[][] _externalPaths;
         private readonly string _externalDirectory;
         private readonly Func<string, Stream> _resourceLoader;
+        private readonly object _sync = new object();
+        private bool _disposed;
 
         private CompanionArt(Bitmap[][] frames, int[][] durations, bool[] available,
             string externalDirectory, Func<string, Stream> resourceLoader)
@@ -91,11 +93,27 @@ namespace ChinaClock
         internal static int ActionCount { get { return Names.Length; } }
         internal int AvailableActionCount
         {
-            get { int count = 0; foreach (bool available in _available) if (available) count++; return count; }
+            get
+            {
+                lock (_sync)
+                {
+                    int count = 0;
+                    if (!_disposed) foreach (bool available in _available) if (available) count++;
+                    return count;
+                }
+            }
         }
         internal int LoadedClipCount
         {
-            get { int count = 0; foreach (Bitmap[] clip in _frames) if (clip != null) count++; return count; }
+            get
+            {
+                lock (_sync)
+                {
+                    int count = 0;
+                    if (!_disposed) foreach (Bitmap[] clip in _frames) if (clip != null) count++;
+                    return count;
+                }
+            }
         }
         internal int ExternalActionCount { get; private set; }
         internal int ExternalErrorCount { get; private set; }
@@ -179,21 +197,25 @@ namespace ChinaClock
 
         internal string ReloadExternal()
         {
-            CompanionArt replacement = Load(_externalDirectory, _resourceLoader);
-            Bitmap[][] oldFrames = _frames;
-            _frames = replacement._frames;
-            _durations = replacement._durations;
-            _available = replacement._available;
-            _builtInDurations = replacement._builtInDurations;
-            _builtInAvailable = replacement._builtInAvailable;
-            _externalOverrides = replacement._externalOverrides;
-            _externalPaths = replacement._externalPaths;
-            ExternalActionCount = replacement.ExternalActionCount;
-            ExternalErrorCount = replacement.ExternalErrorCount;
-            ExternalSkippedCount = replacement.ExternalSkippedCount;
-            replacement._frames = null;
-            DisposeFrames(oldFrames);
-            return ExternalSummary;
+            lock (_sync)
+            {
+                if (_disposed) throw new ObjectDisposedException("CompanionArt");
+                CompanionArt replacement = Load(_externalDirectory, _resourceLoader);
+                Bitmap[][] oldFrames = _frames;
+                _frames = replacement._frames;
+                _durations = replacement._durations;
+                _available = replacement._available;
+                _builtInDurations = replacement._builtInDurations;
+                _builtInAvailable = replacement._builtInAvailable;
+                _externalOverrides = replacement._externalOverrides;
+                _externalPaths = replacement._externalPaths;
+                ExternalActionCount = replacement.ExternalActionCount;
+                ExternalErrorCount = replacement.ExternalErrorCount;
+                ExternalSkippedCount = replacement.ExternalSkippedCount;
+                replacement._frames = null;
+                DisposeFrames(oldFrames);
+                return ExternalSummary;
+            }
         }
 
         internal static string EnsureExternalDirectory() { return EnsureExternalDirectory(DefaultExternalDirectory); }
@@ -406,77 +428,99 @@ namespace ChinaClock
         internal bool IsAvailable(CompanionAction action)
         {
             int index = (int)action;
-            return index >= 0 && index < _available.Length && _available[index];
+            return !_disposed && index >= 0 && index < _available.Length && _available[index];
         }
 
         internal bool UsesExternalOverride(CompanionAction action)
         {
             int index = (int)action;
-            return index >= 0 && index < _externalOverrides.Length && _externalOverrides[index];
+            return !_disposed && index >= 0 && index < _externalOverrides.Length && _externalOverrides[index];
         }
 
         internal bool TryLoad(CompanionAction action)
         {
-            int index = (int)action;
-            if (!IsAvailable(action)) return false;
-            if (_frames[index] != null) return true;
-            Bitmap[] loaded = null;
-            try
+            int actionIndex = (int)action;
+            Bitmap[][] cachedFrames = _frames;
+            // 已缓存帧不进入加载锁；后台解码其他动作时，UI 仍能持续读取当前动画。
+            if (!_disposed && cachedFrames != null && actionIndex >= 0 && actionIndex < cachedFrames.Length
+                && cachedFrames[actionIndex] != null) return true;
+            lock (_sync)
             {
-                int count = _durations[index].Length;
-                loaded = new Bitmap[count];
-                if (_externalOverrides[index])
+                int index = (int)action;
+                if (_disposed || !IsAvailable(action)) return false;
+                if (_frames[index] != null) return true;
+                Bitmap[] loaded = null;
+                try
                 {
-                    if (_externalPaths[index] == null || _externalPaths[index].Length != count)
-                        throw new InvalidDataException();
-                    for (int frame = 0; frame < count; frame++)
-                        loaded[frame] = LoadExternalFrame(_externalPaths[index][frame]);
-                }
-                else
-                {
-                    string resource = "ChinaClock.Companion." + Names[index] + ".png";
-                    using (Stream stream = _resourceLoader(resource))
+                    int count = _durations[index].Length;
+                    loaded = new Bitmap[count];
+                    if (_externalOverrides[index])
                     {
-                        if (stream == null) throw new InvalidDataException();
-                        using (Bitmap strip = new Bitmap(stream))
+                        if (_externalPaths[index] == null || _externalPaths[index].Length != count)
+                            throw new InvalidDataException();
+                        for (int frame = 0; frame < count; frame++)
+                            loaded[frame] = LoadExternalFrame(_externalPaths[index][frame]);
+                    }
+                    else
+                    {
+                        string resource = "ChinaClock.Companion." + Names[index] + ".png";
+                        using (Stream stream = _resourceLoader(resource))
                         {
-                            if (strip.Height != FrameHeight || strip.Width != FrameWidth * count)
-                                throw new InvalidDataException();
-                            for (int frame = 0; frame < count; frame++)
-                                loaded[frame] = strip.Clone(new Rectangle(frame * FrameWidth, 0,
-                                    FrameWidth, FrameHeight), PixelFormat.Format32bppPArgb);
+                            if (stream == null) throw new InvalidDataException();
+                            using (Bitmap strip = new Bitmap(stream))
+                            {
+                                if (strip.Height != FrameHeight || strip.Width != FrameWidth * count)
+                                    throw new InvalidDataException();
+                                for (int frame = 0; frame < count; frame++)
+                                    loaded[frame] = strip.Clone(new Rectangle(frame * FrameWidth, 0,
+                                        FrameWidth, FrameHeight), PixelFormat.Format32bppPArgb);
+                            }
                         }
                     }
+                    _frames[index] = loaded;
+                    return true;
                 }
-                _frames[index] = loaded;
-                return true;
-            }
-            catch
-            {
-                if (loaded != null) foreach (Bitmap image in loaded) if (image != null) image.Dispose();
-                if (_externalOverrides[index])
+                catch
                 {
-                    // 首次完整解码仍可能发现像素级问题；释放半成品并恢复该动作的内置基线。
-                    _externalOverrides[index] = false;
-                    _externalPaths[index] = null;
-                    if (ExternalActionCount > 0) ExternalActionCount--;
-                    ExternalErrorCount++;
-                    _durations[index] = _builtInDurations[index];
-                    _available[index] = _builtInAvailable[index];
-                    if (_available[index]) return TryLoad(action);
+                    if (loaded != null) foreach (Bitmap image in loaded) if (image != null) image.Dispose();
+                    if (_externalOverrides[index])
+                    {
+                        // 首次完整解码仍可能发现像素级问题；释放半成品并恢复该动作的内置基线。
+                        _externalOverrides[index] = false;
+                        _externalPaths[index] = null;
+                        if (ExternalActionCount > 0) ExternalActionCount--;
+                        ExternalErrorCount++;
+                        _durations[index] = _builtInDurations[index];
+                        _available[index] = _builtInAvailable[index];
+                        if (_available[index]) return TryLoad(action);
+                        return false;
+                    }
+                    _available[index] = false;
                     return false;
                 }
-                _available[index] = false;
-                return false;
             }
         }
 
         internal void Release(CompanionAction action)
         {
-            int index = (int)action;
-            if (IsResident(action) || index < 0 || index >= _frames.Length || _frames[index] == null) return;
-            foreach (Bitmap image in _frames[index]) if (image != null) image.Dispose();
-            _frames[index] = null;
+            lock (_sync)
+            {
+                int index = (int)action;
+                if (_disposed || IsResident(action) || index < 0 || index >= _frames.Length || _frames[index] == null) return;
+                foreach (Bitmap image in _frames[index]) if (image != null) image.Dispose();
+                _frames[index] = null;
+            }
+        }
+
+        // 后台逐组解码；播放过程中不再释放，避免下一次互动再次阻塞 UI 线程。
+        // 210 个内置工作帧约占 79 MiB 像素内存，换取所有动作切换时零解码停顿。
+        internal void Prewarm()
+        {
+            for (int action = 0; action < Names.Length; action++)
+            {
+                if (_disposed) return;
+                TryLoad((CompanionAction)action);
+            }
         }
 
         private void ReleaseNonResident()
@@ -484,7 +528,10 @@ namespace ChinaClock
             for (int action = 0; action < Names.Length; action++) Release((CompanionAction)action);
         }
 
-        internal int FrameCount(CompanionAction action) { return TryLoad(action) ? _frames[(int)action].Length : 0; }
+        internal int FrameCount(CompanionAction action)
+        {
+            return TryLoad(action) ? _frames[(int)action].Length : 0;
+        }
         internal int Duration(CompanionAction action, int frame)
         {
             if (!TryLoad(action)) throw new InvalidDataException("Companion action is unavailable: " + action);
@@ -517,7 +564,16 @@ namespace ChinaClock
             }
         }
 
-        public void Dispose() { DisposeFrames(_frames); _frames = null; }
+        public void Dispose()
+        {
+            lock (_sync)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                DisposeFrames(_frames);
+                _frames = null;
+            }
+        }
     }
 
     // 纯状态机：刷新优先；单次互动结束后回落到当前警告或待机。
@@ -554,7 +610,6 @@ namespace ChinaClock
             if (!_art.TryLoad(action)) return false;
             if (_dragging)
             {
-                if (_pendingOnce.HasValue && _pendingOnce.Value != action) _art.Release(_pendingOnce.Value);
                 _pendingOnce = action;
                 return true;
             }
@@ -617,6 +672,7 @@ namespace ChinaClock
         internal bool Advance(long nowTicks)
         {
             if (nowTicks < NextAtUtcTicks) return false;
+            long frameDueTicks = NextAtUtcTicks;
             if (IsPlayingOnce && FrameIndex == _art.FrameCount(Action) - 1)
             {
                 SetAction(RestingAction(), nowTicks);
@@ -626,15 +682,25 @@ namespace ChinaClock
             {
                 // 末帧休息后重新播放，让低额度状态仍有生命感；长停驻期间不制造无效重绘。
                 FrameIndex = 0;
-                NextAtUtcTicks = nowTicks + _art.Duration(Action, 0) * TimeSpan.TicksPerMillisecond;
+                NextAtUtcTicks = StableNextAt(frameDueTicks, nowTicks, _art.Duration(Action, 0));
                 return true;
             }
             FrameIndex = (FrameIndex + 1) % _art.FrameCount(Action);
             long duration = _art.Duration(Action, FrameIndex);
             if (Action == CompanionAction.Warning && FrameIndex == _art.FrameCount(Action) - 1)
                 duration = Math.Max(duration, WarningRestMs);
-            NextAtUtcTicks = nowTicks + duration * TimeSpan.TicksPerMillisecond;
+            // 以原计划时间而不是迟到的 Tick 时间排下一帧，避免 UI 偶发卡顿时误差逐帧累积。
+            NextAtUtcTicks = StableNextAt(frameDueTicks, nowTicks, (int)duration);
             return true;
+        }
+
+        private static long StableNextAt(long frameDueTicks, long nowTicks, int durationMs)
+        {
+            long durationTicks = durationMs * TimeSpan.TicksPerMillisecond;
+            long next = frameDueTicks + durationTicks;
+            // 系统休眠或长时间阻塞后不强追整段历史帧，从当前帧重新建立节奏。
+            if (nowTicks - next > TimeSpan.TicksPerSecond) next = nowTicks + durationTicks;
+            return next;
         }
 
         internal int NextDelay(long nowTicks)
@@ -646,7 +712,6 @@ namespace ChinaClock
         internal void Reset(long nowTicks)
         {
             _dragging = _sleeping = false;
-            if (_pendingOnce.HasValue) _art.Release(_pendingOnce.Value);
             _pendingOnce = null;
             SetAction(CompanionAction.Idle, nowTicks);
         }
@@ -664,11 +729,9 @@ namespace ChinaClock
         {
             if (!_art.TryLoad(action)) action = CompanionAction.Idle;
             if (!_art.TryLoad(CompanionAction.Idle)) throw new InvalidDataException("Required companion idle is unavailable.");
-            CompanionAction previous = Action;
             Action = action;
             FrameIndex = 0;
             NextAtUtcTicks = nowTicks + _art.Duration(action, 0) * TimeSpan.TicksPerMillisecond;
-            if (previous != action) _art.Release(previous);
         }
     }
 
@@ -710,7 +773,8 @@ namespace ChinaClock
         internal CompanionAmbientScheduler(DateTime utcNow)
         {
             _createdUtc = utcNow;
-            _nextAmbientUtc = utcNow.AddMinutes(4);
+            // 让人物在启动后不久就表现出生命力，之后仍以低频率穿插小动作。
+            _nextAmbientUtc = utcNow.AddSeconds(30);
         }
 
         internal bool TryGetAmbient(DateTime utcNow, Func<CompanionAction, bool> available,
@@ -724,7 +788,7 @@ namespace ChinaClock
                 _nextAmbientIndex = (_nextAmbientIndex + 1) % AmbientActions.Length;
                 if (!available(candidate)) continue;
                 action = candidate;
-                _nextAmbientUtc = utcNow.AddMinutes(5);
+                _nextAmbientUtc = utcNow.AddSeconds(75);
                 return true;
             }
             _nextAmbientUtc = utcNow.AddMinutes(1);
@@ -733,7 +797,7 @@ namespace ChinaClock
 
         internal bool TryPeek(DateTime utcNow)
         {
-            if (_lastPeekUtc != DateTime.MinValue && utcNow - _lastPeekUtc < TimeSpan.FromMinutes(3)) return false;
+            if (_lastPeekUtc != DateTime.MinValue && utcNow - _lastPeekUtc < TimeSpan.FromSeconds(45)) return false;
             _lastPeekUtc = utcNow;
             return true;
         }
