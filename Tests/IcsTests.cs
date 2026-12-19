@@ -29,6 +29,12 @@ namespace ChinaClock
                 check("ICS 多 UID、折行、转义和 UTC 跨日", parsed.Name == "课程,日历" && parsed.Items.Count == 2
                     && parsed.Items[0].Text == "跨时区" && parsed.Items[0].Time == "00:30" && parsed.Items[0].Date.Day == 17, "");
                 check("ICS 全天结束日不计入行程", parsed.Items[1].EndDate.Day == 23 && parsed.Items[1].Time == null, "");
+                var eastern = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
+                var overlap = new DateTime(2026, 11, 1);
+                var repeated = ICalendar.ReadFeed(Calendar(Event("fall", "DTSTART:20261101T063000Z\r\nSUMMARY:第二次一点半")),
+                    eastern, overlap, overlap.AddDays(1)).Items.Single().Copy(overlap);
+                string tip = AgendaView.FormatTip(new[] { repeated }, new DateTime(2026, 11, 1, 6, 15, 0, DateTimeKind.Utc), eastern, 1);
+                check("ICS 夏令时回拨后仍按真实起点计算倒计时", tip.Contains("01:30") && tip.Contains("15 分钟后"), tip);
                 var today = new DateTime(2026, 12, 22);
                 var preview = new IcsView(Calendar(two + Event("newyear", "DTSTART;VALUE=DATE:20270101")), zone, today);
                 var upcoming = preview.Upcoming().ToList();

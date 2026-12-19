@@ -13,7 +13,7 @@ namespace ChinaClock
     internal sealed class PanelPalette
     {
         public bool Dark;
-        public Color Back, Border, Text, Sub, Red, Blue, Good, Accent, Dim, DimSub, SubLunar,
+        public Color Back, Border, WindowBorder, Text, Sub, Red, Blue, Good, Accent, Dim, DimSub, SubLunar,
             SelBg, Hover, BtnBg, BtnHot, RestBg, RestFg, WorkBg, WorkFg, Dot;
 
         public static PanelPalette Load()
@@ -69,6 +69,8 @@ namespace ChinaClock
                 p.WorkFg = Color.FromArgb(238, 168, 84);
                 p.Dot = Color.FromArgb(238, 168, 84);
             }
+            // 同色背景上仍能辨认窗体边缘，控件和分隔线继续使用较浅的 Border。
+            p.WindowBorder = Blend(p.Back, p.Text, 0.30f);
             p.SelBg = Blend(p.Back, p.Accent, dark ? 0.32f : 0.14f);
             return p;
         }
@@ -107,6 +109,21 @@ namespace ChinaClock
     // 公共自绘小工具：圆角路径（原 CalendarPanel / AgendaEditor / RoundButton 三处重复实现，收敛到一处）
     internal static class UiDraw
     {
+        // RoundedPath 的右、下直线位于 Right-1 和 Bottom-1，正好用于单像素描边。
+        // 窗口 Region 不含右端点和下端点，裁剪范围须额外包含最后一列和一行。
+        public static Region WindowRegion(Rectangle bounds, int radius)
+        {
+            bounds.Width++;
+            bounds.Height++;
+            using (var path = RoundedPath(bounds, radius)) return new Region(path);
+        }
+
+        public static void DrawWindowBorder(Graphics g, Rectangle bounds, int radius, PanelPalette colors)
+        {
+            using (var path = RoundedPath(bounds, radius))
+            using (var pen = new Pen(colors.WindowBorder)) g.DrawPath(pen, path);
+        }
+
         public static GraphicsPath RoundedPath(Rectangle r, int rad)
         {
             var p = new GraphicsPath();

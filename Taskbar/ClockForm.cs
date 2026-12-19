@@ -54,6 +54,7 @@ namespace ChinaClock
         private bool _lightTaskbar = true;
         private string _timeText = "", _dateText = "", _tzText = "";
         private long _lastStamp = -1, _lastTipMinute = -1;
+        private long _tipAgendaRevision = -1;
         private string _timeCore = "", _weekText = ""; // C1：纯时间 / 星期（"  星期X"）。Inline 形态仍拼成 _timeText；Stacked/NoWeek 分行绘制
         private bool _hideDate, _hideTz; // 侧边窄栏放不下的行（F1 宽度自适应；本机时间不上任务栏，见 F2）
         private float _fontScale = 1f, _fontScaleCache = -1f;       // 窄栏时间行缩字号
@@ -128,10 +129,7 @@ namespace ChinaClock
             _reminders = new ReminderSchedule(AgendaStore.ReadReminderOccurrences, AgendaStore.AdvanceDue,
                 delegate(string title, string text) { ShowReminder(title, text, true); });
             CalDavSync.Initialize();
-            CalDavSync.ApplyUi = delegate
-            {
-                if (_panel != null && !_panel.IsDisposed) _panel.RefreshAgenda();
-            };
+            CalDavSync.ApplyUi = RefreshSubscriptions;
             // 飞书同步（B10）UI 钩子：气泡走 ShowReminder（自动记录通知日志），
             // 日程变更后重载缓存并刷新面板（面板开着时重开一次即生效）
             FeishuSync.Notify = delegate(string title, string text) { ShowReminder(title, text); };
@@ -1391,10 +1389,12 @@ namespace ChinaClock
         {
             long minute = utc.Ticks / TimeSpan.TicksPerMinute;
             CalendarData.DayInfo di = CalendarData.Get(now);
-            if (minute == _lastTipMinute && ReferenceEquals(di, _tipDayInfo)) return;
+            long revision = AgendaStore.Revision;
+            if (minute == _lastTipMinute && revision == _tipAgendaRevision && ReferenceEquals(di, _tipDayInfo)) return;
+            _tipAgendaRevision = revision;
             _lastTipMinute = minute;
             _tipDayInfo = di;
-            string text = BuildTipText(now, di);
+            string text = BuildTipText(now, di, utc);
             if (text == _lastTipText) return;
             _lastTipText = text;
             _tip.SetToolTip(this, text);
@@ -1407,10 +1407,12 @@ namespace ChinaClock
             if (_tip != null) _tip.Hide(this);
         }
 
-        private string BuildTipText(DateTime now, CalendarData.DayInfo di)
+        private string BuildTipText(DateTime now, CalendarData.DayInfo di, DateTime utc)
         {
             List<string> lines = new List<string>();
             lines.Add(now.ToString("yyyy年M月d日 ") + Weekdays[(int)now.DayOfWeek]);
+            string next = AgendaView.NextTip(now, utc, Settings.NextAgendaTip);
+            if (next.Length > 0) lines.Add(next);
             string info = "农历 " + di.LunarFullText + " · " + di.GanZhiYear + di.Animal + "年 · "
                 + di.GanZhiMonth + "月 · " + di.GanZhiDay + "日";
             if (di.Badge != null) info += "　" + di.Badge;
@@ -1718,6 +1720,7 @@ namespace ChinaClock
 
         private void RefreshSubscriptions()
         {
+            _lastTipMinute = -1;
             if (_panel != null && !_panel.IsDisposed) _panel.RefreshAgenda();
         }
 
@@ -1736,14 +1739,11 @@ namespace ChinaClock
             Invalidate();
             ReapplyHotkey(); // 热键开关即时生效
             SyncDesktopOverlay();
-            if (_miCompanion != null) _miCompanion.Checked = Settings.CompanionEnabled;
-            if (_miQuota != null) _miQuota.Checked = Settings.QuotaEnabled;
             // 主题/强调色在面板构造时读取：面板开着时关掉重开一次立即生效（原"下次打开才生效"）
             if (_panel != null && !_panel.IsDisposed && _panel.Visible)
             {
                 _panel.Close();
-                _panelClosedAt = DateTime.MinValue; // 绕过 600ms 防抖，允许立即重开
-                TogglePanel();
+                OpenPanel();
             }
         }
 
@@ -1787,19 +1787,13 @@ namespace ChinaClock
             }
         }
 
-        // 中键/快捷新建日程：面板未开先开，再弹当天的日程编辑窗
         private void QuickNewAgenda()
         {
-            if (_panel == null || _panel.IsDisposed || !_panel.Visible)
-            {
-                _lastToggle = DateTime.Now;
-                TogglePanel();
-            }
-            if (_panel != null && !_panel.IsDisposed && _panel.Visible)
-                _panel.OpenAgenda(MainClock.Now.Date);
+            _lastToggle = DateTime.Now;
+            OpenPanel();
+            _panel.OpenNewAgenda();
         }
 
-        // 左键 = 打开/关闭日历面板
         private void TogglePanel()
         {
             if (_panel != null && !_panel.IsDisposed && _panel.Visible)
@@ -1807,90 +1801,32 @@ namespace ChinaClock
                 _panel.Close();
                 return;
             }
-            // 点击时钟的瞬间，面板可能先因"失焦自动关闭"关掉、随后本点击又把它
-            // 重新打开，导致看起来永远关不掉；忽略紧随关闭之后的这次点击。
+            // 单击时钟可能先触发面板失焦关闭，避免同一次点击立即重开。
             if ((DateTime.Now - _panelClosedAt).TotalMilliseconds < 600) return;
-            HideTip(); // 面板盖住时钟上方区域，先收掉悬停提示避免叠在面板上
-            Settings.Load();
-            _panel = new CalendarPanel();
-            _panel.FormClosed += delegate { _panelClosedAt = DateTime.Now; };
-            _panel.Show();
+            OpenPanel();
+        }
+
+        // 右键菜单明确要求打开时，不受左键开关和 600ms 防抖影响。
+        private void OpenPanel()
+        {
+            HideTip();
+            if (_panel == null || _panel.IsDisposed)
+            {
+                Settings.Load();
+                _panel = new CalendarPanel();
+                _panel.FormClosed += delegate { _panelClosedAt = DateTime.Now; };
+            }
+            if (!_panel.Visible) _panel.Show();
             _panel.Activate();
-            // 时钟本体是"不抢焦点"窗口（WS_EX_NOACTIVATE），点它不会改变前台焦点，
-            // 面板的 Activate 可能被系统拒绝 → 面板开着但没有键盘焦点，滚轮翻月/Esc
-            // 全部失效。这里显式把前台焦点交给面板（与系统日历 Win+N 弹出行为一致）。
+            // 时钟本体不抢焦点，主动交给面板以支持滚轮和 Esc。
             SetForegroundWindow(_panel.Handle);
         }
 
-        private ToolStripMenuItem _miAutoStart;
-        private ToolStripMenuItem _miCompanion, _miQuota;
-
         private void BuildMenu()
         {
-            var miSettings = new ToolStripMenuItem("设置…");
-            miSettings.Click += delegate { ShowSettings(); };
-
-            var miPanel = new ToolStripMenuItem("打开日历面板");
-            miPanel.Click += delegate { TogglePanel(); };
-
-            _miCompanion = new ToolStripMenuItem("桌面伙伴")
-            {
-                CheckOnClick = true,
-                Checked = Settings.CompanionEnabled
-            };
-            _miCompanion.Click += delegate
-            {
-                Settings.CompanionEnabled = _miCompanion.Checked;
-                Settings.Save();
-                RefreshSettings();
-            };
-
-            _miQuota = new ToolStripMenuItem("订阅额度")
-            {
-                CheckOnClick = true,
-                Checked = Settings.QuotaEnabled
-            };
-            _miQuota.Click += delegate
-            {
-                Settings.QuotaEnabled = _miQuota.Checked;
-                Settings.Save();
-                RefreshSettings();
-            };
-
-            // A6：直跳 Windows 日期时间设置（ElevenClock 同款入口；设置窗「时钟」页也有同款行）
-            var miTimeSettings = new ToolStripMenuItem("打开系统时间设置");
-            miTimeSettings.Click += delegate
-            {
-                try { Process.Start("ms-settings:dateandtime"); }
-                catch { try { Process.Start("control", "timedate.cpl"); } catch { } }
-            };
-
-            _miAutoStart = new ToolStripMenuItem("开机自启") { CheckOnClick = true, Checked = IsAutoStart() };
-            _miAutoStart.Click += delegate { SetAutoStart(_miAutoStart.Checked); };
-
-            var miExit = new ToolStripMenuItem("退出（恢复系统时钟）");
-            miExit.Click += delegate { Close(); };
-
-            var menu = new ContextMenuStrip();
-            menu.Items.Add(miSettings);
-            menu.Items.Add(miPanel);
-            menu.Items.Add(_miCompanion);
-            menu.Items.Add(_miQuota);
-            menu.Items.Add("Windows 通知中心", null, delegate { OpenNotifications(); });
-            menu.Items.Add(miTimeSettings);
-            menu.Items.Add(_miAutoStart);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(miExit);
-            // 精简：节假日配置与日程管理在设置窗（结构化弹窗编辑），重新校准位置在设置窗「时钟」页
+            var menu = new ClockMenu(OpenPanel, QuickNewAgenda, ShowSettings, Close);
+            menu.Opening += delegate { HideTip(); };
             ContextMenuStrip = menu;
-            // 菜单弹出（右键/Shift+F10）前收掉悬停提示：tooltip 不会随弹层自动隐藏，
-            // 会一直叠在菜单文字上（提示气泡与菜单互相遮挡）
-            menu.Opened += delegate
-            {
-                HideTip();
-                _miCompanion.Checked = Settings.CompanionEnabled;
-                _miQuota.Checked = Settings.QuotaEnabled;
-            };
         }
 
         // ---- 开机自启（HKCU Run，无需管理员）----

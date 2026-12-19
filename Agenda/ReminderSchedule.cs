@@ -178,7 +178,7 @@ namespace ChinaClock
             return true;
         }
 
-        private static bool TryStartUtc(DateTime date, string time, TimeZoneInfo zone, out DateTime start)
+        internal static bool TryStartUtc(DateTime date, string time, TimeZoneInfo zone, out DateTime start)
         {
             start = DateTime.MinValue;
             DateTime parsed;

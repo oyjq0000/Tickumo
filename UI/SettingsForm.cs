@@ -51,7 +51,7 @@ namespace ChinaClock
         private Timer _quotaStatusTimer;
         private Label _quotaStatusLabel;
         private RoundButton _quotaRefreshButton;
-        private ComboBox _cboTz, _cboMainTz, _cboClickL, _cboClickM, _cboAdv;
+        private ComboBox _cboTz, _cboMainTz, _cboClickL, _cboClickM, _cboAdv, _cboNextAgenda;
         private ComboBox _cboCalendarWheel;
         private TrackBar _calendarFontSlider;
         private Label _calendarFontValue;
@@ -165,9 +165,7 @@ namespace ChinaClock
             P = PanelPalette.Load();
             BackColor = P.Back;
             MakeFonts();
-            // Region 覆盖整窗（含最后一列像素），避免右/下边缘透出桌面底色
-            using (GraphicsPath p = UiDraw.RoundedPath(new Rectangle(0, 0, w, h), Scale(10)))
-                Region = new Region(p);
+            Region = UiDraw.WindowRegion(ClientRectangle, Scale(10));
 
             // 设置窗弹出在时钟所在的屏幕（副屏任务栏 → 副屏设置窗）
             Screen scr = _clock != null && !_clock.IsDisposed && !_clock.Bounds.IsEmpty
@@ -180,8 +178,8 @@ namespace ChinaClock
 
             // 左侧分类导航（自绘：选中 SelBg+强调色，悬停 Hover；双缓冲防悬停闪烁）
             _nav = new DbPanel();
-            _nav.Location = new Point(0, _headH);
-            _nav.Size = new Size(_navW, h - _headH);
+            // 外框和分隔线由窗体绘制，子控件避开两侧的 1 像素描边及底部圆角。
+            _nav.Bounds = Rectangle.FromLTRB(1, _headH, _navW - 1, h - Scale(10));
             _nav.BackColor = P.Back;
             _nav.Cursor = Cursors.Hand;
             _nav.Paint += NavPaint;
@@ -278,8 +276,6 @@ namespace ChinaClock
                 TextRenderer.DrawText(g, NavItems[i], _fNav, r, i == _page ? P.Accent : P.Text,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             }
-            using (Pen pen = new Pen(P.Border))
-                g.DrawLine(pen, _nav.Width - 1, 0, _nav.Width - 1, _nav.Height);
         }
 
         // ---------- 页面构建 ----------
@@ -308,9 +304,8 @@ namespace ChinaClock
             _quotaStatusLabel = null;
             _quotaRefreshButton = null;
             _content = new DbPanel();
-            // 顶部分隔线由窗体绘制，滚动区域从下一像素开始。
-            _content.Location = new Point(_navW + 1, _headH + 1);
-            _content.Size = new Size(ClientSize.Width - _navW - 1, ClientSize.Height - _headH - 1);
+            // 让原生滚动条也保持在外框内，滚动或切页时不擦除边线。
+            _content.Bounds = Rectangle.FromLTRB(_navW + 1, _headH + 1, ClientSize.Width - 1, _nav.Bottom);
             _content.AutoScroll = true;
             _content.BackColor = P.Back;
             Controls.Add(_content);
@@ -326,9 +321,9 @@ namespace ChinaClock
                 case 5: BuildQuota(); break;
                 case 6: BuildData(); break;
             }
-            // 尾部留白（撑出滚动余量）
+            // 尾部 8px 留白加窗体底部的 10px 圆角，保持原有的滚动余量。
             Label tail = new Label();
-            tail.Size = new Size(1, Scale(18));
+            tail.Size = new Size(1, Scale(8));
             tail.Location = new Point(0, _rowY);
             tail.BackColor = P.Back;
             _content.Controls.Add(tail);
@@ -792,6 +787,10 @@ namespace ChinaClock
             AddRow("左键单击时钟", "点击任务栏时钟执行的动作", _cboClickL, false);
             _cboClickM = NewCombo(Scale(160), ClampAction(Settings.ClickActionMiddle, 1), ClickActions);
             AddRow("中键单击时钟", "中键点击任务栏时钟执行的动作", _cboClickM, false);
+            _cboNextAgenda = NewCombo(Scale(160), Settings.NextAgendaTip,
+                new[] { "不显示", "仅显示时间", "显示时间和标题" });
+            _cboNextAgenda.AccessibleName = "悬停显示下一项日程";
+            AddRow("下一项日程", "悬停任务栏时钟时显示今天的下一项安排和倒计时", _cboNextAgenda, false);
             _cboAdv = NewCombo(Scale(160), AdvIndex(), AdvLabels());
             AddRow("日程提醒提前", "日程开始前弹出气泡提醒的提前量", _cboAdv, false);
             _cbHotkey = NewCheck(Settings.HotkeyEnabled);
@@ -1386,6 +1385,7 @@ namespace ChinaClock
                     if (_cboClickL.SelectedIndex >= 0) Settings.ClickActionLeft = _cboClickL.SelectedIndex;
                     if (_cboClickM.SelectedIndex >= 0) Settings.ClickActionMiddle = _cboClickM.SelectedIndex;
                     if (_cboAdv.SelectedIndex >= 0) Settings.RemindAdvanceMinutes = _advOptions[_cboAdv.SelectedIndex];
+                    if (_cboNextAgenda.SelectedIndex >= 0) Settings.NextAgendaTip = _cboNextAgenda.SelectedIndex;
                     Settings.HotkeyEnabled = _cbHotkey.Checked;
                     break;
                 case 3:
@@ -1465,11 +1465,12 @@ namespace ChinaClock
             base.OnPaint(e);
             Graphics g = e.Graphics;
             using (SolidBrush border = new SolidBrush(P.Border))
+            {
+                g.FillRectangle(border, _navW - 1, _headH, 1, ClientSize.Height - _headH - 1);
                 g.FillRectangle(border, _navW, _headH, ClientSize.Width - _navW - 1, 1);
+            }
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (GraphicsPath p = UiDraw.RoundedPath(new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1), Scale(10)))
-            using (Pen pen = new Pen(P.Border))
-                g.DrawPath(pen, p);
+            UiDraw.DrawWindowBorder(g, ClientRectangle, Scale(10), P);
             TextRenderer.DrawText(g, Brand.DisplayName + " · 设置", _fHeader,
                 new Rectangle(Scale(20), 0, _navW - Scale(40), _headH), P.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);

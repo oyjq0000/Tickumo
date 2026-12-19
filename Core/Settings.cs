@@ -35,6 +35,7 @@ namespace ChinaClock
         public static int ClickActionLeft = 0;       // 时钟左键单击：0=日历面板 1=设置 2=新建日程 3=无 4=通知中心
         public static int ClickActionMiddle = 1;     // 中键：0=日历面板 1=设置 2=新建日程 3=无 4=通知中心
         public static int RemindAdvanceMinutes = 0;  // 日程到点提醒提前量（分钟，0=到点才提醒）
+        public static int NextAgendaTip = 1; // 0=关闭 1=仅时间 2=时间和标题
         public static bool HotkeyEnabled = true;     // 全局热键 Ctrl+Alt+C 开/关日历面板
         private static int PanelX = -1, PanelY = -1;
         private static bool? _panelPositionSaved;
@@ -110,6 +111,7 @@ namespace ChinaClock
 
         private static void LoadMissingFile()
         {
+            NextAgendaTip = 1;
             ClockFontSize = 0;
             CalendarWheelByMonth = true;
             CalendarFontSize = 0;
@@ -123,6 +125,7 @@ namespace ChinaClock
 
         internal static void LoadLines(IEnumerable<string> lines)
         {
+            NextAgendaTip = 1;
             ClockFontSize = 0;
             CalendarWheelByMonth = true;
             CalendarFontSize = 0;
@@ -203,6 +206,10 @@ namespace ChinaClock
                 case "ClickActionLeft": ClickActionLeft = GetInt(v, ClickActionLeft); break;
                 case "ClickActionMiddle": ClickActionMiddle = GetInt(v, ClickActionMiddle); break;
                 case "RemindAdvanceMinutes": RemindAdvanceMinutes = GetInt(v, RemindAdvanceMinutes); break;
+                case "NextAgendaTip":
+                    int tip = GetInt(v, 1);
+                    NextAgendaTip = tip >= 0 && tip <= 2 ? tip : 1;
+                    break;
                 case "HotkeyEnabled": HotkeyEnabled = GetBool(v, HotkeyEnabled); break;
                 case "PanelX": PanelX = GetInt(v, PanelX); break;
                 case "PanelY": PanelY = GetInt(v, PanelY); break;
@@ -302,6 +309,7 @@ namespace ChinaClock
                 lines.Add("ClickActionLeft=" + ClickActionLeft);
                 lines.Add("ClickActionMiddle=" + ClickActionMiddle);
                 lines.Add("RemindAdvanceMinutes=" + RemindAdvanceMinutes);
+                lines.Add("NextAgendaTip=" + NextAgendaTip);
                 lines.Add("HotkeyEnabled=" + HotkeyEnabled);
                 lines.Add("PanelX=" + PanelX);
                 lines.Add("PanelY=" + PanelY);
@@ -367,6 +375,7 @@ namespace ChinaClock
             ClickActionLeft = 0;
             ClickActionMiddle = 1;
             RemindAdvanceMinutes = 0;
+            NextAgendaTip = 1;
             HotkeyEnabled = true;
             ResetPanelPosition();
             ResetDesktopModules();

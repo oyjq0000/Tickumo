@@ -85,8 +85,7 @@ namespace ChinaClock
         {
             int ww = Scale(w), hh = Scale(h);
             ClientSize = new Size(ww, hh);
-            using (GraphicsPath p = UiDraw.RoundedPath(new Rectangle(0, 0, ww, hh), Scale(10)))
-                Region = new Region(p);
+            Region = UiDraw.WindowRegion(ClientRectangle, Scale(10));
             _closeRect = new Rectangle(ww - Scale(16) - Scale(32), Scale(8), Scale(32), Scale(32));
             Invalidate(); // 边框与标题按新尺寸重绘
         }
@@ -161,9 +160,7 @@ namespace ChinaClock
             base.OnPaint(e);
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (GraphicsPath p = UiDraw.RoundedPath(new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1), Scale(10)))
-            using (Pen pen = new Pen(P.Border))
-                g.DrawPath(pen, p);
+            UiDraw.DrawWindowBorder(g, ClientRectangle, Scale(10), P);
             TextRenderer.DrawText(g, Text, _fTitle, new Rectangle(Scale(16), 0, ClientSize.Width - Scale(64), Scale(48)), P.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             if (_closeHot)

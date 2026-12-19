@@ -16,6 +16,7 @@ namespace ChinaClock
             CalendarWheelPaging(check);
             CalendarFontSizing(check);
             CalendarRendering(check);
+            CalendarMonthRows(check);
             CalendarTodayBadgeRendering(check);
             SettingsHeaderRendering(check);
             SettingsFontPreviews(check);
@@ -24,6 +25,7 @@ namespace ChinaClock
             SettingsControlConsistency(check);
             HolidayHeaderLayout(check);
             SavedPanelPosition(check);
+            AgendaEditorPosition(check);
             AgendaDefaults(check);
         }
 
@@ -142,10 +144,10 @@ namespace ChinaClock
             {
                 Rectangle viewport = Read<Rectangle>(panel, "_viewport");
                 MethodInfo scale = panel.GetType().GetMethod("Scale", PrivateInstance);
-                int heading = (int)scale.Invoke(panel, new object[] { 22 });
+                int heading = Read<int>(panel, "_monthLabelH");
                 int gap = (int)scale.Invoke(panel, new object[] { 12 });
-                int cellHeight = Read<int>(panel, "_cellH");
-                int step = 2 * heading + 6 * cellHeight + gap;
+                int step = (int)panel.GetType().GetMethod("ViewportStep", PrivateInstance).Invoke(panel, null);
+                int gridHeight = step - gap - 2 * heading;
                 int shift = step / 2 - 1;
                 int monthX = viewport.Left + Read<int>(panel, "_pad") + 2;
                 int dayX = monthX + Read<int>(panel, "_wkCol");
@@ -153,7 +155,7 @@ namespace ChinaClock
                 Write(panel, "_viewport", new Rectangle(viewport.X, viewport.Y, viewport.Width, step + 2 * heading));
                 Write(panel, "_viewMonth", new DateTime(2027, 1, 1));
                 Write(panel, "_scrollOffset", -shift);
-                int tailY = viewport.Y - step + shift + 2 * heading + 4 * cellHeight + 2;
+                int tailY = viewport.Y - step + shift + 2 * heading + 4 * gridHeight / 5 + 2;
                 Click(panel, dayX, tailY);
                 check("B05 回滚后可点击上一月尾部日期格",
                     Read<DateTime>(panel, "_selected") == new DateTime(2026, 12, 28), "");
@@ -201,8 +203,7 @@ namespace ChinaClock
                     int step = (int)panel.GetType().GetMethod("ViewportStep", PrivateInstance).Invoke(panel, null);
                     Write(panel, "_scrollOffset", 3 * step);
                     Rectangle viewport = Read<Rectangle>(panel, "_viewport");
-                    MethodInfo scale = panel.GetType().GetMethod("Scale", PrivateInstance);
-                    int heading = (int)scale.Invoke(panel, new object[] { 22 });
+                    int heading = Read<int>(panel, "_monthLabelH");
                     int x = viewport.Left + Read<int>(panel, "_pad") + Read<int>(panel, "_wkCol")
                         + 3 * Read<int>(panel, "_cellW") + 2;
                     object[] hit = { new Point(x, viewport.Top + 2 * heading + 2), DateTime.MinValue };
@@ -314,8 +315,8 @@ namespace ChinaClock
             {
                 Rectangle viewport = Read<Rectangle>(panel, "_viewport");
                 MethodInfo scale = panel.GetType().GetMethod("Scale", PrivateInstance);
-                int headings = 2 * (int)scale.Invoke(panel, new object[] { 22 });
-                int cellHeight = Read<int>(panel, "_cellH");
+                int headings = 2 * Read<int>(panel, "_monthLabelH");
+                int cellHeight = ((int)panel.GetType().GetMethod("MonthHeight", PrivateInstance).Invoke(panel, null) - headings) / 5;
                 int cellWidth = Read<int>(panel, "_cellW");
                 int gridLeft = viewport.Left + Read<int>(panel, "_pad") + Read<int>(panel, "_wkCol");
                 int background = panel.BackColor.ToArgb();
@@ -331,19 +332,84 @@ namespace ChinaClock
                 Rectangle above = new Rectangle(visible.X, visible.Top - trim, visible.Width, trim);
                 Rectangle below = new Rectangle(visible.X, visible.Bottom, visible.Width, cellHeight - trim);
                 bool drawsDates = !InkBounds(bitmap, visible, background).IsEmpty;
-                check("滚动月历裁剪顶部的日期和角标", drawsDates && InkBounds(bitmap, above, background).IsEmpty, "");
-                check("滚动月历裁剪底部的农历和节日", drawsDates && InkBounds(bitmap, below, background).IsEmpty, "");
-
                 Write(panel, "_scrollOffset", 0);
+                // 标题和底栏现在都有固定分隔线。逐像素比较滚动前后的视口外区域，分隔线也不能被覆盖。
+                using (var stationary = new Bitmap(bitmap.Width, bitmap.Height))
+                {
+                    panel.DrawToBitmap(stationary, panel.ClientRectangle);
+                    bool scrolled = drawsDates && !SamePixels(bitmap, stationary, visible);
+                    check("滚动月历裁剪顶部的日期和角标", scrolled && SamePixels(bitmap, stationary, above), "");
+                    check("滚动月历裁剪底部的农历和节日", scrolled && SamePixels(bitmap, stationary, below), "");
+                }
                 Write(panel, "_viewport", viewport);
                 panel.DrawToBitmap(bitmap, panel.ClientRectangle);
-                int festivalTop = viewport.Top + headings + (int)scale.Invoke(panel, new object[] { 43 });
+                int captionY = viewport.Top + headings + (cellHeight - (int)scale.Invoke(panel, new object[] { 58 })) / 2;
+                int festivalTop = captionY + (int)scale.Invoke(panel, new object[] { 28 });
                 Rectangle newYearCell = Rectangle.FromLTRB(gridLeft + 4 * cellWidth, festivalTop,
-                    gridLeft + 5 * cellWidth, viewport.Top + headings + cellHeight);
+                    gridLeft + 5 * cellWidth, captionY + (int)scale.Invoke(panel, new object[] { 46 }));
                 Rectangle label = InkBounds(bitmap, newYearCell, background);
                 double offset = (label.Left + label.Right - newYearCell.Left - newYearCell.Right) / 2.0;
                 check("带休假角标的元旦节日文字仍在日期格内居中",
                     !label.IsEmpty && Math.Abs(offset) <= cellWidth / 16.0, offset.ToString("0.0") + " px");
+
+                panel.OpenCard(new DateTime(2027, 1, 1));
+                panel.DrawToBitmap(bitmap, panel.ClientRectangle);
+                Rectangle calendar = new Rectangle(viewport.Left, 0, viewport.Width, bitmap.Height);
+                Rectangle card = Read<Rectangle>(panel, "_cardRect");
+                Color outline = Read<PanelPalette>(panel, "P").WindowBorder;
+                check("月历和详情卡的外框都在可见区域内",
+                    HasWindowBorder(panel, bitmap, calendar, outline) && HasWindowBorder(panel, bitmap, card, outline), "");
+            }
+        }
+
+        private static void CalendarMonthRows(Action<string, bool, string> check)
+        {
+            int original = Settings.CalendarFontSize;
+            bool weekNumbers = Settings.ShowWeekNumbers;
+            try
+            {
+                foreach (int size in new[] { 0, 4, Settings.MaxCalendarFontSize })
+                {
+                    Settings.CalendarFontSize = size;
+                    Settings.ShowWeekNumbers = size == 4;
+                    using (var panel = new CalendarPanel(new Rectangle(0, 0, 4096, 4096)))
+                    {
+                        var viewport = Read<Rectangle>(panel, "_viewport");
+                        int x = viewport.Left + Read<int>(panel, "_pad") + Read<int>(panel, "_wkCol");
+                        int heading = Read<int>(panel, "_monthLabelH");
+                        int top = viewport.Top + 2 * heading;
+                        int width = Read<int>(panel, "_cellW");
+                        MethodInfo hitCell = panel.GetType().GetMethod("HitDayCell", PrivateInstance);
+                        bool exact = true;
+                        // 2027 年 2 月从周一开始，12 月五周，5 月跨六周。
+                        foreach (var month in new[] { new DateTime(2027, 2, 1), new DateTime(2026, 12, 1), new DateTime(2027, 5, 1) })
+                        {
+                            panel.SelectDate(month);
+                            int rows = month.Month == 2 ? 4 : month.Month == 12 ? 5 : 6;
+                            DateTime start = month.AddDays(-(((int)month.DayOfWeek + 6) % 7));
+                            for (int row = 0; row < rows; row++)
+                                for (int col = 0; col < 7; col++)
+                                    foreach (int y in new[] { top + row * (viewport.Bottom - top) / rows,
+                                        top + (row + 1) * (viewport.Bottom - top) / rows - 1 })
+                                    {
+                                        object[] args = { new Point(x + col * width + width / 2, y), DateTime.MinValue };
+                                        exact &= (bool)hitCell.Invoke(panel, args) && (DateTime)args[1] == start.AddDays(row * 7 + col);
+                                    }
+                        }
+                        check("月历四、五、六周每格上下边界均命中正确日期 " + (100 + 10 * size) + "%", exact, "");
+                        int nextX = viewport.Right - Read<int>(panel, "_pad") - heading / 2;
+                        Click(panel, nextX, viewport.Top + heading / 2);
+                        FinishCalendarAnimation(panel);
+                        check("月份箭头翻到次月且保留月历模式 " + (100 + 10 * size) + "%",
+                            Read<DateTime>(panel, "_viewMonth") == new DateTime(2027, 6, 1)
+                            && Read<int>(panel, "_pickMode") == 0, "");
+                    }
+                }
+            }
+            finally
+            {
+                Settings.CalendarFontSize = original;
+                Settings.ShowWeekNumbers = weekNumbers;
             }
         }
 
@@ -367,11 +433,12 @@ namespace ChinaClock
                         using (Graphics graphics = Graphics.FromImage(bitmap))
                         {
                             Write(panel, "_todayCache", saturday);
-                            Write(panel, "_selected", DateTime.MinValue);
+                            panel.SelectDate(saturday.AddDays(-1));
                             graphics.Clear(panel.BackColor);
                             graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                            panel.GetType().GetMethod("DrawCell", PrivateInstance)
-                                .Invoke(panel, new object[] { graphics, cell, saturday, saturday });
+                            MethodInfo draw = panel.GetType().GetMethod("DrawCell", PrivateInstance);
+                            Action paintToday = () => draw.Invoke(panel, new object[] { graphics, cell, saturday, saturday });
+                            paintToday();
 
                             int background = panel.BackColor.ToArgb();
                             // GDI+ antialiasing can paint the pixel at the circle's right edge.
@@ -379,11 +446,31 @@ namespace ChinaClock
                             var badgeArea = Rectangle.FromLTRB(gapArea.Right, 0, cell.Right, badgeBottom);
                             check("今天圆圈与休假角标保留间距 " + (100 + size * 10) + "%",
                                 InkBounds(bitmap, gapArea, background).IsEmpty && !InkBounds(bitmap, badgeArea, background).IsEmpty, "");
+
+                            var colors = Read<PanelPalette>(panel, "P");
+                            var sample = new Point(cell.Width / 8, cell.Height / 4);
+                            Write(panel, "_hotDate", saturday);
+                            paintToday();
+                            bool hovered = bitmap.GetPixel(sample.X, sample.Y).ToArgb() == colors.Hover.ToArgb();
+                            panel.GetType().GetMethod("HandleGridClick", PrivateInstance).Invoke(panel, new object[] { saturday });
+                            paintToday();
+                            bool selected = bitmap.GetPixel(sample.X, sample.Y).ToArgb() == colors.SelBg.ToArgb();
+                            bool marked = bitmap.GetPixel(cell.Width / 2, (int)Math.Round(5 * scale)).ToArgb() == colors.Accent.ToArgb();
+                            check("点击今天时选中底色优先于悬停，保留今日圆标 " + (100 + size * 10) + "%",
+                                hovered && selected && marked && Read<DateTime>(panel, "_cardDay") == saturday, "");
                         }
                     }
                 }
             }
             finally { Settings.CalendarFontSize = savedSize; }
+        }
+
+        private static bool SamePixels(Bitmap a, Bitmap b, Rectangle area)
+        {
+            for (int y = area.Top; y < area.Bottom; y++)
+                for (int x = area.Left; x < area.Right; x++)
+                    if (a.GetPixel(x, y) != b.GetPixel(x, y)) return false;
+            return true;
         }
 
         private static Rectangle InkBounds(Bitmap bitmap, Rectangle area, int background)
@@ -403,6 +490,20 @@ namespace ChinaClock
             return left < right ? Rectangle.FromLTRB(left, top, right, bottom) : Rectangle.Empty;
         }
 
+        // 同时检查绘制结果与圆角裁剪。仅检查位图会漏掉被窗口 Region 裁掉的右边和底边。
+        private static bool HasWindowBorder(Form form, Bitmap frame, Rectangle bounds, Color color)
+        {
+            int left = bounds.Left, right = bounds.Right - 1, top = bounds.Top, bottom = bounds.Bottom - 1;
+            int inset = Math.Min(bounds.Width, bounds.Height) / 8;
+            Func<int, int, bool> visible = (x, y) => form.Region.IsVisible(x, y)
+                && frame.GetPixel(x, y).ToArgb() == color.ToArgb();
+            for (int x = left + inset; x <= right - inset; x++)
+                if (!visible(x, top) || !visible(x, bottom)) return false;
+            for (int y = top + inset; y <= bottom - inset; y++)
+                if (!visible(left, y) || !visible(right, y)) return false;
+            return true;
+        }
+
         private static void SettingsHeaderRendering(Action<string, bool, string> check)
         {
             using (var form = new SettingsForm(null, 1))
@@ -418,6 +519,10 @@ namespace ChinaClock
                     check("设置页顶部分隔线固定在滚动区域外",
                         content.Top == headerHeight + 1 && frame.GetPixel(content.Left + 4, headerHeight).ToArgb() == border
                         && page.GetPixel(4, 0).ToArgb() == content.BackColor.ToArgb(), "");
+                    var colors = Read<PanelPalette>(form, "P");
+                    check("设置页导航与滚动区不覆盖外框，外框比内部分隔线更清晰",
+                        HasWindowBorder(form, frame, form.ClientRectangle, colors.WindowBorder)
+                        && Math.Abs(colors.WindowBorder.R - colors.Back.R) > Math.Abs(colors.Border.R - colors.Back.R), "");
                 }
             }
         }
@@ -498,7 +603,7 @@ namespace ChinaClock
                         && Read<Rectangle>(preview, "_viewport").Size == Read<Rectangle>(panel, "_viewport").Size, "");
 
                     Rectangle viewport = Read<Rectangle>(preview, "_viewport");
-                    int heading = (int)preview.GetType().GetMethod("Scale", PrivateInstance).Invoke(preview, new object[] { 22 });
+                    int heading = Read<int>(preview, "_monthLabelH");
                     int x = viewport.Left + Read<int>(preview, "_pad") + Read<int>(preview, "_wkCol") + 2;
                     int y = viewport.Top + 2 * heading + 2;
                     try
@@ -657,6 +762,27 @@ namespace ChinaClock
                 check("B06 合成显示器拓扑 " + screen.Location + " 的保存及拔屏钳制",
                     restored == saved && primary.Contains(new Rectangle(moved, size)), moved.ToString());
             }
+        }
+
+        private static void AgendaEditorPosition(Action<string, bool, string> check)
+        {
+            var size = new Size(408, 362);
+            var screen = new Rectangle(0, 0, 3440, 1392);
+            var calendar = new Rectangle(2820, 484, 606, 897);
+            var editor = new Rectangle(AgendaEditor.CenterOnCalendar(calendar, size, screen), size);
+            check("大字号编辑窗在月历内居中，避开左侧日期详情",
+                editor.Location == new Point(2919, 751) && calendar.Contains(editor), editor.ToString());
+
+            var secondary = new Rectangle(-1920, -120, 1920, 1040);
+            var left = new Rectangle(-1900, -100, 434, 642);
+            var other = AgendaEditor.CenterOnCalendar(left, size, secondary);
+            check("负坐标副屏上月历靠左时，编辑窗不占用右侧详情",
+                other == new Point(-1887, 40) && left.Contains(new Rectangle(other, size)), other.ToString());
+
+            var small = new Rectangle(0, 0, 480, 400);
+            var clipped = new Rectangle(AgendaEditor.CenterOnCalendar(new Rectangle(110, 60, 368, 340), size, small), size);
+            check("小屏边缘打开日程时保留工作区边距",
+                clipped.Right == small.Right - 4 && clipped.Bottom == small.Bottom - 4 && small.Contains(clipped), clipped.ToString());
         }
 
         private static void AgendaDefaults(Action<string, bool, string> check)

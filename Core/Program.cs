@@ -163,6 +163,15 @@ namespace ChinaClock
                 try { NativeMethods.SetProcessDPIAware(); } catch { }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                if (a.Length == 0 && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CHINA_CLOCK_DATA_DIR"))
+                    && FirstRunDialog.TryBegin(AgendaStore.DataDir) && !ClockForm.IsAutoStart())
+                {
+                    using (var welcome = new FirstRunDialog())
+                    {
+                        welcome.ShowDialog();
+                        if (welcome.EnableAutoStart) ClockForm.SetAutoStart(true);
+                    }
+                }
                 Application.Run(new ClockForm(openPanel, openSettings, agendaDemo, listDemo, pickerDemo, dayDemo, feishuDemo, feishuDemoMore, quotaDemo)); // Z5：openSettings 现为页号（-1=不开）
             }
         }

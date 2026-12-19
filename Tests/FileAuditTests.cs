@@ -20,6 +20,8 @@ namespace ChinaClock
                 CheckVerifiedBackups(dir, check);
                 CheckRestoreUsesAgendaLock(dir, check);
                 CheckQuickEditValidation(check);
+                CheckQuickCapture(check);
+                CheckAgendaView(check);
                 CheckManagerWriteValidation(check);
                 CheckAnnualFeed(dir, check);
                 CheckCachePublication(check);
@@ -66,6 +68,85 @@ namespace ChinaClock
                 RestoreOptional(path, original);
                 AgendaStore.Reload();
             }
+        }
+
+        private static void CheckQuickCapture(Action<string, bool, string> check)
+        {
+            RequireIsolatedAgenda();
+            var zone = TimeZoneInfo.FindSystemTimeZoneById("China Standard Time");
+            var utc = new DateTime(2026, 12, 19, 15, 45, 42, DateTimeKind.Utc);
+            var day = new DateTime(2027, 1, 10);
+            var draft = QuickAgenda.Parse(day, new[] {
+                "明天下午3点开会", "下周一9点交报告", "30分钟后取快递", "１５：００ 取快递：１２",
+                "下星期五上午九点半 复盘", "2小时后 回电", "明天会更好", "明天 出差", "下午两点十五分验收"
+            }, null, utc, zone);
+            check("快记按主时区计算相对日期，纯时间沿用选中日，保留标题原文",
+                draft.Error == null && draft.Items.Select(AgendaStore.BuildLine).SequenceEqual(new[] {
+                    "2026-12-20|15:00 开会", "2026-12-21|09:00 交报告", "2026-12-20|00:15 取快递", "2027-01-10|15:00 取快递：１２",
+                    "2026-12-25|09:30 复盘", "2026-12-20|01:45 回电", "2027-01-10|明天会更好", "2026-12-20|出差", "2027-01-10|14:15 验收"
+                }), draft.Error ?? string.Join(" / ", draft.Items.Select(AgendaStore.BuildLine)));
+            var invalid = new[] { "明天25点开会", "下午3点70分开会", "下周一9:60 交报告", "明天 24：00", "10分钟后", "明天上午八点半" };
+            check("快记无效时间或空标题反馈所在行",
+                invalid.All(s => QuickAgenda.Parse(day, new[] { "正常", "", s }, null, utc, zone).ErrorLine == 3), "");
+            var numbers = QuickAgenda.Parse(day, new[] { "下午3点一对一沟通", "9点2号会议室", "半小时后还书", "三十分钟后回电" }, null, utc, zone);
+            check("快记数字开头的标题不被吞掉，中文相对时间可跨午夜", numbers.Error == null &&
+                numbers.Items.Select(AgendaStore.BuildLine).SequenceEqual(new[] { "2027-01-10|15:00 一对一沟通",
+                    "2027-01-10|09:00 2号会议室", "2026-12-20|00:15 还书", "2026-12-20|00:15 回电" }), numbers.Error);
+
+            string path = AgendaStore.FilePath;
+            byte[] original = LocalDataFile.ReadOptional(path);
+            try
+            {
+                const string kept = "2027-01-10|明天下午3点旧标题";
+                const string existing = "2026-12-20|15:00 开会";
+                const string another = "2026-12-20|另有安排";
+                const string extra = "2027-01-10|同时新增";
+                File.WriteAllLines(path, new[] { kept, existing, another, "2027-01-10|移动前" }, Encoding.UTF8);
+                AgendaStore.Reload();
+                var baseline = AgendaStore.EditableBaseline(day);
+                File.AppendAllText(path, extra + "\r\n", Encoding.UTF8);
+                string error;
+                byte[] before = File.ReadAllBytes(path);
+                var bad = QuickAgenda.Parse(day, new[] { "下周一9点交报告", "明天 25:00 喝茶" }, baseline, utc, zone);
+                check("快记跨日期部分失败时全部不写入", !AgendaStore.SaveQuickEdit(day, bad, baseline, out error)
+                    && error.Contains("第 2 行") && before.SequenceEqual(File.ReadAllBytes(path)), error);
+                draft = QuickAgenda.Parse(day, new[] { "明天下午3点旧标题", "明天下午3点开会", "30分钟后取快递", "下周一9点交报告" }, baseline, utc, zone);
+                bool saved = AgendaStore.SaveQuickEdit(day, draft, baseline, out error);
+                check("快记保存预览结果并保留旧标题、目标日和并发新增，跨日去重",
+                    saved && File.ReadAllLines(path).SequenceEqual(new[] { kept, existing, another, extra,
+                        "2026-12-20|00:15 取快递", "2026-12-21|09:00 交报告" }), error);
+            }
+            finally
+            {
+                RestoreOptional(path, original);
+                AgendaStore.Reload();
+            }
+        }
+
+        private static void CheckAgendaView(Action<string, bool, string> check)
+        {
+            var utc = new DateTime(2026, 12, 18, 23, 55, 44, DateTimeKind.Utc);
+            var zone = TimeZoneInfo.FindSystemTimeZoneById("China Standard Time");
+            var now = TimeZoneInfo.ConvertTimeFromUtc(utc, zone);
+            var day = now.Date;
+            var rows = AgendaView.Sort(new[] {
+                new AgendaItem { Date = day, Text = "全天" },
+                new AgendaItem { Date = day, Time = "15:00", Text = "下午" },
+                new AgendaItem { Date = day, Time = "9:00", Text = "本地" },
+                new AgendaItem { Date = day, Time = "09:00", Text = "订阅" },
+                new AgendaItem { Date = day, Time = "07:00", Text = "已过" },
+                new AgendaItem { Date = day.AddDays(-1), EndDate = day, Time = "08:00", Text = "跨天" }.Copy(day),
+                new AgendaItem { Date = day.AddDays(1), Time = "08:00", Text = "明天" }
+            });
+            check("近期日程稳定排序，跨天续日不重复计时", AgendaView.NextIndex(rows, now) == 1
+                && string.Join(",", rows.Select(i => i.Text)) == "已过,本地,订阅,下午,全天,跨天,明天", "");
+            string tip = AgendaView.FormatTip(rows, utc, zone, 1);
+            check("悬停默认隐去标题，显示并发数量和倒计时",
+                tip.Contains("09:00") && tip.Contains("共 2 项") && tip.Contains("1 小时 5 分钟后") && !tip.Contains("本地")
+                && !tip.Contains("订阅") && AgendaView.FormatTip(rows, utc, zone, 0) == "", tip);
+            tip = AgendaView.FormatTip(rows, utc.AddMinutes(65), zone, 2);
+            check("悬停标题需开启，到点仍可见，今日无后续日程不占行",
+                tip.Contains("本地") && tip.Contains("现在开始") && AgendaView.FormatTip(rows, utc.AddHours(8), zone, 2) == "", tip);
         }
 
         private static void CheckManagerWriteValidation(Action<string, bool, string> check)

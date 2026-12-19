@@ -10,18 +10,19 @@ namespace ChinaClock
 {
     // ============================ 日程编辑窗 ============================
 
-    // 无边框圆角小窗，深浅色跟随面板；视觉规范来自 kimi-cli 讨论：
-    // 窗体 344×264 圆角10；标题栏 48（标题 + 32×32 字形关闭钮）；
-    // 编辑容器 312×144（底 #FAFAFA/#282828 圆角6，无边框 TextBox 内嵌，空内容显示占位）；
-    // 底部 [取消 72×32 次按钮] [保存 80×32 主按钮=强调色]；Esc=取消、Ctrl+Enter=保存、Enter=换行
+    // 编辑和确认同窗显示。Esc 取消、Ctrl+Enter 保存、Enter 换行。
     internal sealed class AgendaEditor : Form
     {
         private readonly DateTime _day;
         private readonly CalendarPanel _owner;
         private readonly TextBox _box;
-        private readonly Label _placeholder;
+        private readonly Label _summary;
+        private readonly ListBox _preview;
+        private QuickAgenda _draft;
+        private readonly float _scale;
+        private int S(int value) { return (int)Math.Round(value * _scale); }
         private readonly PanelPalette P;
-        private readonly Color _subC, _phC, _closeHotBg;
+        private readonly Color _subC, _closeHotBg;
         private readonly Font _fTitle, _fClose, _fBtn;
         private bool _closeHot;
         private Rectangle _closeRect;
@@ -32,7 +33,7 @@ namespace ChinaClock
         [DllImport("user32.dll")] private static extern bool ReleaseCapture();
         [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
-        public AgendaEditor(CalendarPanel owner, DateTime day)
+        public AgendaEditor(CalendarPanel owner, DateTime day, bool append)
         {
             _owner = owner;
             _day = day.Date;
@@ -45,24 +46,29 @@ namespace ChinaClock
             TopMost = true;
             DoubleBuffered = true;
             BackColor = P.Back;
-            ClientSize = new Size(344, 264);
-            using (GraphicsPath p = RoundedPath(new Rectangle(0, 0, 343, 263), 10))
-                Region = new Region(p);
+            Rectangle calendar = owner.CalendarScreenBounds;
+            Rectangle wa = Screen.FromRectangle(calendar).WorkingArea;
+            using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
+                _scale = Math.Min(g.DpiX / 96f, Math.Min((wa.Width - 8) / 408f, (wa.Height - 8) / 386f));
+            AutoScaleMode = AutoScaleMode.None;
+            List<string> recur = AgendaStore.ForRecurring(_day);
+            ClientSize = new Size(S(408), S(recur.Count > 0 ? 386 : 362));
+            Region = UiDraw.WindowRegion(ClientRectangle, S(10));
 
             // 深浅两套补充色（kimi 规范值）
             Color boxBg = P.Dark ? Color.FromArgb(40, 40, 40) : Color.FromArgb(250, 250, 250);
             Color boxBorder = P.Dark ? Color.FromArgb(72, 72, 72) : Color.FromArgb(216, 216, 216);
             _subC = P.Dark ? Color.FromArgb(168, 168, 168) : Color.FromArgb(107, 107, 107);
-            _phC = P.Dark ? Color.FromArgb(133, 133, 133) : Color.FromArgb(154, 154, 154);
             _closeHotBg = P.Dark ? Color.FromArgb(56, 56, 56) : Color.FromArgb(228, 231, 236);
-            _fTitle = new Font("Microsoft YaHei UI", 10.5F);
-            _fClose = new Font("Segoe UI", 12F);
-            _fBtn = new Font("Microsoft YaHei UI", 9F);
+            _fTitle = new Font("Microsoft YaHei UI", S(14), GraphicsUnit.Pixel);
+            _fClose = new Font("Segoe UI", S(16), GraphicsUnit.Pixel);
+            _fBtn = new Font("Microsoft YaHei UI", S(12), GraphicsUnit.Pixel);
 
             // 编辑容器
             Panel box = new Panel();
-            box.Location = new Point(16, 52);
-            box.Size = new Size(312, 144);
+            box.Cursor = Cursors.IBeam;
+            box.Location = new Point(S(16), S(48));
+            box.Size = new Size(S(376), S(132));
             box.Paint += delegate(object s, PaintEventArgs e2)
             {
                 Graphics g = e2.Graphics;
@@ -71,7 +77,7 @@ namespace ChinaClock
                 using (GraphicsPath p = RoundedPath(rb, 6))
                 {
                     using (SolidBrush b = new SolidBrush(boxBg)) g.FillPath(b, p);
-                    using (Pen pen = new Pen(boxBorder)) g.DrawPath(pen, p);
+                    using (Pen pen = new Pen(box.ContainsFocus ? P.Accent : boxBorder)) g.DrawPath(pen, p);
                 }
             };
             Controls.Add(box);
@@ -80,43 +86,50 @@ namespace ChinaClock
             _box.BorderStyle = BorderStyle.None;
             _box.Multiline = true;
             _box.ScrollBars = ScrollBars.Vertical;
-            _box.Font = new Font("Microsoft YaHei UI", 10F);
+            _box.Font = new Font("Microsoft YaHei UI", S(14), GraphicsUnit.Pixel);
+            _box.AccessibleName = "日程内容，每行一条";
             _box.BackColor = boxBg;
             _box.ForeColor = P.Text;
-            _box.Location = new Point(12, 10);
-            _box.Size = new Size(288, 124);
+            _box.Location = new Point(S(12), S(10));
+            _box.Size = new Size(S(352), S(112));
             _box.Text = string.Join("\r\n", AgendaStore.ForEditable(_day).ToArray());
+            if (append && _box.TextLength > 0) _box.AppendText(Environment.NewLine);
             box.Controls.Add(_box);
 
-            // 占位提示：空内容时显示，输入即消失；点击占位聚焦输入框
-            _placeholder = new Label();
-            _placeholder.Text = "输入日程内容…";
-            _placeholder.Font = new Font("Microsoft YaHei UI", 9F);
-            _placeholder.ForeColor = _phC;
-            _placeholder.BackColor = boxBg;
-            _placeholder.AutoSize = false;
-            _placeholder.Size = new Size(200, 24);
-            _placeholder.Location = new Point(13, 11);
-            _placeholder.Cursor = Cursors.IBeam;
-            _placeholder.Visible = _box.Text.Length == 0;
-            _placeholder.MouseDown += delegate { _box.Focus(); };
-            box.Controls.Add(_placeholder);
-            _box.TextChanged += delegate { _placeholder.Visible = _box.Text.Length == 0; };
+            // 示例放到预览区，留出首行给原生光标和输入法。内边距也能点击聚焦。
+            box.MouseDown += delegate(object sender, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left) _box.Focus();
+            };
+            _box.GotFocus += delegate { box.Invalidate(); };
+            _box.LostFocus += delegate { box.Invalidate(); };
+
+            _summary = new Label { Font = _fBtn, ForeColor = _subC, BackColor = P.Back,
+                Bounds = new Rectangle(S(16), S(190), S(376), S(24)), TextAlign = ContentAlignment.MiddleLeft };
+            Controls.Add(_summary);
+            _preview = new ListBox { Font = _fBtn, BackColor = P.Back, ForeColor = P.Text,
+                BorderStyle = BorderStyle.None, IntegralHeight = false, TabStop = false,
+                SelectionMode = SelectionMode.None, DrawMode = DrawMode.OwnerDrawFixed,
+                ItemHeight = S(26), AccessibleName = "保存预览",
+                Bounds = new Rectangle(S(16), S(218), S(376), S(78)) };
+            _preview.DrawItem += DrawPreview;
+            Controls.Add(_preview);
+            _box.TextChanged += delegate { UpdatePreview(); };
+            UpdatePreview();
 
             // 审查 T07：每年/农历重复条目不再预填进编辑框（保存会复制成一次性副本），
             // 只读提示指引到日程管理修改
-            List<string> recur = AgendaStore.ForRecurring(_day);
             if (recur.Count > 0)
             {
                 Label recurTip = new Label();
                 recurTip.AutoSize = false;
-                recurTip.Size = new Size(312, 17);
-                recurTip.Location = new Point(16, 199);
-                recurTip.Font = new Font("Microsoft YaHei UI", 8F);
+                recurTip.Size = new Size(S(376), S(22));
+                recurTip.Location = new Point(S(16), S(300));
+                recurTip.Font = _fBtn;
                 recurTip.ForeColor = _subC;
                 recurTip.BackColor = P.Back;
                 recurTip.AutoEllipsis = true;
-                recurTip.Text = "当天还有 " + recur.Count + " 条重复日程（如 " + recur[0] + "）——请在 设置 → 日程管理 中修改";
+                recurTip.Text = "当天另有 " + recur.Count + " 条重复日程，请在「设置 → 日程管理」中修改";
                 Controls.Add(recurTip);
             }
 
@@ -124,8 +137,8 @@ namespace ChinaClock
             RoundButton btnCancel = new RoundButton();
             btnCancel.Text = "取消";
             btnCancel.Font = _fBtn;
-            btnCancel.Size = new Size(72, 32);
-            btnCancel.Location = new Point(168, 216);
+            btnCancel.Size = new Size(S(72), S(32));
+            btnCancel.Location = new Point(S(232), ClientSize.Height - S(48));
             btnCancel.Primary = false;
             btnCancel.NeutralBg = P.Back;
             btnCancel.NeutralBorder = boxBorder;
@@ -137,31 +150,42 @@ namespace ChinaClock
             RoundButton btnSave = new RoundButton();
             btnSave.Text = "保存";
             btnSave.Font = _fBtn;
-            btnSave.Size = new Size(80, 32);
-            btnSave.Location = new Point(248, 216);
+            btnSave.Size = new Size(S(80), S(32));
+            btnSave.Location = new Point(S(312), ClientSize.Height - S(48));
             btnSave.Primary = true;
             btnSave.Accent = P.Accent;
             btnSave.TextC = Color.White;
             btnSave.Click += delegate { Save(); };
             Controls.Add(btnSave);
 
-            _closeRect = new Rectangle(ClientSize.Width - 16 - 32, 8, 32, 32);
+            _closeRect = new Rectangle(ClientSize.Width - S(48), S(8), S(32), S(32));
 
-            // 定位在面板上方、右对齐；越界夹回工作区
-            var wa = Screen.FromControl(owner).WorkingArea;
-            Point tl = owner.PointToScreen(Point.Empty);
-            int x = tl.X + owner.ClientSize.Width - Width - 12;
-            int y = tl.Y - Height - 10;
-            Location = new Point(
-                Math.Max(wa.Left + 4, Math.Min(x, wa.Right - Width - 4)),
-                Math.Max(wa.Top + 4, Math.Min(y, wa.Bottom - Height - 4)));
+            Location = CenterOnCalendar(calendar, Size, wa);
 
             Shown += delegate
             {
                 _box.Focus();
                 _box.SelectionStart = _box.TextLength; // 光标落末尾，避免预填内容呈全选蓝底
+                _box.ScrollToCaret();
             };
             FormClosed += delegate { _owner.EndAgendaEdit(); };
+        }
+
+        internal static Point CenterOnCalendar(Rectangle calendar, Size size, Rectangle workingArea)
+        {
+            var center = new Point(calendar.Left + (calendar.Width - size.Width) / 2,
+                calendar.Top + (calendar.Height - size.Height) / 2);
+            return CalendarPanel.ClampPanelPosition(center, size, Rectangle.Inflate(workingArea, -4, -4));
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ClassStyle |= 0x20000; // CS_DROPSHADOW，与月历一致，区分重叠的同色窗口。
+                return cp;
+            }
         }
 
         private static GraphicsPath RoundedPath(Rectangle r, int rad)
@@ -174,13 +198,14 @@ namespace ChinaClock
             base.OnPaint(e);
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (GraphicsPath p = RoundedPath(new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1), 10))
-            using (Pen pen = new Pen(P.Border))
-                g.DrawPath(pen, p);
+            UiDraw.DrawWindowBorder(g, ClientRectangle, S(10), P);
             // 标题（48px 标题栏，左 16 垂直居中）
             TextRenderer.DrawText(g, _day.ToString("M月d日") + " 日程备忘", _fTitle,
-                new Rectangle(16, 0, 240, 48), P.Text,
+                new Rectangle(S(16), 0, S(300), S(48)), P.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            TextRenderer.DrawText(g, "Ctrl + Enter 保存", _fBtn,
+                new Rectangle(S(16), ClientSize.Height - S(48), S(190), S(32)), _subC,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
             // 关闭按钮：轻量字形 ×，悬停补圆角底（不用系统红）
             if (_closeHot)
                 using (SolidBrush b = new SolidBrush(_closeHotBg))
@@ -207,7 +232,7 @@ namespace ChinaClock
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
             if (_closeRect.Contains(e.Location)) { Close(); return; }
-            if (e.Y < 48)
+            if (e.Y < S(48))
             {
                 // 标题栏拖动
                 ReleaseCapture();
@@ -222,19 +247,81 @@ namespace ChinaClock
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
+        private void UpdatePreview()
+        {
+            _draft = QuickAgenda.Parse(_day, _box.Lines, _baseline, DateTime.UtcNow, MainClock.Zone);
+            _summary.ForeColor = _draft.Error != null ? P.Red : _subC;
+            _summary.Text = _draft.Error != null ? "暂时无法保存"
+                : _draft.Items.Count == 0 ? "保存预览  ·  每行一条" : "保存预览  ·  " + _draft.Items.Count + " 条";
+            // 自动换行不增加输入行号。
+            int line = 1, caret = _box.SelectionStart;
+            string text = _box.Text;
+            for (int i = 0; i < caret && i < text.Length; i++)
+                if (text[i] == '\n') line++;
+            _preview.BeginUpdate();
+            try
+            {
+                _preview.Items.Clear();
+                int focus = 0;
+                for (int i = 0; i < _draft.Items.Count; i++)
+                {
+                    AgendaItem it = _draft.Items[i];
+                    _preview.Items.Add(PreviewDate(it) + "  " + (it.Time ?? "全天") + "  " + it.Text);
+                    if (_draft.LineNumbers[i] <= line) focus = i;
+                }
+                if (_draft.Error != null) focus = _preview.Items.Add(_draft.Error);
+                else if (_draft.Items.Count == 0)
+                    _preview.Items.Add(_baseline.Count == 0 ? "试试「明天下午3点开会」或「30分钟后取快递」" : "保存后将删除上方已清空的日程");
+                _preview.TopIndex = Math.Max(0, focus - 2);
+            }
+            finally { _preview.EndUpdate(); }
+        }
+
+        private static string PreviewDate(AgendaItem it)
+        {
+            return it.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "  周" + "日一二三四五六"[(int)it.Date.DayOfWeek];
+        }
+
+        private void DrawPreview(object sender, DrawItemEventArgs e)
+        {
+            if (e.Index < 0 || e.Index >= _preview.Items.Count) return;
+            e.DrawBackground();
+            const TextFormatFlags flags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix
+                | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
+            Rectangle r = e.Bounds;
+            if (e.Index >= _draft.Items.Count)
+            {
+                TextRenderer.DrawText(e.Graphics, (string)_preview.Items[e.Index], _fBtn, r, _draft.Error != null ? P.Red : _subC, flags);
+                return;
+            }
+            AgendaItem item = _draft.Items[e.Index];
+            int dateWidth = S(122), timeWidth = S(56);
+            TextRenderer.DrawText(e.Graphics, PreviewDate(item), _fBtn,
+                new Rectangle(r.X, r.Y, dateWidth, r.Height), _subC, flags);
+            TextRenderer.DrawText(e.Graphics, item.Time ?? "全天", _fBtn,
+                new Rectangle(r.X + dateWidth, r.Y, timeWidth, r.Height), item.Time == null ? _subC : P.Accent, flags);
+            TextRenderer.DrawText(e.Graphics, item.Text, _fBtn,
+                new Rectangle(r.X + dateWidth + timeWidth, r.Y, r.Width - dateWidth - timeWidth, r.Height), P.Text, flags);
+        }
+
         private void Save()
         {
-            var items = new List<string>(_box.Lines);
             string validationError;
             // 读取/写盘失败时拒绝覆盖（审查 T02）：保留窗口让用户复制内容，文件未被改动
-            if (!AgendaStore.Set(_day, items, _baseline, out validationError))
+            if (!AgendaStore.SaveQuickEdit(_day, _draft, _baseline, out validationError))
             {
                 MessageBox.Show(this, validationError ?? ("保存失败：日程文件读取或写入异常（" + (AgendaStore.LoadError ?? "IO 错误")
                     + "）。原文件未改动，请稍后重试或直接编辑 agenda.txt。"), "日程备忘", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             CalendarSync.PushSoon();
-            _owner.Invalidate();
+            if (!_owner.IsDisposed)
+            {
+                if (_draft.Items.Count > 0 && _draft.Items[0].Date != _day &&
+                    _draft.Items.TrueForAll(it => it.Date == _draft.Items[0].Date))
+                    _owner.SelectDate(_draft.Items[0].Date);
+                _owner.RefreshAgenda();
+            }
             Close();
         }
     }

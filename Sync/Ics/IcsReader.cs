@@ -128,7 +128,8 @@ namespace ChinaClock
                 if (last < from || local.Date >= end) continue;
                 feed.Items.Add(new AgendaItem {
                     Date = local.Date, EndDate = last > local.Date ? last : DateTime.MinValue,
-                    Time = start.AllDay ? null : local.ToString("HH:mm", Invariant), Text = title
+                    Time = start.AllDay ? null : local.ToString("HH:mm", Invariant), Text = title,
+                    ReminderStartUtc = start.AllDay ? (DateTime?)null : key
                 });
             }
         }

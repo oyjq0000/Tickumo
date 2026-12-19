@@ -47,6 +47,7 @@ namespace ChinaClock
             public string LunarFullText;  // 农历日完整格式（面板头部）：九月廿四
             public string TermName;       // 节气名或 null
             public string Festival;       // 节日名或 null
+            public bool WeekendOnly;       // 自然周末，不含法定假日、调休或手动指定的休息日
             public bool StatutoryRest;    // 法定假日
             public string Badge;          // "休"/"班"/null（含 holidays.txt 覆盖）
             public string GanZhiYear, GanZhiMonth, GanZhiDay, Animal;
@@ -74,6 +75,7 @@ namespace ChinaClock
                 di.TermName = null;
                 di.Festival = SolarFestivalName(d);
                 bool weekend10 = d.DayOfWeek == DayOfWeek.Saturday || d.DayOfWeek == DayOfWeek.Sunday;
+                di.WeekendOnly = weekend10;
                 di.Badge = weekend10 ? "休" : null;
                 di.LunarText = "";
                 di.LunarFullText = "";
@@ -98,6 +100,7 @@ namespace ChinaClock
             string ov = OverrideFor(d);
             // 角标优先级：holidays.txt 手动配置 > 在线假日数据(B1) > 法定假日 > 普通周末（周末也是休息日）
             bool weekend = d.DayOfWeek == DayOfWeek.Saturday || d.DayOfWeek == DayOfWeek.Sunday;
+            di.WeekendOnly = weekend && !di.StatutoryRest && ov == null;
             di.Badge = ov ?? (di.StatutoryRest || weekend ? "休" : null);
             _diCache[d] = di;
             return di;

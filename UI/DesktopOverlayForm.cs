@@ -1156,7 +1156,7 @@ namespace ChinaClock
             using (SolidBrush brush = new SolidBrush(Color.FromArgb(246, _palette.Back)))
                 g.FillPath(brush, path);
             using (GraphicsPath path = UiDraw.RoundedPath(rect, S(12)))
-            using (Pen pen = new Pen(Color.FromArgb(190, _palette.Border), Math.Max(1, S(1))))
+            using (Pen pen = new Pen(Color.FromArgb(190, _palette.WindowBorder), Math.Max(1, S(1))))
                 g.DrawPath(pen, path);
         }
 
