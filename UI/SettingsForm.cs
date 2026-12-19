@@ -39,7 +39,7 @@ namespace ChinaClock
         // 当前页控件引用（切页重建；即时保存模式下无跨页脏状态）
         private CheckBox _cbLocal, _cbWeekNum, _cbAutoFetch, _cbAutoStart, _cbHotkey;
         private CheckBox _cbCompanion, _cbQuota;
-        private ComboBox _cboQuotaRefresh;
+        private ComboBox _cboCompanionActivity, _cboQuotaRefresh;
         private int[] _quotaRefreshValues = new int[0];
         private NumericUpDown _numQuotaWarning;
         private RoundButton[] _quotaColorButtons;
@@ -912,6 +912,11 @@ namespace ChinaClock
             _cbCompanion.AccessibleName = "显示桌面伙伴";
             AddRow("显示桌面伙伴", "独立显示二次元形象、互动动作与深夜关怀；不需要启用订阅额度", _cbCompanion, false);
 
+            _cboCompanionActivity = NewCombo(Scale(160), Settings.CompanionActivity,
+                new[] { "安静 · 2 分钟", "标准 · 45 秒", "活泼 · 30 秒" });
+            _cboCompanionActivity.AccessibleName = "伙伴活跃度";
+            AddRow("活跃度", "控制待机时自动做小动作的间隔", _cboCompanionActivity, false);
+
             Panel companionButtons = new Panel { Size = new Size(Scale(218), Scale(36)), BackColor = P.Back };
             RoundButton openCompanion = NewButton("打开目录", Scale(104), false);
             RoundButton reloadCompanion = NewButton("重新加载", Scale(104), false);
@@ -1388,6 +1393,8 @@ namespace ChinaClock
                     break;
                 case 4:
                     Settings.CompanionEnabled = _cbCompanion.Checked;
+                    if (_cboCompanionActivity.SelectedIndex >= 0)
+                        Settings.CompanionActivity = _cboCompanionActivity.SelectedIndex;
                     break;
                 case 5:
                     Settings.QuotaEnabled = _cbQuota.Checked;

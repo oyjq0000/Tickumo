@@ -82,7 +82,7 @@ namespace ChinaClock
                 _art = CompanionArt.Load();
                 _playback = new CompanionPlayback(_art);
                 _care = new CompanionCareScheduler(Settings.CompanionLastNightReminder);
-                _ambient = new CompanionAmbientScheduler(DateTime.UtcNow);
+                _ambient = new CompanionAmbientScheduler(DateTime.UtcNow, Settings.CompanionActivity);
                 _lastInteractionUtc = DateTime.UtcNow;
                 AgendaManagerForm.UserAgendaSaved += UserAgendaSaved;
             }
@@ -108,7 +108,7 @@ namespace ChinaClock
             _timer.Tick += delegate { Tick(); };
             _animationTimer.Tick += delegate
             {
-                if (_playback != null && _playback.Advance(DateTime.UtcNow.Ticks)) Render();
+                if (_playback != null) AdvanceAnimation(DateTime.UtcNow);
                 SyncAnimationTimer();
             };
             _clickTimer.Interval = SystemInformation.DoubleClickTime + 30;
@@ -118,11 +118,11 @@ namespace ChinaClock
                 if (!_togglePending) return;
                 _togglePending = false;
                 // 第一击先等待双击窗口；确认不是双击后才执行摸头/身体互动。
-                if (HasCompanion)
+                if (HasCompanion && _playback.Action != CompanionAction.Reminder)
                 {
                     if (!_pendingHeadClick || !PlayCue(CompanionAction.Pet, "", "", 0)) PlayInteraction();
-                    _pendingHeadClick = false;
                 }
+                _pendingHeadClick = false;
                 ToggleExpanded();
             };
             if (_service != null) _service.Changed += ServiceChanged;
@@ -222,6 +222,15 @@ namespace ChinaClock
             SyncAnimationTimer();
         }
 
+        private void AdvanceAnimation(DateTime utcNow)
+        {
+            bool wasPlaying = _playback.IsPlayingOnce;
+            if (!_playback.Advance(utcNow.Ticks, _togglePending)) return;
+            // 收尾和下一动作共用一次重绘，避免先显示半秒待机才轮到场景定时器。
+            if (wasPlaying && !_playback.IsPlayingOnce) TryStartAmbient(utcNow);
+            Render();
+        }
+
         private void SyncAnimationTimer()
         {
             if (!Visible || IsDisposed || Disposing || _playback == null)
@@ -235,7 +244,7 @@ namespace ChinaClock
 
         private void PlayInteraction()
         {
-            if (!HasCompanion || IsQuotaRefreshing || _playback.IsPlayingOnce) return;
+            if (!HasCompanion) return;
             CompanionAction action = CompanionAction.Idle;
             for (int i = 0; i < _interactions.Length; i++)
             {
@@ -382,11 +391,21 @@ namespace ChinaClock
                 _sleeping = quiet;
                 _playback.SetSleeping(quiet, nowTicks);
             }
-            if (_sleeping || _dragging || _expanded || IsQuotaRefreshing || HasWarning
-                || _playback.Action != CompanionAction.Idle) return;
+            if (TryStartAmbient(utcNow))
+            {
+                Render();
+                SyncAnimationTimer();
+            }
+        }
+
+        private bool TryStartAmbient(DateTime utcNow)
+        {
+            if (_playback.Action != CompanionAction.Idle || _sleeping || _dragging || _expanded
+                || _togglePending || IsQuotaRefreshing || HasWarning || HasCareMessage) return false;
             CompanionAction ambient;
-            if (_ambient.TryGetAmbient(utcNow, _art.IsAvailable, out ambient))
-                PlayCue(ambient, "", "", 0);
+            // 自发的小动作不算用户互动，否则每次都会重新开始深夜睡眠倒计时。
+            return _ambient.TryGetAmbient(utcNow, _art.IsAvailable, out ambient)
+                && _playback.PlayOnce(ambient, utcNow.Ticks);
         }
 
         internal string ReloadCompanionArt()
@@ -453,6 +472,7 @@ namespace ChinaClock
         internal void ApplySettings()
         {
             _palette = PanelPalette.Load();
+            if (_ambient != null) _ambient.SetActivity(Settings.CompanionActivity, DateTime.UtcNow);
             if (_service != null && _appliedQuotaRefreshMinutes != Settings.QuotaRefreshMinutes)
             {
                 _appliedQuotaRefreshMinutes = Settings.QuotaRefreshMinutes;
@@ -488,7 +508,8 @@ namespace ChinaClock
         private void ServiceChangedOnUi()
         {
             bool refreshing = IsQuotaRefreshing;
-            if (HasCompanion && _wasRefreshing && !refreshing)
+            // 额度照常更新。刷新结果的附带动画不能覆盖正在进行的互动、提醒或拖动。
+            if (HasCompanion && _wasRefreshing && !refreshing && !_dragging && !_playback.IsPlayingOnce)
             {
                 bool hasErrors = false;
                 QuotaSourceResult[] rows = _service.Rows;

@@ -865,6 +865,20 @@ namespace ChinaClock
                 mouseUp.Invoke(companion, click);
                 check("人物双击只打开日历且第一击不会提前摸头或随机互动",
                     firstWaits && calendarRequests == 1 && playback.Action == CompanionAction.Calendar, playback.Action.ToString());
+
+                playback.PlayOnce(CompanionAction.Sit, DateTime.UtcNow.Ticks);
+                typeof(DesktopOverlayForm).GetMethod("PlayInteraction", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .Invoke(companion, null);
+                check("点击身体可立即接替待机小动作", playback.Action == CompanionAction.Happy, playback.Action.ToString());
+
+                // 小动作已经到点时，收尾的这次定时器回调就要接上下一动作。
+                var advance = typeof(DesktopOverlayForm).GetMethod("AdvanceAnimation",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                playback.PlayOnce(CompanionAction.Lean, DateTime.UtcNow.AddMinutes(3).Ticks);
+                for (int i = 0; i < 24; i++)
+                    advance.Invoke(companion, new object[] { new DateTime(playback.NextAtUtcTicks, DateTimeKind.Utc) });
+                check("已到点的晃脚直接接上侧靠，收尾不插入待机帧",
+                    playback.Action == CompanionAction.Sit && playback.FrameIndex == 0, playback.Action.ToString());
             }
             finally
             {
@@ -875,6 +889,21 @@ namespace ChinaClock
             check("悬浮窗直接 Dispose 同步销毁画布、人物帧和全部共享资源",
                 renderSurfaceField.GetValue(companion) == null && layeredSurfaceField.GetValue(companion) == null
                 && typeof(CompanionArt).GetField("_frames", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(companionArt) == null, "");
+
+            using (var demo = new QuotaService(true))
+            using (var combined = new DesktopOverlayForm(DesktopOverlayLayout.Combined, demo))
+            {
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                Type overlay = typeof(DesktopOverlayForm);
+                var playing = (CompanionPlayback)overlay.GetField("_playback", flags).GetValue(combined);
+                combined.NotifyReminder();
+                long due = playing.NextAtUtcTicks;
+                overlay.GetField("_wasRefreshing", flags).SetValue(combined, true);
+                overlay.GetMethod("ServiceChangedOnUi", flags).Invoke(combined, null);
+                check("额度刷新成功反馈不会抢占提醒动画和提示",
+                    demo.Rows.Length > 0 && playing.Action == CompanionAction.Reminder
+                    && playing.NextAtUtcTicks == due && (bool)overlay.GetProperty("HasCareMessage", flags).GetValue(combined, null), "");
+            }
 
             int oldMinutes = Settings.QuotaRefreshMinutes;
             FakeQuotaSource fake = new FakeQuotaSource();
@@ -914,6 +943,13 @@ namespace ChinaClock
 
         private static void SettingsReloadTests(Action<string, bool, string> check)
         {
+            Settings.LoadLines(new[] { "CompanionActivity=2" });
+            bool lively = Settings.CompanionActivity == 2;
+            Settings.ApplyLine("CompanionActivity", "0");
+            bool quiet = Settings.CompanionActivity == 0;
+            Settings.ApplyLine("CompanionActivity", "3");
+            bool invalid = Settings.CompanionActivity == 1;
+            Settings.ApplyLine("CompanionActivity", "2");
             Settings.LoadLines(new[]
             {
                 "CompanionEnabled=true", "QuotaEnabled=false",
@@ -922,6 +958,8 @@ namespace ChinaClock
             check("人物与额度独立开关重载且显式空选择保持为空",
                 Settings.CompanionEnabled && !Settings.QuotaEnabled
                 && Settings.QuotaProviderSelectionSaved && Settings.QuotaProviderInstanceIds.Length == 0, "");
+            check("伙伴活跃度支持安静和活泼，非法值与旧设置均回退标准",
+                lively && quiet && invalid && Settings.CompanionActivity == 1, "");
             Settings.LoadLines(new[] { "CompanionEnabled=false", "QuotaEnabled=true" });
             check("缺失选择与显式空选择是不同状态",
                 !Settings.CompanionEnabled && Settings.QuotaEnabled
@@ -1283,8 +1321,22 @@ namespace ChinaClock
                 check("刷新动作优先于待机", playback.Action == CompanionAction.Working, "");
                 playback.PlayOnce(CompanionAction.Happy, now);
                 playback.Sync(true, false, now);
-                check("刷新期间互动不会并行或覆盖刷新动作", playback.Action == CompanionAction.Working, "");
-                playback.Sync(false, true, now);
+                bool interacting = playback.Action == CompanionAction.Happy;
+                for (int i = 0; playback.IsPlayingOnce && i < 64; i++)
+                    playback.Advance(playback.NextAtUtcTicks);
+                check("刷新中可以互动，互动结束后继续显示仍在进行的刷新",
+                    interacting && playback.Action == CompanionAction.Working, "");
+                playback.Sync(false, false, now);
+                playback.PlayOnce(CompanionAction.Reminder, now);
+                playback.Advance(playback.NextAtUtcTicks);
+                long reminderDue = playback.NextAtUtcTicks;
+                playback.Sync(true, false, now + 300 * TimeSpan.TicksPerMillisecond);
+                playback.Sync(false, true, now + 350 * TimeSpan.TicksPerMillisecond);
+                check("后台查询开始和结束均不打断提醒或重置帧时钟",
+                    playback.Action == CompanionAction.Reminder && playback.FrameIndex == 1
+                    && playback.NextAtUtcTicks == reminderDue, "");
+                for (int i = 0; playback.IsPlayingOnce && i < 64; i++)
+                    playback.Advance(playback.NextAtUtcTicks);
                 check("刷新完成后低额度警告生效", playback.Action == CompanionAction.Warning, "");
                 for (int i = 0; i < art.FrameCount(CompanionAction.Warning) - 1; i++)
                 {
@@ -1322,6 +1374,8 @@ namespace ChinaClock
                     idleDue + art.Duration(CompanionAction.Idle, 1) * TimeSpan.TicksPerMillisecond, "");
 
                 bool oneShots = true;
+                var elapsed = new Dictionary<CompanionAction, long>();
+                var petFrames = new List<int>();
                 for (int action = 0; action < CompanionArt.ActionCount; action++)
                 {
                     CompanionAction candidate = (CompanionAction)action;
@@ -1334,11 +1388,53 @@ namespace ChinaClock
                     playback.PlayOnce(candidate, now);
                     playback.Sync(false, false, now);
                     oneShots &= playback.Action == candidate && playback.IsPlayingOnce;
-                    for (int frame = 0; frame < art.FrameCount(candidate); frame++)
-                        playback.Advance(playback.NextAtUtcTicks);
-                    oneShots &= playback.Action == CompanionAction.Idle;
+                    long tick = now;
+                    int steps = 0;
+                    while (playback.IsPlayingOnce && steps < 64)
+                    {
+                        if (candidate == CompanionAction.Pet) petFrames.Add(playback.FrameIndex);
+                        oneShots &= playback.CurrentFrame == art.Frame(candidate, playback.FrameIndex);
+                        long due = playback.NextAtUtcTicks;
+                        oneShots &= due > tick && !playback.Advance(due - 1);
+                        playback.Advance(due);
+                        tick = due;
+                        steps++;
+                    }
+                    elapsed[candidate] = (tick - now) / TimeSpan.TicksPerMillisecond;
+                    oneShots &= playback.Action == CompanionAction.Idle && steps >= art.FrameCount(candidate);
                 }
-                check("二十一个内置单次动作完整播放，所有动作结束后回到待机", oneShots, "");
+                check("二十一个内置单次动作完整播放，所有动作结束后回到待机", oneShots && elapsed.Count == 21, "");
+                check("摸头只往返中间帧且互动时长与试验一致",
+                    string.Join(",", petFrames) == "0,1,2,3,4,5,4,3,4,5,4,3,4,5,6,7"
+                    && elapsed[CompanionAction.Pet] == 4730 && elapsed[CompanionAction.Happy] == 4920, "");
+                check("晃脚与侧靠持续三轮后自然结束",
+                    elapsed[CompanionAction.Sit] == 7830 && elapsed[CompanionAction.Lean] == 10050, "");
+                check("翻日历、写日程和提醒的动画时长与提示一致",
+                    elapsed[CompanionAction.Calendar] == 4000 && elapsed[CompanionAction.Writing] == 5000
+                    && elapsed[CompanionAction.Reminder] == 8000, "");
+
+                playback.PlayOnce(CompanionAction.Pet, now);
+                for (int i = 0; i < petFrames.Count - 1; i++) playback.Advance(playback.NextAtUtcTicks);
+                playback.Advance(playback.NextAtUtcTicks, true);
+                bool pending = playback.Action == CompanionAction.Pet && playback.FrameIndex == 6;
+                playback.Advance(playback.NextAtUtcTicks, true);
+                pending &= playback.Action == CompanionAction.Pet && playback.FrameIndex == 7;
+                playback.PlayOnce(CompanionAction.Calendar, playback.NextAtUtcTicks);
+                check("单击待确认时延续收势，双击直接切到日历",
+                    pending && playback.Action == CompanionAction.Calendar && playback.FrameIndex == 0, "");
+                long end = 0;
+                for (int i = 0; playback.IsPlayingOnce && i < 64; i++)
+                {
+                    end = playback.NextAtUtcTicks;
+                    playback.Advance(end);
+                }
+                bool shortEntry = playback.Action == CompanionAction.Idle && playback.FrameIndex == 2
+                    && playback.NextAtUtcTicks - end <= 100 * TimeSpan.TicksPerMillisecond;
+                playback.Advance(playback.NextAtUtcTicks);
+                check("回到内置待机后百毫秒内开始眨眼，跳过重复站姿",
+                    shortEntry && playback.FrameIndex == 3, "");
+                check("相同的侧靠首尾合并停留不超过六百毫秒",
+                    art.Duration(CompanionAction.Lean, 7) + art.Duration(CompanionAction.Lean, 0) <= 600, "");
             }
             using (CompanionArt warmed = CompanionArt.Load(""))
             {
@@ -1346,7 +1442,7 @@ namespace ChinaClock
                 CompanionPlayback cachedPlayback = new CompanionPlayback(warmed);
                 long now = DateTime.UtcNow.Ticks;
                 cachedPlayback.PlayOnce(CompanionAction.Happy, now);
-                for (int frame = 0; frame < warmed.FrameCount(CompanionAction.Happy); frame++)
+                for (int frame = 0; cachedPlayback.IsPlayingOnce && frame < 64; frame++)
                     cachedPlayback.Advance(cachedPlayback.NextAtUtcTicks);
                 check("全部动作可后台预热且单次播放结束后保留帧缓存",
                     warmed.LoadedClipCount == CompanionArt.ActionCount
@@ -1376,6 +1472,16 @@ namespace ChinaClock
                     check("外部资源可只替换 idle 且保留其他内置动作",
                         art.FrameCount(CompanionAction.Idle) == 1 && art.Duration(CompanionAction.Idle, 0) == 321
                         && art.FrameCount(CompanionAction.Love) == 8 && art.ExternalActionCount == 1, "");
+                    var custom = new CompanionPlayback(art);
+                    custom.PlayOnce(CompanionAction.Love, DateTime.UtcNow.Ticks);
+                    long finish = 0;
+                    for (int i = 0; custom.IsPlayingOnce && i < 64; i++)
+                    {
+                        finish = custom.NextAtUtcTicks;
+                        custom.Advance(finish);
+                    }
+                    check("回到自定义待机不跳帧、不改变原时长", custom.Action == CompanionAction.Idle
+                        && custom.FrameIndex == 0 && custom.NextAtUtcTicks == finish + 321 * TimeSpan.TicksPerMillisecond, "");
                     check("空图片与目录跳转只回退对应动作并计数",
                         art.ExternalErrorCount == 2 && art.FrameCount(CompanionAction.Warning) == 4
                         && art.FrameCount(CompanionAction.Happy) == 6, "");
@@ -1545,20 +1651,33 @@ namespace ChinaClock
                 }
 
                 DateTime created = new DateTime(2026, 12, 16, 12, 0, 0, DateTimeKind.Utc);
-                CompanionAmbientScheduler scheduler = new CompanionAmbientScheduler(created);
+                CompanionAmbientScheduler scheduler = new CompanionAmbientScheduler(created, 1);
                 CompanionAction ambient;
-                bool early = scheduler.TryGetAmbient(created.AddSeconds(20),
+                bool early = scheduler.TryGetAmbient(created.AddSeconds(14),
                     delegate(CompanionAction action) { return true; }, out ambient);
-                bool lean = scheduler.TryGetAmbient(created.AddSeconds(30),
+                bool lean = scheduler.TryGetAmbient(created.AddSeconds(15),
                     delegate(CompanionAction action) { return action == CompanionAction.Lean; }, out ambient)
                     && ambient == CompanionAction.Lean;
-                bool cooling = scheduler.TryGetAmbient(created.AddSeconds(31),
+                scheduler.SetActivity(1, created.AddSeconds(20));
+                bool cooling = scheduler.TryGetAmbient(created.AddSeconds(59),
                     delegate(CompanionAction action) { return true; }, out ambient);
-                bool sit = scheduler.TryGetAmbient(created.AddSeconds(105),
+                bool sit = scheduler.TryGetAmbient(created.AddSeconds(60),
                     delegate(CompanionAction action) { return action == CompanionAction.Sit; }, out ambient)
                     && ambient == CompanionAction.Sit;
-                check("待机小动作按可用资源轮播且启动三十秒后出现、间隔七十五秒",
+                check("标准档启动十五秒后展示，按可用资源轮播且间隔四十五秒",
                     !early && lean && !cooling && sit, "");
+                Func<CompanionAction, bool> all = delegate { return true; };
+                scheduler.SetActivity(0, created.AddSeconds(61));
+                bool quiet = !scheduler.TryGetAmbient(created.AddSeconds(100), all, out ambient)
+                    && scheduler.TryGetAmbient(created.AddSeconds(101), all, out ambient)
+                    && !scheduler.TryGetAmbient(created.AddSeconds(220), all, out ambient)
+                    && scheduler.TryGetAmbient(created.AddSeconds(221), all, out ambient);
+                scheduler.SetActivity(2, created.AddSeconds(222));
+                bool lively = scheduler.TryGetAmbient(created.AddSeconds(232), all, out ambient)
+                    && !scheduler.TryGetAmbient(created.AddSeconds(261), all, out ambient)
+                    && scheduler.TryGetAmbient(created.AddSeconds(262), all, out ambient);
+                check("运行中切换安静与活泼档，间隔分别变为两分钟和三十秒", quiet && lively, "");
+                scheduler = new CompanionAmbientScheduler(created, 1);
                 bool peek = scheduler.TryPeek(created);
                 bool repeatedPeek = scheduler.TryPeek(created.AddSeconds(44));
                 bool nextPeek = scheduler.TryPeek(created.AddSeconds(45));

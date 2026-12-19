@@ -576,11 +576,71 @@ namespace ChinaClock
         }
     }
 
-    // 纯状态机：刷新优先；单次互动结束后回落到当前警告或待机。
+    // 内置动作只重放选定片段。帧号仍对应原图，日期叠字和位图缓存无需复制或重排。
+    internal sealed class CompanionMotion
+    {
+        private readonly int _frameCount;
+        private readonly int[] _sequence;
+
+        private CompanionMotion(int count, int first, int last, int passes, bool swing = false)
+        {
+            _frameCount = count;
+            var frames = new List<int>();
+            for (int i = 0; i < first; i++) frames.Add(i);
+            for (int pass = 0; pass < passes; pass++)
+            {
+                // 往返时不重复两端，避免在转向处停顿两帧。
+                if (swing && pass > 0)
+                    for (int i = last - 1; i > first; i--) frames.Add(i);
+                for (int i = first; i <= last; i++) frames.Add(i);
+            }
+            for (int i = last + 1; i < count; i++) frames.Add(i);
+            _sequence = frames.ToArray();
+        }
+
+        private static readonly Dictionary<CompanionAction, CompanionMotion> Motions =
+            new Dictionary<CompanionAction, CompanionMotion>
+        {
+            // 原图帧数、循环起止帧（从 0 起）、总轮数。每帧时长统一由 animations.json 控制。
+            { CompanionAction.Pet, new CompanionMotion(8, 3, 5, 3, swing: true) },
+            { CompanionAction.Happy, new CompanionMotion(6, 2, 5, 3, swing: true) },
+            { CompanionAction.Shy, new CompanionMotion(7, 2, 5, 3) },
+            { CompanionAction.Love, new CompanionMotion(8, 5, 7, 3) },
+            { CompanionAction.Cheer, new CompanionMotion(9, 4, 7, 3) },
+            { CompanionAction.Stretch, new CompanionMotion(9, 4, 5, 3) },
+            { CompanionAction.Comfort, new CompanionMotion(7, 3, 5, 3) },
+            { CompanionAction.Water, new CompanionMotion(8, 3, 5, 3) },
+            { CompanionAction.Orange, new CompanionMotion(12, 2, 9, 3) },
+            { CompanionAction.Sit, new CompanionMotion(8, 0, 7, 3) },
+            { CompanionAction.Lean, new CompanionMotion(8, 0, 7, 3) },
+            { CompanionAction.Hair, new CompanionMotion(8, 2, 6, 3) },
+            { CompanionAction.Calendar, new CompanionMotion(10, 2, 6, 3) },
+            { CompanionAction.Writing, new CompanionMotion(9, 2, 6, 4) },
+            { CompanionAction.Reminder, new CompanionMotion(10, 3, 8, 5) },
+            { CompanionAction.Greeting, new CompanionMotion(9, 3, 6, 3, swing: true) },
+            { CompanionAction.Night, new CompanionMotion(9, 3, 5, 3) },
+            { CompanionAction.Birthday, new CompanionMotion(10, 6, 9, 3) }
+        };
+
+        internal static CompanionMotion For(CompanionArt art, CompanionAction action)
+        {
+            CompanionMotion motion;
+            if (!Motions.TryGetValue(action, out motion) || art.UsesExternalOverride(action)) return null;
+            // 内置帧表更新但播放片段未同步时，安全回退到原始帧序。
+            return motion._frameCount == art.FrameCount(action) ? motion : null;
+        }
+
+        internal int Length { get { return _sequence.Length; } }
+        internal int Frame(int step) { return _sequence[step]; }
+    }
+
+    // 拖动和正在播放的互动优先，结束后按最新额度与睡眠状态回落。
     internal sealed class CompanionPlayback
     {
         private const int WarningRestMs = 4000;
         private readonly CompanionArt _art;
+        private CompanionMotion _motion;
+        private int _step;
         private bool _refreshing, _warning, _dragging, _sleeping;
         private CompanionAction? _pendingOnce;
 
@@ -645,13 +705,6 @@ namespace ChinaClock
                 if (Action != CompanionAction.Drag) SetAction(CompanionAction.Drag, nowTicks);
                 return;
             }
-            if (refreshing)
-            {
-                CompanionAction active = _art.IsAvailable(CompanionAction.Working)
-                    ? CompanionAction.Working : CompanionAction.Idle;
-                if (Action != active) SetAction(active, nowTicks);
-                return;
-            }
             if (IsPlayingOnce) return;
             if (_pendingOnce.HasValue)
             {
@@ -663,34 +716,32 @@ namespace ChinaClock
                     return;
                 }
             }
-            CompanionAction next = warning && _art.IsAvailable(CompanionAction.Warning)
-                ? CompanionAction.Warning
-                : (_sleeping && _art.IsAvailable(CompanionAction.Sleep) ? CompanionAction.Sleep : CompanionAction.Idle);
+            CompanionAction next = RestingAction();
             if (Action != next) SetAction(next, nowTicks);
         }
 
-        internal bool Advance(long nowTicks)
+        internal bool Advance(long nowTicks, bool clickPending = false)
         {
             if (nowTicks < NextAtUtcTicks) return false;
             long frameDueTicks = NextAtUtcTicks;
-            if (IsPlayingOnce && FrameIndex == _art.FrameCount(Action) - 1)
+            int length = _motion == null ? _art.FrameCount(Action) : _motion.Length;
+            bool atEnd = IsPlayingOnce && _step == length - 1;
+            // 等待区分单击和双击时，沿当前动作的末两帧收势，不插入短暂的站姿。
+            bool bridgeClick = clickPending && IsPlayingOnce && Action != CompanionAction.Reminder
+                && !_art.UsesExternalOverride(Action) && length >= 2;
+            if (atEnd && !bridgeClick)
             {
                 SetAction(RestingAction(), nowTicks);
                 return true;
             }
-            if (Action == CompanionAction.Warning && FrameIndex == _art.FrameCount(Action) - 1)
-            {
-                // 末帧休息后重新播放，让低额度状态仍有生命感；长停驻期间不制造无效重绘。
-                FrameIndex = 0;
-                NextAtUtcTicks = StableNextAt(frameDueTicks, nowTicks, _art.Duration(Action, 0));
-                return true;
-            }
-            FrameIndex = (FrameIndex + 1) % _art.FrameCount(Action);
-            long duration = _art.Duration(Action, FrameIndex);
-            if (Action == CompanionAction.Warning && FrameIndex == _art.FrameCount(Action) - 1)
+            _step = atEnd ? length - 2 : (_step + 1) % length;
+            FrameIndex = _motion == null ? _step : _motion.Frame(_step);
+            int duration = _art.Duration(Action, FrameIndex);
+            if (bridgeClick && _step >= length - 2) duration = Math.Min(duration, 180);
+            if (Action == CompanionAction.Warning && FrameIndex == length - 1)
                 duration = Math.Max(duration, WarningRestMs);
             // 以原计划时间而不是迟到的 Tick 时间排下一帧，避免 UI 偶发卡顿时误差逐帧累积。
-            NextAtUtcTicks = StableNextAt(frameDueTicks, nowTicks, (int)duration);
+            NextAtUtcTicks = StableNextAt(frameDueTicks, nowTicks, duration);
             return true;
         }
 
@@ -713,25 +764,30 @@ namespace ChinaClock
         {
             _dragging = _sleeping = false;
             _pendingOnce = null;
-            SetAction(CompanionAction.Idle, nowTicks);
+            SetAction(CompanionAction.Idle, nowTicks, true);
         }
 
         private CompanionAction RestingAction()
         {
             if (_dragging) return CompanionAction.Drag;
-            if (_refreshing && _art.IsAvailable(CompanionAction.Working)) return CompanionAction.Working;
+            if (_refreshing) return _art.IsAvailable(CompanionAction.Working)
+                ? CompanionAction.Working : CompanionAction.Idle;
             if (_warning && _art.IsAvailable(CompanionAction.Warning)) return CompanionAction.Warning;
             if (_sleeping && _art.IsAvailable(CompanionAction.Sleep)) return CompanionAction.Sleep;
             return CompanionAction.Idle;
         }
 
-        private void SetAction(CompanionAction action, long nowTicks)
+        private void SetAction(CompanionAction action, long nowTicks, bool reset = false)
         {
             if (!_art.TryLoad(action)) action = CompanionAction.Idle;
             if (!_art.TryLoad(CompanionAction.Idle)) throw new InvalidDataException("Required companion idle is unavailable.");
+            // 内置待机前三帧相同。回落时从眨眼前的短帧接入，之后照常循环。
+            bool blink = !reset && Action != CompanionAction.Idle && action == CompanionAction.Idle
+                && !_art.UsesExternalOverride(action) && _art.FrameCount(action) == 6;
             Action = action;
-            FrameIndex = 0;
-            NextAtUtcTicks = nowTicks + _art.Duration(action, 0) * TimeSpan.TicksPerMillisecond;
+            _motion = CompanionMotion.For(_art, action);
+            _step = FrameIndex = blink ? 2 : 0;
+            NextAtUtcTicks = nowTicks + _art.Duration(action, FrameIndex) * TimeSpan.TicksPerMillisecond;
         }
     }
 
@@ -769,12 +825,21 @@ namespace ChinaClock
         private DateTime _nextAmbientUtc;
         private DateTime _lastPeekUtc = DateTime.MinValue;
         private int _nextAmbientIndex;
+        private int _intervalSeconds;
 
-        internal CompanionAmbientScheduler(DateTime utcNow)
+        internal CompanionAmbientScheduler(DateTime utcNow, int activity)
         {
             _createdUtc = utcNow;
-            // 让人物在启动后不久就表现出生命力，之后仍以低频率穿插小动作。
-            _nextAmbientUtc = utcNow.AddSeconds(30);
+            SetActivity(activity, utcNow);
+        }
+
+        internal void SetActivity(int activity, DateTime utcNow)
+        {
+            int interval = activity == 0 ? 120 : (activity == 2 ? 30 : 45);
+            if (_intervalSeconds == interval) return;
+            _intervalSeconds = interval;
+            // 启动或切档后提前展示第一次小动作，其他设置变化不重置计时。
+            _nextAmbientUtc = utcNow.AddSeconds(interval / 3);
         }
 
         internal bool TryGetAmbient(DateTime utcNow, Func<CompanionAction, bool> available,
@@ -788,7 +853,7 @@ namespace ChinaClock
                 _nextAmbientIndex = (_nextAmbientIndex + 1) % AmbientActions.Length;
                 if (!available(candidate)) continue;
                 action = candidate;
-                _nextAmbientUtc = utcNow.AddSeconds(75);
+                _nextAmbientUtc = utcNow.AddSeconds(_intervalSeconds);
                 return true;
             }
             _nextAmbientUtc = utcNow.AddMinutes(1);
@@ -797,7 +862,7 @@ namespace ChinaClock
 
         internal bool TryPeek(DateTime utcNow)
         {
-            if (_lastPeekUtc != DateTime.MinValue && utcNow - _lastPeekUtc < TimeSpan.FromSeconds(45)) return false;
+            if (_lastPeekUtc != DateTime.MinValue && utcNow - _lastPeekUtc < TimeSpan.FromSeconds(_intervalSeconds)) return false;
             _lastPeekUtc = utcNow;
             return true;
         }

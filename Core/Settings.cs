@@ -55,6 +55,7 @@ namespace ChinaClock
         }
         // 桌面伙伴与订阅额度独立启停；--quota-demo 临时同时预览，不修改这些设置。
         public static bool CompanionEnabled = false;
+        public static int CompanionActivity = 1; // 0=安静 1=标准 2=活泼
         public static bool QuotaEnabled = false;
         public static int QuotaRefreshMinutes = 1;
         public static int QuotaWarningPercent = 20; // 0 表示只对耗尽预警；周期额度低于该值进入偏低状态。
@@ -148,6 +149,7 @@ namespace ChinaClock
         private static void ResetDesktopModules()
         {
             CompanionEnabled = false;
+            CompanionActivity = 1;
             QuotaEnabled = false;
             QuotaRefreshMinutes = 1;
             QuotaWarningPercent = 20;
@@ -209,6 +211,10 @@ namespace ChinaClock
                     if (bool.TryParse(v, out saved)) _panelPositionSaved = saved;
                     break;
                 case "CompanionEnabled": CompanionEnabled = GetBool(v, CompanionEnabled); break;
+                case "CompanionActivity":
+                    int activity = GetInt(v, 1);
+                    CompanionActivity = activity >= 0 && activity <= 2 ? activity : 1;
+                    break;
                 case "QuotaEnabled": QuotaEnabled = GetBool(v, QuotaEnabled); break;
                 case "QuotaRefreshMinutes": QuotaRefreshMinutes = Math.Max(1, Math.Min(1440, GetInt(v, 1))); break;
                 case "QuotaWarningPercent": QuotaWarningPercent = Math.Max(0, Math.Min(99, GetInt(v, 20))); break;
@@ -301,6 +307,7 @@ namespace ChinaClock
                 lines.Add("PanelY=" + PanelY);
                 lines.Add("PanelPositionSaved=" + PanelPosition.HasValue);
                 lines.Add("CompanionEnabled=" + CompanionEnabled);
+                lines.Add("CompanionActivity=" + CompanionActivity);
                 lines.Add("QuotaEnabled=" + QuotaEnabled);
                 lines.Add("QuotaRefreshMinutes=" + QuotaRefreshMinutes);
                 lines.Add("QuotaWarningPercent=" + QuotaWarningPercent);
