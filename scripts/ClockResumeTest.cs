@@ -36,10 +36,21 @@ internal static class ClockResumeTest
             if (desktop == IntPtr.Zero || !SetThreadDesktop(desktop))
                 throw new System.ComponentModel.Win32Exception();
             Assembly app = Assembly.LoadFrom(args[0]);
+            if (args.Length > 1 && args[1] == "--panel-startup") { CheckPanelStartup(app, data, true); return 0; }
+            if (args.Length > 1 && args[1] == "--widgets") { CheckWidgetActions(app, data); return 0; }
+            if (args.Length > 1 && args[1] == "--widget-menu") { CheckWidgetMenu(app, data); return 0; }
+            if (args.Length > 1 && args[1] == "--resize") { CheckWidgetResizing(app, data); return 0; }
+            if (args.Length > 1 && args[1] == "--toolbar") { CheckToolbar(app, data); return 0; }
             Check(app);
             CheckAgendaFocus(app);
             CheckFirstRun(app, data);
             CheckQuotaDemo(app);
+            CheckDesktopWidgets(app, data);
+            CheckWidgetActions(app, data);
+            CheckToolbar(app, data);
+            CheckWidgetResizing(app, data);
+            CheckWidgetMenu(app, data);
+            CheckPanelStartup(app, data, false);
             Console.WriteLine("PASS taskbar clock resumes immediately and keeps ticking after fullscreen.");
             return 0;
         }
@@ -92,6 +103,388 @@ internal static class ClockResumeTest
                 throw new Exception("The restored clock did not advance.");
             CheckClockMenu(app, clock);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckToolbar(Assembly app, string data)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        const BindingFlags shared = BindingFlags.Static | BindingFlags.NonPublic;
+        string path = Path.Combine(data, "settings.ini");
+        File.WriteAllText(path, "HotkeyEnabled=False\nAutoFetchHolidays=False\nShowSeconds=True\nShowWeekday=False\n" +
+            "ShowDateLine=False\nShowSecondClock=False\nShowWeekNumbers=False\nClockFontSize=2\nCalendarFontSize=4\n" +
+            "CustomTimeFormat=\nAccent=#D97941\nThemeMode=1\n");
+        var type = app.GetType("ChinaClock.ClockForm");
+        var model = app.GetType("ChinaClock.CalendarToolbar");
+        string order = (string)model.GetMethod("Normalize", shared).Invoke(null, new object[] { "today,quick,today,invalid" });
+        if (order != "today,quick,more") throw new Exception("Unusable toolbar order.");
+        var visible = (System.Collections.IList)model.GetMethod("Visible", shared).Invoke(null,
+            new object[] { "today,add,widgets,settings,sync,more", 140, new Func<int,int>(n => n) });
+        if (!visible.Contains("more") || visible.Count != 2) throw new Exception("Toolbar overflow dropped More.");
+        using (var clock = (Form)Activator.CreateInstance(type, true, -1, false, false, false, false, false, false, false))
+        {
+            clock.Show();
+            Application.DoEvents();
+            var panel = (Form)type.GetField("_panel", fields).GetValue(clock);
+            Type p = panel.GetType();
+            panel.Refresh();
+            var buttons = (System.Collections.Generic.List<Rectangle>)p.GetField("_toolBounds", fields).GetValue(panel);
+            var tools = (System.Collections.Generic.List<string>)p.GetField("_tools", fields).GetValue(panel);
+            if (string.Join(",", tools) != "recent,add,widgets,more,today") throw new Exception("Wrong default toolbar.");
+            for (int i = 0; i < buttons.Count; i++)
+            {
+                Point center = new Point(buttons[i].Left + buttons[i].Width / 2, buttons[i].Top + buttons[i].Height / 2);
+                if ((int)p.GetMethod("ToolAt", fields).Invoke(panel, new object[] { center }) != i ||
+                    (i > 0 && buttons[i].IntersectsWith(buttons[i - 1]))) throw new Exception("Incorrect hit target.");
+            }
+            SnapshotCalendar(panel, "calendar-toolbar");
+            var showMenu = p.GetMethod("ShowToolMenu", fields);
+            using (var add = (ContextMenuStrip)showMenu.Invoke(panel, new object[] { "add", buttons[1] }))
+            {
+                Application.DoEvents();
+                CheckToolPopup(panel, add, buttons[1], "toolbar-add");
+                if (add.Items.Count != 4 || add.Items[1].Text != "公历生日" || add.Items[2].Text != "农历生日")
+                    throw new Exception("New item menu mismatch.");
+                add.Close(ToolStripDropDownCloseReason.Keyboard);
+                Application.DoEvents();
+            }
+            using (var menu = (ContextMenuStrip)showMenu.Invoke(panel, new object[] { "more", buttons[3] }))
+            {
+                Application.DoEvents();
+                if (!menu.Visible || !panel.Visible) throw new Exception("Opening More closed the calendar.");
+                CheckToolPopup(panel, menu, buttons[3], "toolbar-more");
+                if (menu.Items.Count != 4 || menu.Items[1].Text != "日历订阅与同步" || menu.Items[3].Text != "自定义工具栏…")
+                    throw new Exception("Wrong More menu.");
+                menu.Close(ToolStripDropDownCloseReason.Keyboard);
+                Application.DoEvents();
+                if (!panel.Visible) throw new Exception("Dismissing More closed the calendar.");
+            }
+            using (var widgets = (ContextMenuStrip)showMenu.Invoke(panel, new object[] { "widgets", buttons[2] }))
+            {
+                Application.DoEvents();
+                CheckToolPopup(panel, widgets, buttons[2], "toolbar-widgets-off");
+                if (widgets.Items.Count != 6 || widgets.Items[3].Enabled || widgets.Items[4].Enabled)
+                    throw new Exception("Empty widget menu mismatch.");
+                var cards = (Form[])type.GetField("_widgets", fields).GetValue(clock);
+                string lastClose = "";
+                widgets.Closing += delegate(object sender, ToolStripDropDownClosingEventArgs e) { lastClose += " " + e.CloseReason + " " + e.Cancel; };
+                widgets.Items[0].PerformClick();
+                Application.DoEvents();
+                if (!widgets.Visible) throw new Exception("Unexpected widget dismissal " + lastClose);
+                if (!((ToolStripMenuItem)widgets.Items[0]).Checked || !widgets.Items[3].Enabled ||
+                    widgets.Items[4].Enabled || !widgets.Visible) throw new Exception("Single widget state mismatch.");
+                widgets.Items[1].PerformClick();
+                Application.DoEvents();
+                if (!widgets.Visible) throw new Exception("Unexpected dismissal after second card " + lastClose);
+                widgets.Items[2].PerformClick();
+                Application.DoEvents();
+                if (!widgets.Visible) throw new Exception("Unexpected widget dismissal on toggle " + lastClose);
+                if (!widgets.Items[4].Enabled || !panel.Visible)
+                    throw new Exception("Cannot use the same menu for multiple widget changes.");
+                CheckToolPopup(panel, widgets, buttons[2], "toolbar-widgets");
+                widgets.Close(ToolStripDropDownCloseReason.Keyboard);
+                Application.DoEvents();
+                if (cards[0] == null || cards[1] == null || cards[2] == null)
+                    throw new Exception("Widget changes were not applied on close.");
+            }
+            using (var widgets = (ContextMenuStrip)showMenu.Invoke(panel, new object[] { "widgets", buttons[2] }))
+            {
+                Application.DoEvents();
+                var cards = (Form[])type.GetField("_widgets", fields).GetValue(clock);
+                for (int i = 0; i < 3; ++i)
+                {
+                    if (!((ToolStripMenuItem)widgets.Items[i]).Checked) throw new Exception("Missing widget checkmark.");
+                    widgets.Items[i].PerformClick();
+                }
+                if (widgets.Items[3].Enabled) throw new Exception("Peek enabled with no widgets.");
+                widgets.Close(ToolStripDropDownCloseReason.Keyboard);
+                Application.DoEvents();
+                if (cards[0] != null || cards[1] != null || cards[2] != null)
+                    throw new Exception("Widget menu failed to disable cards.");
+            }
+            DateTime day = new DateTime(2028, 2, 29);
+            p.GetMethod("SelectDate", fields).Invoke(panel, new object[] { day });
+            var edit = app.GetType("ChinaClock.AgendaEditForm");
+            foreach (int kind in new[] {2, 3, 4})
+            using (var form = (Form)edit.GetMethod("NewForDay", shared).Invoke(null, new object[] { day, kind }))
+            {
+                if (((ComboBox)edit.GetField("_cboKind", fields).GetValue(form)).SelectedIndex != kind ||
+                    ((NumericUpDown)edit.GetField("_nudSD", fields).GetValue(form)).Value != 29 ||
+                    ((DateTimePicker)edit.GetField("_d1", fields).GetValue(form)).Value.Date != day)
+                    throw new Exception("Birthday/countdown did not inherit the selected date.");
+            }
+            // Drive a real modal editor on the isolated desktop. Only the temporary agenda is touched.
+            string agendaFile = Path.Combine(data, "agenda.txt");
+            using (var commit = new System.Windows.Forms.Timer { Interval = 50 })
+            {
+                commit.Tick += delegate
+                {
+                    Form modal = panel.OwnedForms.Length == 0 ? null : panel.OwnedForms[0];
+                    if (modal == null || modal.GetType() != edit) return;
+                    commit.Stop();
+                    ((TextBox)edit.GetField("_tbText", fields).GetValue(modal)).Text = "工具栏倒数测试";
+                    edit.GetMethod("Save", fields).Invoke(modal, null);
+                };
+                commit.Start();
+                p.GetMethod("RunTool", fields).Invoke(panel, new object[] { "countdown", buttons[1] });
+                Application.DoEvents();
+                if (!panel.Visible || !File.ReadAllText(agendaFile).Contains("倒数 2028-02-29|工具栏倒数测试"))
+                    throw new Exception("Countdown action failed to append the selected date.");
+            }
+            using (var create = (ContextMenuStrip)showMenu.Invoke(panel, new object[] { "add", buttons[1] }))
+            {
+                Application.DoEvents();
+                if (!create.Visible || !create.Items[0].AccessibleName.Contains("2月29日") ||
+                    !create.Items[1].AccessibleName.Contains("每年 2月29日")) throw new Exception("Quick entry date missing.");
+                CheckToolPopup(panel, create, buttons[1], "toolbar-leap");
+                create.Items[0].PerformClick();
+                if (create.Visible) create.Close(ToolStripDropDownCloseReason.ItemClicked);
+                Application.DoEvents();
+                var quick = (Form)type.GetField("_quickEntry", fields).GetValue(clock);
+                if (quick == null || (DateTime)quick.GetType().GetField("_day", fields).GetValue(quick) != day)
+                    throw new Exception("Quick entry date mismatch.");
+                quick.Close();
+            }
+            var custom = app.GetType("ChinaClock.ToolbarDialog");
+            using (var form = (Form)Activator.CreateInstance(custom, true))
+            {
+                form.Show();
+                Application.DoEvents();
+                Snapshot(form, "toolbar-settings");
+                var list = (CheckedListBox)custom.GetField("_list", fields).GetValue(form);
+                list.SelectedIndex = 1;
+                custom.GetMethod("MoveRow", fields).Invoke(form, new object[] { -1 });
+                list.SetItemChecked(1, false);
+                list.SetItemChecked(3, false);
+                custom.GetMethod("ApplyOrder", fields).Invoke(form, null);
+                if (!File.ReadAllText(path).Contains("ToolbarOrder=add,widgets,more,today"))
+                    throw new Exception("Order or visibility failed to persist.");
+                form.Close();
+            }
+            var dialog = app.GetType("ChinaClock.TaskbarTimeDialog");
+            using (var form = (Form)Activator.CreateInstance(dialog, new object[] { clock }))
+            {
+                form.Show();
+                Application.DoEvents();
+                var template = (ComboBox)dialog.GetField("_template", fields).GetValue(form);
+                var time = (TextBox)dialog.GetField("_tbFormat", fields).GetValue(form);
+                var date = (TextBox)dialog.GetField("_tbDate", fields).GetValue(form);
+                if (template.SelectedIndex != 0 || time.Text != "") throw new Exception("Unexpected default template.");
+                var fit = type.GetMethod("FitToNativeClock", fields);
+                type.GetField("_trayRect", fields).SetValue(clock, new Rectangle(0, 1000, 1920, 48));
+                fit.Invoke(clock, new object[] { new Rectangle(1810, 1000, 92, 48) });
+                Snapshot(form, "clock-standard");
+                ((CheckBox)dialog.GetField("_cbSeconds", fields).GetValue(form)).Checked = false;
+                template.SelectedIndex = 1;
+                var timer = (System.Windows.Forms.Timer)type.GetField("_uiTimer", fields).GetValue(clock);
+                if (timer.Enabled && timer.Interval > 1000) throw new Exception("Seconds failed to resume.");
+                if (clock.Width > 102 || !((string)type.GetField("_compactBottom", fields).GetValue(clock)).Contains("周"))
+                    throw new Exception("Compact template missed the width budget or weekday.");
+                Snapshot(form, "clock-compact");
+                date.Text = "{错}";
+                if (File.ReadAllText(path).Contains("{错}")) throw new Exception("Invalid template persisted.");
+                date.Text = "yyyy年MM月dd日 {星期}";
+                time.Text = "HH:mm:ss.fffffff";
+                fit.Invoke(clock, new object[] { new Rectangle(1850, 1000, 50, 48) });
+                string top = (string)type.GetField("_compactTop", fields).GetValue(clock);
+                string bottom = (string)type.GetField("_compactBottom", fields).GetValue(clock);
+                if (clock.Width > 60 || top.Length != 5 || bottom.Length >= 11) throw new Exception("Narrow clock failed to shorten.");
+                Snapshot(form, "clock-narrow");
+                template.SelectedIndex = 0;
+                if (time.Text != "" || !File.ReadAllText(path).Contains("CompactClock=False"))
+                    throw new Exception("Switching back changed the standard template.");
+                form.Close();
+            }
+            clock.Close();
+        }
+        File.WriteAllText(path, "HotkeyEnabled=False\nAutoFetchHolidays=False\nThemeMode=2\nToolbarOrder=more\n" +
+            "WidgetPeekKey=J\nWidgetToday=True\nWidgetMonth=True\nAccent=#D97941\nCalendarFontSize=0\n");
+        using (var clock = (Form)Activator.CreateInstance(type, true, -1, false, false, false, false, false, false, false))
+        {
+            clock.Show();
+            Application.DoEvents();
+            var panel = (Form)type.GetField("_panel", fields).GetValue(clock);
+            var p = panel.GetType();
+            panel.Refresh();
+            var anchor = ((System.Collections.Generic.List<Rectangle>)p.GetField("_toolBounds", fields).GetValue(panel))[0];
+            var showMenu = p.GetMethod("ShowToolMenu", fields);
+            foreach (string key in new[] { "more", "add", "widgets" })
+            using (var menu = (ContextMenuStrip)showMenu.Invoke(panel, new object[] { key, anchor }))
+            {
+                Application.DoEvents();
+                CheckToolPopup(panel, menu, anchor, "toolbar-dark-" + key);
+                if (key == "more" && (menu.Items.Count != 11 || menu.Items[1].Text != "新建" ||
+                    menu.Items[2].Text != "组件" || menu.Items[10].Text != "自定义工具栏…"))
+                    throw new Exception("Missing overflow items.");
+                if (key == "widgets" && (!((ToolStripMenuItem)menu.Items[0]).Checked ||
+                    ((ToolStripMenuItem)menu.Items[1]).Checked || !menu.Items[4].Enabled ||
+                    menu.Items[3].AccessibleName.Contains("Ctrl+Alt+K")))
+                    throw new Exception("Dark widget menu lost toggle or shortcut preferences.");
+                menu.Close(ToolStripDropDownCloseReason.Keyboard);
+                Application.DoEvents();
+            }
+            clock.Close();
+        }
+        Console.WriteLine("PASS calendar toolbar, themed menus, overflow, widget toggles, quick entry, selected date, persistence and compact clock.");
+    }
+
+    private static void CheckToolPopup(Form panel, ContextMenuStrip menu, Rectangle anchor, string name)
+    {
+        if (!menu.Visible || !panel.Visible || menu.Region == null ||
+            !Screen.FromControl(panel).WorkingArea.Contains(menu.Bounds) ||
+            menu.Bounds.IntersectsWith(panel.RectangleToScreen(anchor)))
+            throw new Exception(name + " not visible, clipped or covering anchor: " + menu.Bounds);
+        for (int i = 0; i < menu.Items.Count; i++)
+        {
+            var bounds = menu.Items[i].Bounds;
+            if (bounds.Height < 30 || !menu.ClientRectangle.Contains(bounds) ||
+                i > 0 && bounds.IntersectsWith(menu.Items[i - 1].Bounds))
+                throw new Exception("Invalid toolbar row " + i + " " + bounds);
+        }
+        Snapshot(menu, name);
+    }
+
+    // The focused checklist redraws on WM_KILLFOCUS, even after the modal FormClosed event.
+    // Exercise the caption's real hit target and make sure clicking X cancels the dialog.
+    private static bool ClickToolbarClose(Form dialog)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var list = (CheckedListBox)dialog.GetType().GetField("_list", fields).GetValue(dialog);
+        if (!list.Focus()) return false;
+        var close = (Rectangle)dialog.GetType().BaseType.GetField("_closeRect", fields).GetValue(dialog);
+        var point = (IntPtr)(((close.Top + close.Height / 2) << 16) | (close.Left + close.Width / 2));
+        IntPtr hwnd = dialog.Handle;
+        SendMessage(hwnd, 0x0200, IntPtr.Zero, point); // WM_MOUSEMOVE
+        SendMessage(hwnd, 0x0201, (IntPtr)1, point);   // WM_LBUTTONDOWN
+        if (dialog.IsHandleCreated) SendMessage(hwnd, 0x0202, IntPtr.Zero, point);
+        return dialog.DialogResult == DialogResult.Cancel;
+    }
+
+    // Open the actual menu command. Showing a dialog by itself misses the topmost calendar
+    // and its transparent reservation for the day card.
+    private static void CheckPanelDialog(Form panel, string menuKey, int item, string expected)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = panel.GetType();
+        var bounds = (Rectangle)type.GetProperty("CalendarScreenBounds", fields).GetValue(panel, null);
+        var tools = (System.Collections.Generic.List<string>)type.GetField("_tools", fields).GetValue(panel);
+        var buttons = (System.Collections.Generic.List<Rectangle>)type.GetField("_toolBounds", fields).GetValue(panel);
+        var anchor = buttons[tools.IndexOf(menuKey)];
+        using (var menu = (ContextMenuStrip)type.GetMethod("ShowToolMenu", fields).Invoke(panel, new object[] { menuKey, anchor }))
+        using (var inspect = new System.Windows.Forms.Timer { Interval = 80 })
+        {
+            Application.DoEvents();
+            string failure = "No modal opened for " + expected;
+            inspect.Tick += delegate
+            {
+                foreach (Form modal in Application.OpenForms)
+                {
+                    if (!modal.Modal || !modal.Visible) continue;
+                    inspect.Stop();
+                    var work = Screen.FromRectangle(bounds).WorkingArea;
+                    int x = Math.Max(work.Left, Math.Min(work.Right - modal.Width, bounds.Left + (bounds.Width - modal.Width) / 2));
+                    int y = Math.Max(work.Top, Math.Min(work.Bottom - modal.Height, bounds.Top + (bounds.Height - modal.Height) / 2));
+                    bool above = IsAbove(modal, panel);
+                    bool ownerDisabled = (GetStyle(panel.Handle, -16) & 0x08000000) != 0; // WS_DISABLED during ShowDialog
+                    if (modal.GetType().Name == expected && modal.Owner == panel && modal.Enabled && ownerDisabled &&
+                        above && !modal.TopMost && !panel.TopMost && modal.Location == new Point(x, y))
+                    {
+                        failure = null;
+                        if (expected == "ToolbarDialog") SnapshotCalendar(panel, "calendar-custom", modal);
+                    }
+                    else
+                        failure = modal.GetType().Name + " owned=" + (modal.Owner == panel) + " disabledOwner=" + ownerDisabled +
+                            " above=" + above + " actual=" + modal.Bounds +
+                            " expected=" + new Point(x, y) + " calendar=" + bounds;
+                    if (modal.GetType().Name == "ToolbarDialog")
+                    {
+                        if (ClickToolbarClose(modal)) break;
+                        failure = "Toolbar close button did not cancel with the checklist focused.";
+                    }
+                    modal.Close();
+                    break;
+                }
+            };
+            inspect.Start();
+            menu.Items[item].PerformClick();
+            if (menu.Visible) menu.Close(ToolStripDropDownCloseReason.ItemClicked);
+            Application.DoEvents();
+            if (failure != null) throw new Exception(failure);
+            if (!panel.Visible || (GetStyle(panel.Handle, -16) & 0x08000000) != 0 || !panel.TopMost)
+                throw new Exception("Calendar not restored after " + expected);
+        }
+    }
+
+    // Reproduce --show-panel with both the topmost companion and all three desktop cards.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckPanelStartup(Assembly app, string data, bool standalone)
+    {
+        if (standalone)
+        {
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+        }
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        File.WriteAllText(Path.Combine(data, "settings.ini"), "HotkeyEnabled=False\nAutoFetchHolidays=False\n" +
+            "CompanionEnabled=True\nQuotaEnabled=False\nWidgetToday=True\nWidgetMonth=True\nWidgetCountdown=True\n" +
+            "CalendarFontSize=4\nAccent=#D97941\nWidgetMonthDimensions=545,549\nWidgetCountdownDimensions=423,151\nWidgetPeekKey=\n");
+        var type = app.GetType("ChinaClock.ClockForm", true);
+        var getPanel = type.GetField("_panel", fields);
+        using (var clock = (Form)Activator.CreateInstance(type, true, -1, false, false, false, false, false, false, false))
+        using (var other = new Form())
+        {
+            clock.Show();
+            Application.DoEvents();
+            var overlay = (Form)type.GetField("_desktopOverlay", fields).GetValue(clock);
+            var widgets = (Form[])type.GetField("_widgets", fields).GetValue(clock);
+            if (overlay == null || overlay.IsDisposed || Array.Exists(widgets, w => w == null || w.IsDisposed))
+                throw new Exception("Missing desktop companion or card at startup.");
+            var open = type.GetMethod("OpenPanel", fields);
+            for (int i = 0; i < 12; i++)
+            {
+                if (i != 0) open.Invoke(clock, null);
+                var panel = (Form)getPanel.GetValue(clock);
+                if (panel == null || panel.IsDisposed || !panel.Visible)
+                    throw new Exception("Calendar lost during topmost overlay startup, cycle " + i);
+                panel.Refresh();
+                if (i == 0)
+                {
+                    CheckPanelDialog(panel, "more", 3, "ToolbarDialog");
+                    CheckPanelDialog(panel, "more", 0, "AgendaManagerForm");
+                    CheckPanelDialog(panel, "add", 1, "AgendaEditForm");
+                    CheckPanelDialog(panel, "add", 2, "AgendaEditForm");
+                    CheckPanelDialog(panel, "add", 3, "AgendaEditForm");
+                    panel.GetType().GetMethod("OpenCard").Invoke(panel, new object[] { DateTime.Today });
+                    CheckPanelDialog(panel, "more", 3, "ToolbarDialog");
+                    Console.WriteLine("PASS calendar dialogs positioned correctly, toolbar X closes with focused list, including expanded day card.");
+                }
+                bool destroyed = false;
+                // A pending WM_PAINT can be dispatched while WinForms drains callbacks in DestroyHandle.
+                // Inject that paint at teardown so the check does not depend on COM timing or UI language.
+                panel.HandleDestroyed += delegate
+                {
+                    destroyed = true;
+                    using (var bitmap = new Bitmap(panel.Width, panel.Height))
+                    using (var graphics = Graphics.FromImage(bitmap))
+                    using (var args = new PaintEventArgs(graphics, new Rectangle(Point.Empty, bitmap.Size)))
+                        panel.GetType().GetMethod("OnPaint", fields).Invoke(panel, new object[] { args });
+                };
+                if (i % 2 == 0)
+                {
+                    other.Show();
+                    other.Activate();
+                }
+                else panel.Close();
+                Application.DoEvents();
+                if (!destroyed || !panel.IsDisposed)
+                    throw new Exception("Calendar remained open after dismissal, cycle " + i);
+                other.Hide();
+            }
+            if (overlay.IsDisposed || clock.IsDisposed) throw new Exception("Unexpected shutdown during panel cycling.");
+            clock.Close();
+        }
+        Console.WriteLine("PASS topmost companion + desktop widgets + startup calendar, repeated focus changes and teardown paints.");
     }
 
     private static void CheckClockMenu(Assembly app, Form clock)
@@ -209,6 +602,438 @@ internal static class ClockResumeTest
             calendar.Close();
         }
         Console.WriteLine("PASS agenda caret is clear on open, click, typing and clearing.");
+    }
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int GetStyle(IntPtr hwnd, int index);
+    [DllImport("user32.dll")]
+    private static extern bool GetLayeredWindowAttributes(IntPtr hwnd, out uint key, out byte alpha, out uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr hwnd, int command);
+
+    private static bool IsAbove(Form front, Form back)
+    {
+        IntPtr hwnd = back.Handle;
+        for (int i = 0; i < 100 && hwnd != IntPtr.Zero; i++)
+        {
+            hwnd = GetWindow(hwnd, 3);
+            if (hwnd == front.Handle) return true;
+        }
+        return false;
+    }
+
+    private static void SnapshotCalendar(Form panel, string name, Form dialog = null)
+    {
+        string path = Environment.GetEnvironmentVariable("TICKUMO_TEST_SHOTS");
+        if (string.IsNullOrEmpty(path)) return;
+        var bounds = (Rectangle)panel.GetType().GetProperty("CalendarScreenBounds", BindingFlags.Instance | BindingFlags.NonPublic)
+            .GetValue(panel, null);
+        using (var image = new Bitmap(panel.Width, panel.Height))
+        {
+            panel.DrawToBitmap(image, panel.ClientRectangle);
+            if (dialog != null) dialog.DrawToBitmap(image, panel.RectangleToClient(dialog.Bounds));
+            using (var area = image.Clone(panel.RectangleToClient(bounds), image.PixelFormat))
+                area.Save(Path.Combine(path, name + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+        }
+    }
+
+    private static void Snapshot(Control form, string name)
+    {
+        string path = Environment.GetEnvironmentVariable("TICKUMO_TEST_SHOTS");
+        if (string.IsNullOrEmpty(path)) return;
+        using (var image = new Bitmap(form.Width, form.Height))
+        {
+            form.DrawToBitmap(image, form.ClientRectangle);
+            image.Save(Path.Combine(path, name + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckDesktopWidgets(Assembly app, string data)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        string settings = Path.Combine(data, "settings.ini"), agenda = Path.Combine(data, "agenda.txt");
+        DateTime day = DateTime.UtcNow.AddHours(8).Date;
+        string old = day.ToString("yyyy-MM-dd") + "|23:59 已有日程";
+        File.WriteAllLines(agenda, new[] { old, "倒数 " + day.AddDays(36).ToString("yyyy-MM-dd") + "|项目发布" });
+        File.WriteAllText(settings, "HotkeyEnabled=False\nAutoFetchHolidays=False\nWidgetToday=True\nWidgetMonth=True\n" +
+            "WidgetCountdown=True\nWidgetTarget=next\nWidgetOpacity=85\nWidgetClickThrough=True\nWidgetQuickKey=N\n" +
+            "WidgetPeekKey=K\nThemeMode=1\nAccent=#D97941\n");
+        app.GetType("ChinaClock.AgendaStore").GetMethod("Reload").Invoke(null, null);
+        Type type = app.GetType("ChinaClock.ClockForm", true);
+        using (var clock = (Form)Activator.CreateInstance(type, false, -1, false, false, false, false, false, false, false))
+        {
+            clock.Show();
+            Application.DoEvents();
+            var widgets = (Form[])type.GetField("_widgets", fields).GetValue(clock);
+            if (type.GetField("_quotaService", fields).GetValue(clock) != null ||
+                type.GetField("_desktopOverlay", fields).GetValue(clock) != null)
+                throw new Exception("Widgets started unrelated services.");
+            foreach (Form widget in widgets)
+            {
+                uint key, flags;
+                byte alpha;
+                if (!widget.Visible || (GetStyle(widget.Handle, -20) & 0x80020) != 0x80020 ||
+                    !GetLayeredWindowAttributes(widget.Handle, out key, out alpha, out flags) || alpha != 217)
+                    throw new Exception("Incorrect widget visibility, hit testing or opacity: " + widget.Text);
+                Snapshot(widget, "widget-" + Array.IndexOf(widgets, widget));
+            }
+            var cover = new Form { StartPosition = FormStartPosition.Manual, Bounds = widgets[0].Bounds };
+            cover.Show();
+            Application.DoEvents();
+            IntPtr hotkey = (IntPtr)0xb00d;
+            SendMessage(clock.Handle, 0x312, hotkey, IntPtr.Zero);
+            foreach (Form widget in widgets)
+                if (!widget.TopMost || (GetStyle(widget.Handle, -20) & 0x20) != 0)
+                    throw new Exception("Peek should unlock and raise all widgets.");
+            SendMessage(clock.Handle, 0x312, hotkey, IntPtr.Zero);
+            if (widgets[0].TopMost || (GetStyle(widgets[0].Handle, -20) & 0x20) == 0)
+                throw new Exception("Peek did not restore the previous settings.");
+            if (!IsAbove(cover, widgets[0]) || !IsAbove(cover, widgets[1]) || !IsAbove(cover, widgets[2]))
+                throw new Exception("Temporary preview still occludes the original working window.");
+            cover.Dispose();
+            var month = widgets[2];
+            var monthField = month.GetType().GetField("_month", fields);
+            DateTime initial = (DateTime)monthField.GetValue(month);
+            var next = (IntPtr)((month.Height / 12 << 16) | (month.Width * 8 / 9));
+            SendMessage(month.Handle, 0x201, (IntPtr)1, next);
+            SendMessage(month.Handle, 0x202, IntPtr.Zero, next);
+            if ((DateTime)monthField.GetValue(month) != initial.AddMonths(1))
+                throw new Exception("Month navigation failed.");
+            SendMessage(clock.Handle, 0x312, (IntPtr)0xb00e, IntPtr.Zero);
+            Application.DoEvents();
+            var editor = (Form)type.GetField("_quickEntry", fields).GetValue(clock);
+            var box = (TextBox)editor.GetType().GetField("_box", fields).GetValue(editor);
+            if (box.TextLength != 0 || !box.Focused) throw new Exception("Expected a blank, focused quick entry.");
+            box.Text = "明天下午3点开会";
+            Snapshot(editor, "widget-entry");
+            editor.GetType().GetMethod("Save", fields).Invoke(editor, null);
+            string result = File.ReadAllText(agenda);
+            if (!result.Contains(old) || !result.Contains(day.AddDays(1).ToString("yyyy-MM-dd") + "|15:00 开会"))
+                throw new Exception("Quick add changed prior items or failed to add a new one: " + result);
+            type.GetMethod("WidgetPreferences", fields).Invoke(clock, null);
+            Application.DoEvents();
+            var form = (Form)type.GetField("_settings", fields).GetValue(clock);
+            Snapshot(form, "widget-settings");
+            var enabled = (CheckBox[])form.GetType().GetField("_widgetChecks", fields).GetValue(form);
+            var pass = (CheckBox)form.GetType().GetField("_widgetPass", fields).GetValue(form);
+            pass.Checked = false;
+            var target = (ComboBox)form.GetType().GetField("_widgetTarget", fields).GetValue(form);
+            if (target.Items.Count != 3) throw new Exception("Countdown was not selectable.");
+            target.SelectedIndex = 2;
+            var saved = File.ReadAllText(settings);
+            if (saved.Contains("项目发布") || !saved.Contains("WidgetClickThrough=False"))
+                throw new Exception("Widget settings should not include agenda titles.");
+            var hide = (CheckBox)form.GetType().GetField("_widgetAutoHide", fields).GetValue(form);
+            hide.Checked = true;
+            Rectangle work = Screen.PrimaryScreen.WorkingArea;
+            var widgetType = month.GetType();
+            widgetType.GetMethod("Reposition", fields).Invoke(month, new object[] { work.Location });
+            var check = widgetType.GetMethod("CheckVisibility", fields);
+            check.Invoke(month, new object[] { false, new Point(work.Right - 1, work.Bottom - 1) });
+            if (month.Region.IsVisible(30, 30)) throw new Exception("Edge hide failed.");
+            check.Invoke(month, new object[] { false, new Point(month.Left + 1, month.Top + month.Height / 2) });
+            if (!month.Region.IsVisible(30, 30)) throw new Exception("Edge reveal failed.");
+            check.Invoke(month, new object[] { true, Point.Empty });
+            if (month.Visible) throw new Exception("Fullscreen did not hide widget.");
+            check.Invoke(month, new object[] { false, Point.Empty });
+            if (!month.Visible) throw new Exception("Widget failed to return after fullscreen.");
+            foreach (var cb in enabled) cb.Checked = false;
+            if (!month.IsDisposed || type.GetField("_widgetTimer", fields).GetValue(clock) != null)
+                throw new Exception("Widgets did not shut down.");
+            form.Close();
+            clock.Close();
+        }
+        Console.WriteLine("PASS desktop widgets: visibility, opacity, peek, navigation, quick entry, edge, fullscreen, disposal.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckWidgetActions(Assembly app, string data)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        const BindingFlags shared = BindingFlags.Static | BindingFlags.NonPublic;
+        string settings = Path.Combine(data, "settings.ini"), agenda = Path.Combine(data, "agenda.txt");
+        var day = DateTime.UtcNow.AddHours(8).Date;
+        string today = day.ToString("yyyy-MM-dd"), tomorrow = day.AddDays(1).ToString("yyyy-MM-dd");
+        string once = tomorrow + "|09:30 例会";
+        File.WriteAllLines(agenda, new[] { today + "|23:59 今日复盘", once, tomorrow + "|11:00 产品评审",
+            "倒数 " + day.AddDays(15).ToString("yyyy-MM-dd") + "|上线", "每年 02-22|生日", "农历 08-15|纪念日" });
+        File.WriteAllText(settings, "HotkeyEnabled=False\nAutoFetchHolidays=False\nWidgetToday=True\nWidgetMonth=True\n" +
+            "WidgetCountdown=True\nWidgetTarget=next\nWidgetTitles=True\nWidgetColumn=012\nWidgetImportantList=True\n" +
+            "WidgetMonthStyle=True,False,False,False,95,115,110,8\nThemeMode=1\nAccent=#D97941\n");
+        var store = app.GetType("ChinaClock.AgendaStore");
+        store.GetMethod("Reload").Invoke(null, null);
+        Type type = app.GetType("ChinaClock.ClockForm", true);
+        using (var clock = (Form)Activator.CreateInstance(type, false, -1, false, false, false, false, false, false, false))
+        {
+            clock.Show();
+            Application.DoEvents();
+            var widgets = (Form[])type.GetField("_widgets", fields).GetValue(clock);
+            var card = widgets[0];
+            var month = widgets[2];
+            Type t = card.GetType();
+            if (month.Width <= card.Width) throw new Exception("Large widget did not resize.");
+            Snapshot(month, "widget-lunar");
+            Snapshot(widgets[1], "widget-important");
+            foreach (var w in new[] { widgets[0], widgets[1] })
+            {
+                w.ContextMenuStrip.Show(w, new Point(60, 30));
+                Application.DoEvents();
+                Snapshot(w.ContextMenuStrip, w == card ? "menu-today" : "menu-important");
+                w.ContextMenuStrip.Close();
+                Application.DoEvents();
+            }
+            t.GetMethod("ExpandToday", fields).Invoke(card, new object[] { true });
+            if (card.Bounds.IntersectsWith(widgets[1].Bounds) || widgets[1].Bounds.IntersectsWith(month.Bounds))
+                throw new Exception("Expanded cards overlap.");
+            Snapshot(card, "widget-expanded");
+            var menu = (ContextMenuStrip)t.GetField("_menu", fields).GetValue(month);
+            string closeReason = "";
+            menu.Closed += delegate(object sender, ToolStripDropDownClosedEventArgs e) { closeReason = e.CloseReason.ToString(); };
+            menu.Show(month, new Point(10, 50));
+            if (!menu.Visible || menu.Items.Count < 8) throw new Exception("Widget menu did not open. Items=" + menu.Items.Count + " visible=" + menu.Visible);
+            Application.DoEvents();
+            if (!menu.Visible) throw new Exception("Widget menu dismissed before input: " + closeReason);
+            Snapshot(menu, "menu-month");
+            foreach (ToolStripItem action in menu.Items)
+                if (action.Text == "三日视图") { action.PerformClick(); break; }
+            menu.Close();
+            Application.DoEvents();
+            if ((int)t.GetField("_view", fields).GetValue(month) != 3) throw new Exception("Calendar menu command ignored.");
+            foreach (int view in new[] { 3, 7, 0 })
+            {
+                t.GetMethod("SetView", fields).Invoke(month, new object[] { view });
+                Application.DoEvents();
+                if (view == 0) continue;
+                if ((int)t.GetField("_view", fields).GetValue(month) != view) throw new Exception("View selection failed.");
+                Snapshot(month, "widget-view-" + view);
+            }
+            var style = app.GetType("ChinaClock.WidgetStyleDialog");
+            using (var dialog = (Form)Activator.CreateInstance(style, fields, null, new[] { Enum.ToObject(app.GetType("ChinaClock.WidgetKind"), 2) }, null))
+            {
+                dialog.Show();
+                Application.DoEvents();
+                Snapshot(dialog, "widget-style");
+                dialog.Close();
+            }
+            var pin = type.GetMethod("PinAgenda", shared);
+            object item = store.GetMethod("ParseLine", shared).Invoke(null, new object[] { once });
+            pin.Invoke(null, new[] { item });
+            var target = t.GetField("_target", fields).GetValue(widgets[1]);
+            if (target == null || (string)target.GetType().GetField("Title", fields).GetValue(target) != "例会" ||
+                File.ReadAllText(settings).Contains("例会")) throw new Exception("Pin failed or leaked an agenda title.");
+            var pinnedMenu = widgets[1].ContextMenuStrip;
+            pinnedMenu.Show(widgets[1], new Point(6, 4));
+            Application.DoEvents();
+            Snapshot(pinnedMenu, "menu-pinned");
+            if (!pinnedMenu.Visible || pinnedMenu.Items[3].Text != "取消固定")
+                throw new Exception("Missing pinned countdown commands.");
+            pinnedMenu.Close();
+            Application.DoEvents();
+            pin.Invoke(null, new[] { item });
+            if (widgets[1] != null || !File.ReadAllText(agenda).Contains(once)) throw new Exception("Unpin removed source.");
+            pin.Invoke(null, new[] { item });
+            var work = Screen.PrimaryScreen.WorkingArea;
+            type.GetMethod("MakeColumn", fields).Invoke(clock, new object[] { card });
+            type.GetMethod("BeginWidgetDrag", fields).Invoke(clock, new object[] { card, true });
+            type.GetMethod("MoveWidget", fields).Invoke(clock, new object[] { card, new Point(work.Left + 12, work.Top + 12), work, 8, true });
+            type.GetMethod("FinishWidgetDrag", fields).Invoke(clock, new object[] { card, true });
+            if (card.Left > work.Left + 15 || card.Bounds.IntersectsWith(widgets[1].Bounds))
+                throw new Exception("Column move failed.");
+            month.WindowState = FormWindowState.Minimized;
+            t.GetMethod("CheckVisibility", fields).Invoke(month, new object[] { false, Point.Empty });
+            Application.DoEvents();
+            if (month.WindowState == FormWindowState.Minimized) throw new Exception("Minimized widget not restored.");
+            DateTime chosen = day.AddDays(9);
+            type.GetMethod("QuickEntryOn", fields).Invoke(clock, new object[] { chosen });
+            Application.DoEvents();
+            var editor = (Form)type.GetField("_quickEntry", fields).GetValue(clock);
+            var edit = editor.GetType();
+            ((TextBox)edit.GetField("_box", fields).GetValue(editor)).Text = "上午9点站会";
+            ((ComboBox)edit.GetField("_repeat", fields).GetValue(editor)).SelectedIndex = 3;
+            ((ComboBox)edit.GetField("_lead", fields).GetValue(editor)).SelectedIndex = 4;
+            Snapshot(editor, "widget-entry-rules");
+            edit.GetMethod("Save", fields).Invoke(editor, null);
+            if (!File.ReadAllText(agenda).Contains("分钟 15 工作日 " + chosen.ToString("yyyy-MM-dd") + "|09:00 站会"))
+                throw new Exception("Selected date or options not saved.");
+            clock.Close();
+        }
+        Console.WriteLine("PASS widget views, style, pinned event, grouping, minimize/restore, date quick entry and repeat rules.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckWidgetMenu(Assembly app, string data)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = app.GetType("ChinaClock.ClockForm");
+        string settings = Path.Combine(data, "settings.ini");
+        foreach (int theme in new[] { 1, 2 })
+        {
+            File.WriteAllText(settings, "HotkeyEnabled=False\nAutoFetchHolidays=False\nWidgetMonth=True\n"+
+                "WidgetMonthStyle=False,False,False,False,100,115,100,15\nWidgetMonthDimensions=545,549\n"+
+                "WidgetView=" + (theme == 1 ? "0" : "3") + "\nAccent=#D97941\nThemeMode=" + theme + "\n");
+            using (var clock = (Form)Activator.CreateInstance(type, false, -1, false, false, false, false, false, false, false))
+            {
+                clock.Show();
+                Application.DoEvents();
+                var card = ((Form[])type.GetField("_widgets", fields).GetValue(clock))[2];
+                var menu = card.ContextMenuStrip;
+                var t = card.GetType();
+                DateTime first = new DateTime(2026, 12, 1);
+                t.GetField("_month", fields).SetValue(card, first);
+                t.GetField("_period", fields).SetValue(card, first.AddDays(9));
+                t.GetMethod("RefreshMonth", fields).Invoke(card, null);
+                Rectangle row = (Rectangle)t.GetMethod("Cell", fields).Invoke(card, new object[] { 10 });
+                var point = theme == 1 ? new Point(row.Left + row.Width / 2, row.Top + row.Height / 2)
+                    : new Point(card.Width / 2, card.Height / 3);
+                t.GetMethod("OnMouseDown", fields).Invoke(card,
+                    new object[] { new MouseEventArgs(MouseButtons.Right, 1, point.X, point.Y, 0) });
+                var work = Screen.FromControl(card).WorkingArea;
+                menu.Show(card, card.PointToClient(new Point(work.Right - 1, work.Bottom - 1)));
+                Application.DoEvents();
+                if (!menu.Visible || !work.Contains(menu.Bounds))
+                    throw new Exception("Widget menu is offscreen. " + menu.Bounds + " " + work);
+                for (int i = 0; i < menu.Items.Count; i++)
+                {
+                    var r = menu.Items[i].Bounds;
+                    if (!menu.ClientRectangle.Contains(r) || r.Height < 28 || r.Width < 45)
+                        throw new Exception("Invalid widget menu hit target. " + i + " " + r);
+                    for (int j = 0; j < i; j++)
+                        if (r.IntersectsWith(menu.Items[j].Bounds)) throw new Exception("Widget commands overlap.");
+                }
+                if (menu.Items[1].Bounds.Top != menu.Items[3].Bounds.Top || !((ToolStripMenuItem)menu.Items[theme]).Checked ||
+                    !menu.Items[0].AccessibleName.Contains("12月10日") || !menu.Items[5].AccessibleName.Contains("115%"))
+                    throw new Exception("Incorrect view, selected date or reset size: " + menu.Items[0].AccessibleName);
+                Snapshot(menu, theme == 1 ? "menu-light" : "menu-dark");
+                menu.Items[1].Select();
+                menu.GetType().GetMethod("ProcessDialogKey", fields).Invoke(menu, new object[] { Keys.Right });
+                if (!menu.Items[2].Selected) throw new Exception("Arrow key failed to move across views.");
+                menu.Items[0].PerformClick();
+                menu.Close();
+                Application.DoEvents();
+                var editor = (Form)type.GetField("_quickEntry", fields).GetValue(clock);
+                if (editor == null || (DateTime)editor.GetType().GetField("_day", fields).GetValue(editor) != first.AddDays(9))
+                    throw new Exception("New agenda did not use the right-clicked day.");
+                editor.Close();
+                menu.Show(card, new Point(5, 4));
+                Application.DoEvents();
+                menu.Items[5].PerformClick();
+                menu.Close();
+                Application.DoEvents();
+                if (File.ReadAllText(settings).Contains("WidgetMonthDimensions="))
+                    throw new Exception("Reset size from menu failed.");
+                clock.Close();
+            }
+        }
+        Console.WriteLine("PASS themed widget menus, edges, view selection, keyboard, right-click date and preset reset.");
+    }
+
+    private static void CardMouse(Form card, string action, Point at)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var input = new MouseEventArgs(MouseButtons.Left, 1, at.X, at.Y, 0);
+        card.GetType().GetMethod("OnMouse" + action, fields).Invoke(card, new object[] { input });
+    }
+
+    private static void DragBorder(Form card, Point from, int dx, int dy, bool cancel)
+    {
+        Point end = card.PointToScreen(new Point(from.X + dx, from.Y + dy));
+        CardMouse(card, "Down", from);
+        CardMouse(card, "Move", card.PointToClient(end));
+        if (cancel) card.Capture = false;
+        else CardMouse(card, "Up", card.PointToClient(end));
+        Application.DoEvents();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckWidgetResizing(Assembly app, string data)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        string settings = Path.Combine(data, "settings.ini");
+        File.WriteAllText(settings, "HotkeyEnabled=False\nAutoFetchHolidays=False\nWidgetToday=True\nWidgetMonth=True\n" +
+            "WidgetCountdown=True\nWidgetMonthStyle=False,False,False,False,100,115,100,15\n" +
+            "WidgetTodayPosition=80,90\nWidgetCountdownPosition=80,300\nWidgetMonthPosition=410,80\nThemeMode=1\n");
+        Type type = app.GetType("ChinaClock.ClockForm", true);
+        using (var clock = (Form)Activator.CreateInstance(type, false, -1, false, false, false, false, false, false, false))
+        {
+            clock.Show();
+            Application.DoEvents();
+            var cards = (Form[])type.GetField("_widgets", fields).GetValue(clock);
+            Form month = cards[2], today = cards[0], countdown = cards[1];
+            var t = month.GetType();
+            var home = month.Bounds;
+            CardMouse(month, "Move", new Point(2, month.Height / 2));
+            if (month.Cursor != Cursors.SizeWE) throw new Exception("Missing resize cursor.");
+            DragBorder(month, new Point(2, month.Height / 2), -48, 10, true);
+            if (month.Bounds != home || File.ReadAllText(settings).Contains("WidgetMonthDimensions="))
+                throw new Exception("Capture loss should cancel resizing.");
+            DragBorder(month, new Point(5, 5), -68, -33, false);
+            if (month.Right != home.Right || month.Bottom != home.Bottom || month.Width < home.Width + 66 ||
+                month.Height < home.Height + 31 || !File.ReadAllText(settings).Contains("WidgetMonthDimensions="))
+                throw new Exception("Top-left resize failed: " + home + " -> " + month.Bounds);
+            Size manual = month.Size;
+            Snapshot(month, "month-resized");
+            var popup = month.ContextMenuStrip;
+            popup.Show(month, new Point(40, 50));
+            Application.DoEvents();
+            Snapshot(popup, "menu-resized");
+            popup.Close();
+            Application.DoEvents();
+            DateTime first = (DateTime)t.GetField("_month", fields).GetValue(month);
+            int offset = ((int)first.DayOfWeek + 6) % 7;
+            for (int i = 0; i < DateTime.DaysInMonth(first.Year, first.Month); i++)
+            {
+                Rectangle cell = (Rectangle)t.GetMethod("Cell", fields).Invoke(month, new object[] { offset + i });
+                Point center = new Point(cell.Left + cell.Width / 2, cell.Top + cell.Height / 2);
+                DateTime date = (DateTime)t.GetMethod("HitDay", fields).Invoke(month, new object[] { center });
+                if (date != first.AddDays(i) || !month.ClientRectangle.Contains(cell))
+                    throw new Exception("Hit testing diverged from calendar layout.");
+            }
+            var beforeToday = today.Size;
+            DragBorder(today, new Point(today.Width - 2, today.Height / 2), 84, 24, false);
+            if (today.Height != beforeToday.Height || today.Width <= beforeToday.Width) throw new Exception("Horizontal-only resize failed.");
+            Snapshot(today, "today-wide");
+            var beforeCountdown = countdown.Size;
+            DragBorder(countdown, new Point(countdown.Width / 2, countdown.Height - 2), 45, 34, false);
+            if (countdown.Width != beforeCountdown.Width || countdown.Height <= beforeCountdown.Height)
+                throw new Exception("Vertical-only resize failed.");
+            Snapshot(countdown, "countdown-tall");
+            var saved = month.Bounds;
+            var style = app.GetType("ChinaClock.WidgetStyleDialog");
+            using (var dialog = (Form)Activator.CreateInstance(style, fields, null, new[] { Enum.ToObject(app.GetType("ChinaClock.WidgetKind"), 2) }, null))
+            {
+                dialog.Show();
+                Application.DoEvents();
+                var sizes = (ComboBox)style.GetField("_size", fields).GetValue(dialog);
+                if (sizes.SelectedIndex != 4 || !sizes.Text.Contains("自定义"))
+                    throw new Exception("Resized card should display custom dimensions.");
+                Snapshot(dialog, "card-custom-size");
+                dialog.Close();
+            }
+            app.GetType("ChinaClock.Settings").GetMethod("Load", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+                .Invoke(null, null);
+            type.GetMethod("SyncWidgets", fields).Invoke(clock, null);
+            if (month.Bounds != saved) throw new Exception("Saved size did not survive settings reload.");
+            foreach (int view in new[] { 3, 7, 0 })
+            {
+                t.GetMethod("SetView", fields).Invoke(month, new object[] { view });
+                if (month.Size != manual) throw new Exception("Changing calendar view lost custom size.");
+                if (view == 3) Snapshot(month, "schedule-resized");
+            }
+            t.GetMethod("ResetCardSize", fields).Invoke(month, null);
+            if (month.Size != home.Size || File.ReadAllText(settings).Contains("WidgetMonthDimensions="))
+                throw new Exception("Restoring the preset did not recover the original scale.");
+            type.GetMethod("MakeColumn", fields).Invoke(clock, new object[] { today });
+            var before = countdown.Bounds;
+            DragBorder(countdown, new Point(countdown.Width - 5, countdown.Height - 5), 34, 16, false);
+            if (countdown.Width <= before.Width || countdown.Height <= before.Height ||
+                countdown.Bounds.IntersectsWith(today.Bounds) || countdown.Bounds.IntersectsWith(month.Bounds)
+                || !File.ReadAllText(settings).Contains("WidgetColumn=012"))
+                throw new Exception("Resize broke the snapped column.");
+            clock.Close();
+        }
+        Console.WriteLine("PASS desktop widget resizing, hit testing, capture, reload, preset reset and column layout.");
     }
 
     // The hidden quota-demo main form still needs a real handle. Closing its visible

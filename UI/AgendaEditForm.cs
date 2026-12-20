@@ -10,9 +10,11 @@ namespace ChinaClock
     // 单条日程编辑（日程管理弹窗调起）：结构化字段 + 保存行预览，杜绝手写格式出错
     internal sealed class AgendaEditForm : ThemedDialog
     {
-        private static readonly string[] KindNames = { "一次性日程", "跨天日程", "每年公历", "每年农历", "倒数日" };
+        private static readonly string[] KindNames = { "一次性日程", "跨天日程", "每年公历", "每年农历", "倒数日", "每天", "每周", "工作日" };
 
-        private ComboBox _cboKind;
+        private ComboBox _cboKind, _lead;
+        private readonly System.Collections.Generic.List<int> _leadValues =
+            new System.Collections.Generic.List<int>(AgendaRuleOptions.Leads);
         private DateTimePicker _d1, _d2;
         private NumericUpDown _nudSM, _nudSD, _nudLM, _nudLD, _nudAdv;
         private CheckBox _cbTime;
@@ -22,13 +24,31 @@ namespace ChinaClock
         private Panel _dyn;
         public AgendaItem Result;    // 保存成功时的条目
 
+        internal static AgendaEditForm NewForDay(DateTime day, int kind)
+        {
+            var dialog = new AgendaEditForm(null, day);
+            dialog._nudSM.Value = day.Month;
+            dialog._nudSD.Value = day.Day;
+            int year, month, date;
+            bool leap;
+            if (CalendarData.InLunarRange(day))
+            {
+                CalendarData.LunarOf(day, out year, out month, out leap, out date);
+                dialog._nudLM.Value = month;
+                dialog._nudLD.Value = date;
+            }
+            dialog._cboKind.SelectedIndex = kind;
+            dialog.Text = kind == 4 ? "新建倒数日" : "新建生日";
+            return dialog;
+        }
+
         public AgendaEditForm(AgendaItem src)
             : this(src, MainClock.Now)
         {
         }
 
         internal AgendaEditForm(AgendaItem src, DateTime now)
-            : base(src == null ? "添加日程" : "编辑日程", 420, 390)
+            : base(src == null ? "添加日程" : "编辑日程", 420, 426)
         {
             DateTime today = PickerDate(now.Date);
             int padL = Scale(20), padR = Scale(20);
@@ -145,6 +165,22 @@ namespace ChinaClock
             }
             y += Scale(40);
 
+            FieldLabel(padL, y, "定时提前量");
+            _lead = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = _fText,
+                BackColor = P.Back, ForeColor = P.Text, Enabled = _cbTime.Checked,
+                Location = new Point(ClientSize.Width - padR - Scale(160), y - Scale(3)), Width = Scale(160) };
+            _lead.Items.AddRange(AgendaRuleOptions.LeadLabels);
+            int lead = src == null ? -1 : src.LeadMinutes;
+            if (!_leadValues.Contains(lead))
+            {
+                _leadValues.Add(lead);
+                _lead.Items.Add("提前 " + lead + " 分钟");
+            }
+            _lead.SelectedIndex = _leadValues.IndexOf(lead);
+            _lead.SelectedIndexChanged += delegate { UpdatePreview(); };
+            _cbTime.CheckedChanged += delegate { _lead.Enabled = _cbTime.Checked; };
+            Controls.Add(_lead);
+            y += Scale(36);
             // 内容（整行）
             Label lc = new Label();
             lc.Text = "内容";
@@ -223,6 +259,7 @@ namespace ChinaClock
         private static int KindIndexOf(AgendaItem src)
         {
             if (src == null) return 0;
+            if (src.Repeat != "") return Array.IndexOf(KindNames, src.Repeat);
             if (src.Countdown) return 4;
             if (src.LunarMonth > 0) return 3;
             if (src.SolarMonth > 0) return 2;
@@ -258,8 +295,9 @@ namespace ChinaClock
             it.AdvanceDays = (int)_nudAdv.Value;
             int k = _cboKind.SelectedIndex;
             if (k < 0) k = 0;
-            if (k == 0)
+            if (k == 0 || k >= 5)
             {
+                if (k >= 5) it.Repeat = KindNames[k];
                 it.Date = _d1.Value.Date;
             }
             else if (k == 1)
@@ -292,6 +330,7 @@ namespace ChinaClock
                 it.Date = _d1.Value.Date;
             }
             it.Time = time;
+            if (time != null) it.LeadMinutes = _leadValues[_lead.SelectedIndex];
             it.Text = text;
             return it.TryBuild(AgendaStore.ParseLine, out line, out err) ? it : null;
         }
@@ -301,7 +340,7 @@ namespace ChinaClock
             if (_preview == null) return;
             string line, err;
             AgendaItem it = TryBuild(out line, out err);
-            _preview.Text = it != null ? "保存后将写入：" + line : err;
+            _preview.Text = it != null ? (it.LocalRule ? "仅本地保存　" : "保存后将写入：") + line : err;
         }
 
         private void Save()

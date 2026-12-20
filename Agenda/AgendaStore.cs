@@ -31,6 +31,8 @@ namespace ChinaClock
             c.SolarMonth = SolarMonth; c.SolarDay = SolarDay;
             c.Text = Text; c.Time = Time;
             c.SourceLine = SourceLine;
+            c.LeadMinutes = LeadMinutes;
+            c.Repeat = Repeat;
             c.Countdown = Countdown;
             c.AdvanceDays = AdvanceDays; // 审查 T06：不复制会把"提前 3 天"的发生记录变成 0，提醒文本与去重键随之错误
             c.EndDate = EndDate;
@@ -113,6 +115,16 @@ namespace ChinaClock
             AgendaItem it = new AgendaItem();
             // 提前 N 天提醒前缀（A7）：提前 3 2027-06-07|高考 / 提前 3 倒数 2027-06-07|高考；
             // 带此前缀的条目不从编辑器覆盖（防复制），改动请直接编辑 agenda.txt
+            if (CutPrefix(ref left, "分钟 "))
+            {
+                int space = left.IndexOf(' ');
+                if (space <= 0 || !int.TryParse(left.Substring(0, space), NumberStyles.None,
+                    CultureInfo.InvariantCulture, out it.LeadMinutes) || it.LeadMinutes > 60) return null;
+                left = left.Substring(space + 1).Trim();
+            }
+            if (CutPrefix(ref left, "每天 ")) it.Repeat = "每天";
+            else if (CutPrefix(ref left, "每周 ")) it.Repeat = "每周";
+            else if (CutPrefix(ref left, "工作日 ")) it.Repeat = "工作日";
             Match adv = AdvanceRx.Match(left);
             if (adv.Success) { it.AdvanceDays = int.Parse(adv.Groups[1].Value, CultureInfo.InvariantCulture); left = left.Substring(adv.Length).Trim(); }
             if (CutPrefix(ref left, "倒数") || CutPrefix(ref left, "countdown"))
@@ -166,6 +178,8 @@ namespace ChinaClock
                 text = text.Substring(tm.Length).Trim();
                 if (text.Length == 0) return null;
             }
+            if ((it.LeadMinutes >= 0 && it.Time == null) ||
+                (it.Repeat.Length > 0 && (it.Yearly || it.Countdown || it.IsMultiDay))) return null;
             it.Text = text;
             return it;
         }
@@ -266,9 +280,15 @@ namespace ChinaClock
 
         // 某条日程是否发生在 d（农历条目不匹配闰月；倒数日不是日程，走 On/Upcoming 单独路径）。
         // 底层农历支持范围外的日期（审查 R07）：农历每年条目视为不发生，不抛越界异常
-        private static bool OccursOn(AgendaItem it, DateTime d)
+        internal static bool OccursOn(AgendaItem it, DateTime d)
         {
             if (it.Countdown) return false;
+            if (it.Repeat.Length > 0)
+            {
+                if (d.Date < it.Date) return false;
+                if (it.Repeat == "工作日") return CalendarData.Get(d.Date).Badge != "休";
+                return it.Repeat == "每天" || d.DayOfWeek == it.Date.DayOfWeek;
+            }
             if (it.Yearly)
             {
                 if (it.SolarMonth > 0) return d.Month == it.SolarMonth && d.Day == it.SolarDay;
@@ -305,7 +325,7 @@ namespace ChinaClock
             List<string> list = new List<string>();
             if (items == null) return list;
             foreach (AgendaItem it in items)
-                if (OccursOn(it, d) && !it.Yearly && !it.IsMultiDay && !it.Countdown && it.AdvanceDays == 0) list.Add(LineText(it));
+                if (OccursOn(it, d) && !it.LocalRule && !it.Yearly && !it.IsMultiDay && !it.Countdown && it.AdvanceDays == 0) list.Add(LineText(it));
             return list;
         }
 
@@ -316,7 +336,8 @@ namespace ChinaClock
             List<string> list = new List<string>();
             if (items == null) return list;
             foreach (AgendaItem it in items)
-                if (it.Yearly && OccursOn(it, d)) list.Add((it.LunarMonth > 0 ? "农历 " : "每年 ") + (it.LunarMonth > 0
+                if (it.LocalRule && OccursOn(it, d)) list.Add(it.Build());
+                else if (it.Yearly && OccursOn(it, d)) list.Add((it.LunarMonth > 0 ? "农历 " : "每年 ") + (it.LunarMonth > 0
                     ? it.LunarMonth.ToString("00-", CultureInfo.InvariantCulture) + it.LunarDay.ToString("00", CultureInfo.InvariantCulture)
                     : it.SolarMonth.ToString("00-", CultureInfo.InvariantCulture) + it.SolarDay.ToString("00", CultureInfo.InvariantCulture))
                     + "|" + LineText(it));
@@ -363,6 +384,13 @@ namespace ChinaClock
             }
         }
 
+        internal static IEnumerable<AgendaItem> Countdowns()
+        {
+            var items = ItemsOrNull();
+            if (items == null) yield break;
+            foreach (AgendaItem item in items) if (item.Countdown) yield return item;
+        }
+
         // 最近一个未到的倒数日（供详情卡片胶囊）：无则返回 null
         public static AgendaItem NextCountdown(DateTime from)
         {
@@ -390,7 +418,12 @@ namespace ChinaClock
                 try
                 {
                     DateTime occur;
-                    if (it.SolarMonth > 0)
+                    if (it.Repeat.Length != 0)
+                    {
+                        occur = today.Date.AddDays(it.AdvanceDays);
+                        if (!OccursOn(it, occur)) continue;
+                    }
+                    else if (it.SolarMonth > 0)
                     {
                         if (!TryNextSolarOccurrence(today, it.SolarMonth, it.SolarDay, out occur)) continue;
                     }
@@ -501,6 +534,8 @@ namespace ChinaClock
             validationError = draft.Error;
             if (validationError != null) return false;
             var target = draft.Items.Select(BuildLine).ToList();
+            var removed = new List<string>();
+            var added = new List<string>();
             bool acquired;
             using (IDisposable lk = TryAcquireFileLock(out acquired))
             {
@@ -516,20 +551,27 @@ namespace ChinaClock
                 {
                     string t = raw.Trim();
                     AgendaItem it = t.Length == 0 || t.StartsWith("#") ? null : ParseLine(t);
-                    if (it != null && !it.Yearly && !it.Countdown && it.AdvanceDays == 0 && !it.IsMultiDay)
+                    if (it != null && it.LocalRule) present.Add(BuildLine(it));
+                    if (it != null && !it.LocalRule && !it.Yearly && !it.Countdown && it.AdvanceDays == 0 && !it.IsMultiDay)
                     {
                         string canon = BuildLine(it);
                         // 只有原来正在编辑的日期允许删除。其他日期只去重、追加。
-                        if (it.Date == d.Date && (baseline == null || baseline.Contains(canon)) && !targetSet.Contains(canon)) continue;
+                        if (it.Date == d.Date && (baseline == null || baseline.Contains(canon)) && !targetSet.Contains(canon))
+                        { removed.Add(canon); continue; }
                         present.Add(canon);
                     }
                     next.Add(raw);
                 }
                 foreach (string c in target)
-                    if (present.Add(c)) next.Add(c);
+                    if (present.Add(c)) { next.Add(c); added.Add(c); }
 
-                return next.SequenceEqual(snapshot.Lines) || SaveEdit(snapshot, next, null);
+                if (next.SequenceEqual(snapshot.Lines)) return true;
+                if (!SaveEdit(snapshot, next, null)) return false;
             }
+            // 只在一对一的行替换时跟随，批量修改不猜测身份。
+            if (removed.Count == 1 && added.Count == 1)
+                WidgetCountdown.FollowEdits(new[] { new KeyValuePair<string, string>(removed[0], added[0]) });
+            return true;
         }
 
         // 打开编辑器时的基线：当天可编辑的一次性条目（规范行集合）
@@ -539,7 +581,7 @@ namespace ChinaClock
             List<AgendaItem> items = ItemsOrNull();
             if (items == null) return set;
             foreach (AgendaItem it in items)
-                if (OccursOn(it, d) && !it.Yearly && !it.IsMultiDay && !it.Countdown && it.AdvanceDays == 0)
+                if (OccursOn(it, d) && !it.LocalRule && !it.Yearly && !it.IsMultiDay && !it.Countdown && it.AdvanceDays == 0)
                     set.Add(BuildLine(it));
             return set;
         }
@@ -680,6 +722,7 @@ namespace ChinaClock
             if (earlyConflicts.Count > 0 && (_confirmManagerConflict == null || !_confirmManagerConflict(earlyConflicts)))
                 return "已取消保存。";
 
+            List<KeyValuePair<string, string>> replacements;
             bool acquired;
             using (IDisposable lk = TryAcquireFileLock(out acquired))
             {
@@ -694,10 +737,11 @@ namespace ChinaClock
                 List<string> next = MergeManagerEdits(raw, edits, out conflicts);
                 var changedRows = ChangedManagerRows(raw, edits);
                 if (changedRows.Count == 0 && next.SequenceEqual(raw)) return null;
-                var replacements = AgendaEditEvidence.FindManagerReplacements(raw, next, edits);
-                return SaveEdit(snapshot, next, changedRows, replacements, binding)
-                    ? null : "写盘失败，原文件未改动。";
+                replacements = AgendaEditEvidence.FindManagerReplacements(raw, next, edits);
+                if (!SaveEdit(snapshot, next, changedRows, replacements, binding)) return "写盘失败，原文件未改动。";
             }
+            WidgetCountdown.FollowEdits(replacements);
+            return null;
         }
 
         private static HashSet<string> ChangedManagerRows(List<string> raw, List<ManagerEdit> edits)
@@ -822,6 +866,7 @@ namespace ChinaClock
                 "#   倒数 2027-06-07|高考       倒数日（卡片/清单显示倒计时，当天弹提醒）",
                 "#   2026-01-01 2026-01-05|出差 跨天日程（区间内每天显示，可带时间提醒）",
                 "#   提前 3 2027-06-07|高考     提前 3 天弹提醒（也可加在 倒数/每年 前面）",
+                "#   分钟 15 工作日 2027-01-04|09:30 例会  本地规则，支持每天、每周或工作日",
                 "# 内容开头可带时间：2026-11-05|15:00 例会 → 当天 15:00 弹提醒",
             };
         }

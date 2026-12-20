@@ -55,6 +55,10 @@ namespace ChinaClock
             }
         }
         // 桌面伙伴与订阅额度独立启停；--quota-demo 临时同时预览，不修改这些设置。
+        internal static string ToolbarOrder = CalendarToolbar.Default;
+        internal static bool CompactClock;
+        internal static string CompactTime = "HH:mm:ss", CompactDate = "M/d {周}";
+        internal static WidgetSettings Widgets = new WidgetSettings();
         public static bool CompanionEnabled = false;
         public static int CompanionActivity = 1; // 0=安静 1=标准 2=活泼
         public static bool QuotaEnabled = false;
@@ -151,6 +155,11 @@ namespace ChinaClock
 
         private static void ResetDesktopModules()
         {
+            ToolbarOrder = CalendarToolbar.Default;
+            CompactClock = false;
+            CompactTime = "HH:mm:ss";
+            CompactDate = "M/d {周}";
+            Widgets = new WidgetSettings();
             CompanionEnabled = false;
             CompanionActivity = 1;
             QuotaEnabled = false;
@@ -177,6 +186,7 @@ namespace ChinaClock
         // 不触碰磁盘上的真实配置）
         internal static void ApplyLine(string k, string v)
         {
+            if (k.StartsWith("Widget", StringComparison.Ordinal)) { Widgets.Read(k, v); return; }
             switch (k)
             {
                 case "ShowSeconds": ShowSeconds = GetBool(v, ShowSeconds); break;
@@ -186,6 +196,10 @@ namespace ChinaClock
                     int fontSize = GetInt(v, 0);
                     ClockFontSize = fontSize >= 0 && fontSize <= 2 ? fontSize : 0;
                     break;
+                case "ToolbarOrder": ToolbarOrder = CalendarToolbar.Normalize(v); break;
+                case "CompactClock": CompactClock = GetBool(v, false); break;
+                case "CompactTime": if (ClockTemplate.IsValid(v)) CompactTime = v; break;
+                case "CompactDate": if (ClockTemplate.IsValid(v)) CompactDate = v; break;
                 case "CustomTimeFormat": CustomTimeFormat = v; break;
                 case "MainTzId": if (v.Length > 0) MainTzId = v; break;
                 case "MainTzFollowSystem": MainTzFollowSystem = GetBool(v, MainTzFollowSystem); break; // Z1
@@ -292,6 +306,10 @@ namespace ChinaClock
                 lines.Add("ShowWeekday=" + ShowWeekday);
                 lines.Add("ShowDateLine=" + ShowDateLine);
                 lines.Add("ClockFontSize=" + ClockFontSize);
+                lines.Add("ToolbarOrder=" + ToolbarOrder);
+                lines.Add("CompactClock=" + CompactClock);
+                lines.Add("CompactTime=" + CompactTime);
+                lines.Add("CompactDate=" + CompactDate);
                 lines.Add("CustomTimeFormat=" + CustomTimeFormat);
                 lines.Add("MainTzId=" + MainTzId);
                 lines.Add("MainTzFollowSystem=" + MainTzFollowSystem); // Z1
@@ -311,6 +329,7 @@ namespace ChinaClock
                 lines.Add("RemindAdvanceMinutes=" + RemindAdvanceMinutes);
                 lines.Add("NextAgendaTip=" + NextAgendaTip);
                 lines.Add("HotkeyEnabled=" + HotkeyEnabled);
+                Widgets.Write(lines);
                 lines.Add("PanelX=" + PanelX);
                 lines.Add("PanelY=" + PanelY);
                 lines.Add("PanelPositionSaved=" + PanelPosition.HasValue);

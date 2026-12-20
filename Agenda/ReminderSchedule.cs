@@ -14,6 +14,7 @@ namespace ChinaClock
         private readonly Dictionary<DateTime, HashSet<string>> _notified = new Dictionary<DateTime, HashSet<string>>();
         private List<AgendaItem> _advance;
         private DateTime _cachedDate = DateTime.MinValue;
+        private CalendarData.DayInfo _holidayStamp;
         private TimeZoneInfo _zone;
         private int _lead;
         private long _revision = -1;
@@ -44,7 +45,8 @@ namespace ChinaClock
             DateTime yesterday = today.AddDays(-1);
             long revision = AgendaStore.Revision;
             string binding = AgendaReminderSource.CurrentKey();
-            bool refresh = _revision != revision || _binding != binding
+            var holidayStamp = CalendarData.Get(today);
+            bool refresh = _revision != revision || _binding != binding || !ReferenceEquals(holidayStamp, _holidayStamp)
                 || _zone != zone || _lead != lead || _cachedDate != today;
             if (refresh)
             {
@@ -52,6 +54,7 @@ namespace ChinaClock
                 _advance = null;
                 _nextDueUtc = null;
                 _cachedDate = today;
+                _holidayStamp = holidayStamp;
                 _zone = zone;
                 _lead = lead;
                 _revision = revision;
@@ -68,7 +71,7 @@ namespace ChinaClock
             bool catchUp = _lastCheckUtc.HasValue && utcNow > _lastCheckUtc.Value
                 && TimeZoneInfo.ConvertTimeFromUtc(_lastCheckUtc.Value, zone).Date < today;
             DateTime from = catchUp ? yesterday : today;
-            DateTime through = TimeZoneInfo.ConvertTimeFromUtc(utcNow.AddMinutes(lead), zone).Date;
+            DateTime through = TimeZoneInfo.ConvertTimeFromUtc(utcNow.AddMinutes(Math.Max(lead, 60)), zone).Date;
             if (through < today) through = today;
             for (DateTime date = from; date <= through; date = date.AddDays(1))
             {
@@ -122,7 +125,7 @@ namespace ChinaClock
                         continue;
                     }
                     DateTime start = occurrence.StartUtc.Value;
-                    DateTime due = start.AddMinutes(-lead);
+                    DateTime due = start.AddMinutes(-(item.LeadMinutes >= 0 ? item.LeadMinutes : lead));
                     if (due > utcNow)
                     {
                         if (!_nextDueUtc.HasValue || due < _nextDueUtc.Value) _nextDueUtc = due;

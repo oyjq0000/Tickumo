@@ -97,7 +97,8 @@ namespace ChinaClock
             TopMost = true;
             AutoScaleMode = AutoScaleMode.None;
             _s = 1f;
-            try { using (Graphics g = CreateGraphics()) _s = g.DpiX / 96f; } catch { }
+            // 此时窗体尚未完成初始化。读取屏幕 DPI 不应提前创建置顶窗口句柄。
+            try { using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) _s = g.DpiX / 96f; } catch { }
             _fTitle = new Font("Microsoft YaHei UI", 10F * _s, FontStyle.Bold);
             _fText = new Font("Microsoft YaHei UI", 9.5F * _s);
             _fSmall = new Font("Microsoft YaHei UI", 8.5F * _s);

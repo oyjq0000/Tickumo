@@ -65,16 +65,15 @@ namespace ChinaClock
             base.OnLoad(e);
             if (Owner != null)
             {
-                Rectangle ow = Owner.Bounds;
-                Rectangle wa = Screen.FromControl(this).WorkingArea;
+                // 月历窗体含详情卡预留区，只以可见的月历和它所在的屏幕定位。
+                CalendarPanel calendar = Owner as CalendarPanel;
+                Rectangle ow = calendar == null ? Owner.Bounds : calendar.CalendarScreenBounds;
+                Rectangle wa = Screen.FromRectangle(ow).WorkingArea;
                 int x = ow.Left + (ow.Width - Width) / 2;
                 int y = ow.Top + (ow.Height - Height) / 2;
                 // 夹回工作区：owner 贴边或弹窗大于 owner 时不至于跑出屏幕
-                if (x < wa.Left) x = wa.Left;
-                if (y < wa.Top) y = wa.Top;
-                if (x + Width > wa.Right) x = wa.Right - Width;
-                if (y + Height > wa.Bottom) y = wa.Bottom - Height;
-                Location = new Point(x, y);
+                Location = new Point(Math.Max(wa.Left, Math.Min(x, wa.Right - Width)),
+                    Math.Max(wa.Top, Math.Min(y, wa.Bottom - Height)));
             }
         }
 
@@ -202,11 +201,14 @@ namespace ChinaClock
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
-        protected override void OnFormClosed(FormClosedEventArgs e)
+        protected override void Dispose(bool disposing)
         {
+            // 模态窗 FormClosed 后，列表失焦仍会重绘，保存失败也可能再次 ShowDialog。
+            // 等子控件销毁后再释放共享字体。
+            base.Dispose(disposing);
+            if (!disposing) return;
             foreach (Font f in _fonts) f.Dispose();
             _fonts.Clear();
-            base.OnFormClosed(e);
         }
     }
 }

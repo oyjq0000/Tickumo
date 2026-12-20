@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>刻豆 · Tickumo — 小小一颗，记着每一刻</title>
-<meta name="description" content="刻豆 Tickumo：免费开源的 Windows 任务栏时钟与农历日历。支持 ICS 订阅、飞书和 CalDAV 同步、日程提醒，也可按需开启桌面伙伴和 CC Switch 订阅额度能量条。不改系统时区，退出即恢复。">
+<meta name="description" content="刻豆 Tickumo：免费开源的 Windows 任务栏时钟与农历日历。支持 ICS 订阅、飞书和 CalDAV 同步、日程提醒，可在桌面查看今日安排、倒数日和常驻月历。不改系统时区，退出即恢复。">
 <link rel="canonical" href="https://oyjq0000.github.io/Tickumo/">
 <meta name="theme-color" content="#FF6B28">
 <meta property="og:type" content="website">
@@ -51,7 +51,7 @@
         <a class="btn btn-primary" href="https://github.com/oyjq0000/Tickumo/releases/latest" target="_blank" rel="noopener">下载最新版<span class="ext" aria-hidden="true">↗</span></a>
         <a class="btn btn-ghost" href="https://github.com/oyjq0000/Tickumo" target="_blank" rel="noopener">在 GitHub 查看源码</a>
       </div>
-      <p class="release-line">当前发布版 <a href="https://github.com/oyjq0000/Tickumo/releases/tag/v1.9" target="_blank" rel="noopener">v1.9</a> · <a href="https://github.com/oyjq0000/Tickumo/releases/tag/v1.9" target="_blank" rel="noopener">发布说明</a></p>
+      <p class="release-line">当前发布版 <a href="https://github.com/oyjq0000/Tickumo/releases/tag/v1.10" target="_blank" rel="noopener">v1.10</a> · <a href="https://github.com/oyjq0000/Tickumo/releases/tag/v1.10" target="_blank" rel="noopener">发布说明</a></p>
       <ul class="hero-meta">
         <li>单文件，双击即用</li>
         <li>零第三方依赖</li>
@@ -87,7 +87,7 @@
       <article class="card">
         <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
         <h3>任务栏时钟</h3>
-        <p>默认显示北京时间，主时区通过下拉选择常用城市或「跟随系统」。第二时区也可直接选择或关闭；任务栏时间的字号、显示项与常用格式集中调整，实时预览。悬停可看农历、假期倒计时和今天的下一项日程，默认隐藏日程标题。全屏时自动隐藏时钟。</p>
+        <p>默认显示北京时间，主时区通过下拉选择常用城市或「跟随系统」。可选标准或紧凑双行模板，实时预览时间和日期的占宽。悬停可看农历、假期倒计时和今天的下一项日程，默认隐藏日程标题。全屏时自动隐藏时钟。</p>
       </article>
 
       <article class="card">
@@ -105,7 +105,7 @@
       <article class="card">
         <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8M10.3 21a2 2 0 0 0 3.4 0"/></svg></div>
         <h3>日程与到点提醒</h3>
-        <p>右键点击时钟，选择「新建日程」，直接输入「明天下午3点开会」，核对预览后保存。「近期日程」按时间列出未来 14 天的本地安排和订阅日程。</p>
+        <p>在月历底部点「新建」，输入「明天下午3点开会」，核对预览后保存。可为本地日程设置每天、每周或工作日重复，按分钟提前提醒。</p>
       </article>
 
       <article class="card">
@@ -130,6 +130,12 @@
         <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="2"/><path d="M9 11h.01M15 11h.01M9 15h6M12 3v3M12 18v3"/></svg></div>
         <h3>接入本地 AI（MCP）</h3>
         <p>内置 MCP stdio server，把日程暴露给 ZCode、Claude Desktop、Cursor 等本地 AI 宿主。一行配置，就能对 AI 说「看看我这周有什么安排」「把明天 15:00 的评审记到日历」。写入经校验、去重与原子写，绝不丢数据。</p>
+      </article>
+
+      <article class="card">
+        <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="18" rx="2"/><rect x="15" y="3" width="6" height="7" rx="2"/><rect x="15" y="14" width="6" height="7" rx="2"/></svg></div>
+        <h3>桌面组件</h3>
+        <p>在月历底部点「组件」，分别开启今日小卡、倒数日和常驻月历。拖动边框调整大小，右键可排成一列。按 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>K</kbd> 临时查看。</p>
       </article>
 
     </div>
@@ -173,7 +179,15 @@
     <div class="gallery">
       <a class="shot shot-wide" href="day-detail.png" target="_blank" rel="noopener">
         <img src="day-detail.png" alt="月历面板与当日详情卡片" width="708" height="641" loading="lazy">
-        <span>当日详情 · 日程、农历、黄历和年度进度</span>
+        <span>当日详情 · 点月历底部的「…」可自定义工具栏</span>
+      </a>
+      <a class="shot shot-widget" href="widget-today.png" target="_blank" rel="noopener">
+        <img src="widget-today.png" alt="今日小卡展开后显示今明两天的三项日程" width="288" height="213" loading="lazy">
+        <span>今日小卡 · 展开查看接下来的安排</span>
+      </a>
+      <a class="shot shot-widget" href="widget-month.png" target="_blank" rel="noopener">
+        <img src="widget-month.png" alt="常驻月历显示农历日期和节气" width="331" height="380" loading="lazy">
+        <span>常驻月历 · 可切换月、三日和周视图</span>
       </a>
       <a class="shot" href="panel-light.png" target="_blank" rel="noopener">
         <img src="panel-light.png" alt="浅色月历面板" width="464" height="641" loading="lazy">
@@ -196,7 +210,7 @@
         <span>设置窗口：主时区通过下拉选择跟随系统或城市</span>
       </a>
       <a class="shot" href="taskbar-time.png" target="_blank" rel="noopener">
-        <img src="taskbar-time.png" alt="任务栏时间设置弹窗：字号、显示项、快捷格式与实时预览" width="440" height="392" loading="lazy">
+        <img src="taskbar-time.png" alt="任务栏时间设置弹窗：字号、显示项、快捷格式与实时预览" width="440" height="450" loading="lazy">
         <span>任务栏时间：集中调整，实时预览</span>
       </a>
       <a class="shot" href="feishu-sync.png" target="_blank" rel="noopener">

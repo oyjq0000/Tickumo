@@ -5,6 +5,13 @@ using System.Text.RegularExpressions;
 
 namespace ChinaClock
 {
+    internal static class AgendaRuleOptions
+    {
+        internal static readonly int[] Leads = { -1, 0, 5, 10, 15, 30, 60 };
+        internal static readonly string[] LeadLabels = { "提醒跟随设置", "准时提醒", "提前 5 分钟", "提前 10 分钟",
+            "提前 15 分钟", "提前 30 分钟", "提前 60 分钟" };
+    }
+
     // 编辑框和保存共用同一份解析结果。相对时间只在修改输入时计算。
     internal sealed class QuickAgenda
     {
@@ -21,7 +28,7 @@ namespace ChinaClock
             Number + @")点(?!心|点)(?:钟|(?<half>半)|(?<minute>" + Number + @")分|(?<minute>[0-9]{2})(?![0-9号楼人月日年组次张]))?)", RegexOptions.Compiled);
         private static readonly Regex InvalidClock = new Regex(@"^(?:凌晨|早上|上午|中午|下午|晚上)?\s*[0-9]{1,2}\s*:(?:\s*[0-9]|$)", RegexOptions.Compiled);
 
-        internal static QuickAgenda Parse(DateTime day, IList<string> lines, HashSet<string> baseline, DateTime utc, TimeZoneInfo zone)
+        internal static QuickAgenda Parse(DateTime day, IList<string> lines, HashSet<string> baseline, DateTime utc, TimeZoneInfo zone, bool recognize = true)
         {
             var draft = new QuickAgenda();
             if (lines == null) return draft;
@@ -32,7 +39,17 @@ namespace ChinaClock
                 if (row.Length == 0) continue;
                 AgendaItem item = AgendaStore.ParseLine(AgendaStore.ItDate(day) + "|" + row);
                 // 历史全天标题（如“明天 15:00 开会”）在未修改时按原样保留。
-                if (item == null || baseline == null || !baseline.Contains(AgendaStore.BuildLine(item)))
+                if (!recognize)
+                {
+                    if (AgendaLine.TimePrefix.IsMatch(row))
+                    {
+                        draft.ErrorLine = i + 1;
+                        draft.Error = "第 " + (i + 1) + " 行以 HH:mm 开头，请开启识别或在标题前加文字。";
+                        break;
+                    }
+                    item = new AgendaItem { Date = day.Date, Text = row };
+                }
+                else if (item == null || baseline == null || !baseline.Contains(AgendaStore.BuildLine(item)))
                 {
                     string reason = ParseRow(day.Date, today, row, utc, zone, out item);
                     if (reason != null)

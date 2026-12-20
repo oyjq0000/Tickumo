@@ -16,6 +16,18 @@ namespace ChinaClock
     internal sealed class AgendaManagerForm : ThemedDialog
     {
         internal static event EventHandler UserAgendaSaved;
+
+        internal static void NotifySaved(List<AgendaStore.ManagerEdit> edits)
+        {
+            CalendarSync.PushSoon();
+            foreach (var edit in edits)
+                if (edit.Item != null)
+                {
+                    try { if (UserAgendaSaved != null) UserAgendaSaved(null, EventArgs.Empty); }
+                    catch { }
+                    break;
+                }
+        }
         private Panel _list;
         private ContextMenuStrip _rowMenu;   // 条目右键菜单（编辑/删除）
 
@@ -53,6 +65,14 @@ namespace ChinaClock
             miD.Font = new Font("Microsoft YaHei UI", 9F);
             miD.Click += delegate { DoDelete(); };
             _rowMenu.Items.Add(miE);
+            var pin = new ToolStripMenuItem("在桌面倒数");
+            _rowMenu.Opening += delegate
+            {
+                pin.Enabled = _selRow != null && _selRow.OrigLine != null;
+                if (pin.Enabled) pin.Text = ClockForm.PinLabel(_selRow.Cur);
+            };
+            pin.Click += delegate { if (_selRow != null) ClockForm.PinAgenda(_selRow.Cur); };
+            _rowMenu.Items.Add(pin);
             _rowMenu.Items.Add(miD);
             RebuildList();
             BuildBottom();
@@ -159,7 +179,7 @@ namespace ChinaClock
             Color chipBg = PanelPalette.Blend(_list.BackColor, baseC, P.Dark ? 0.35f : 0.18f);
             int cw = TextRenderer.MeasureText(chip, _fSub).Width + Scale(16);
             DrawChip(g, new Rectangle(Scale(8), Scale(6), cw, Scale(18)), chip, chipBg, baseC);
-            string meta = DateText(it) + (it.AdvanceDays > 0 ? "　提前 " + it.AdvanceDays + " 天" : "");
+            string meta = DateText(it) + (it.LeadMinutes < 0 ? "" : it.LeadMinutes == 0 ? "　准时" : "　提前 " + it.LeadMinutes + " 分钟") + (it.AdvanceDays > 0 ? "　提前 " + it.AdvanceDays + " 天" : "");
             Rectangle rMeta = new Rectangle(Scale(8) + cw + Scale(8), 0, rowWidth() - cw - Scale(16), Scale(30));
             TextRenderer.DrawText(g, meta, _fText, rMeta, P.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
@@ -173,6 +193,7 @@ namespace ChinaClock
 
         private static string ChipText(AgendaItem it)
         {
+            if (it.Repeat != "") return it.Repeat;
             if (it.Countdown) return "倒数";
             if (it.LunarMonth > 0) return "农历";
             if (it.SolarMonth > 0) return "每年";
@@ -204,9 +225,9 @@ namespace ChinaClock
             add.Click += delegate
             {
                 if (GuardLoadError()) return;
-                AgendaEditForm f = new AgendaEditForm(null);
-                if (f.ShowDialog(this) == DialogResult.OK && f.Result != null)
+                using (var f = new AgendaEditForm(null))
                 {
+                    if (f.ShowDialog(this) != DialogResult.OK || f.Result == null) return;
                     Row r = new Row { Cur = f.Result }; // 新增行：OrigLine=null，保存时追加
                     _rows.Add(r);
                     _selRow = r;
@@ -253,11 +274,21 @@ namespace ChinaClock
         {
             if (GuardLoadError()) return;
             if (_selRow == null) { MessageBox.Show("先在列表中选中一条日程（双击可直接编辑）。", "日程管理"); return; }
-            AgendaEditForm f = new AgendaEditForm(_selRow.Cur);
-            if (f.ShowDialog(this) == DialogResult.OK && f.Result != null)
+            using (var f = new AgendaEditForm(_selRow.Cur))
             {
-                _selRow.Cur = f.Result;
-                _selRow.Edited = true;
+                if (f.ShowDialog(this) != DialogResult.OK || f.Result == null) return;
+                if (f.Result.LocalRule && !_selRow.Cur.LocalRule && _selRow.Cur.LunarMonth <= 0 &&
+                    (Settings.FeishuEnabled || Settings.CalDav.Writes || CalendarSync.FeishuBinding != ""))
+                {
+                    if (MessageBox.Show(this, "该重复或分钟提醒规则仅保存在本地。保留原日程，另存为本地日程吗？",
+                            "保留同步日程", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
+                    _rows.Add(new Row { Cur = f.Result });
+                }
+                else
+                {
+                    _selRow.Cur = f.Result;
+                    _selRow.Edited = true;
+                }
                 Persist();
             }
         }
@@ -292,14 +323,7 @@ namespace ChinaClock
             {
                 string err = AgendaStore.SaveManagerEdits(edits);
                 if (err != null) { MessageBox.Show(err, "日程管理"); return; }
-                CalendarSync.PushSoon();
-                bool written = false;
-                foreach (AgendaStore.ManagerEdit edit in edits) if (edit.Item != null) written = true;
-                if (written)
-                {
-                    try { if (UserAgendaSaved != null) UserAgendaSaved(null, EventArgs.Empty); }
-                    catch { }
-                }
+                NotifySaved(edits);
             }
             ReloadRows();
             RebuildList();

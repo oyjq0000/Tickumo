@@ -20,6 +20,7 @@ namespace ChinaClock
             {
                 RealSaves(check);
                 TomorrowAndAdvance(check);
+                WidgetRules(check);
             }
             finally
             {
@@ -27,6 +28,60 @@ namespace ChinaClock
                 else File.WriteAllBytes(AgendaStore.FilePath, original);
                 AgendaStore.RecordRestore();
             }
+        }
+
+        private static void WidgetRules(Action<string, bool, string> check)
+        {
+            DateTime day = new DateTime(2027, 1, 20, 0, 0, 0, DateTimeKind.Utc);
+            const string repeat = "分钟 15 每周 2027-01-20|00:10 周报";
+            const string single = "分钟 0 2027-01-20|00:05 准时";
+            const string job = "工作日 2027-01-20|08:30 上班";
+            const string ordinary = "2027-01-20|09:30 评审";
+            WriteAgenda(repeat, single, job, ordinary);
+            var rules = AgendaStore.AllItems();
+            check("快记规则规范行往返，重复项和分钟提醒不被普通编辑覆盖",
+                rules.Count == 4 && rules[0].Build() == repeat && rules[1].Build() == single &&
+                AgendaStore.ForEditable(day).SequenceEqual(new[] { "09:30 评审" }) &&
+                !AgendaStore.OccursOn(rules[0], day.AddDays(-7)) && AgendaStore.OccursOn(rules[0], day.AddDays(7)) &&
+                !AgendaStore.OccursOn(rules[0], day.AddDays(1)), "");
+            check("工作日重复依据休班标记", Enumerable.Range(0, 40).All(i => AgendaStore.OccursOn(rules[2], day.AddDays(i))
+                == (CalendarData.Get(day.AddDays(i)).Badge != "休")), "");
+            var plan = CalendarReconciler.Reconcile(new List<string> { repeat, job, single, ordinary },
+                new List<CalendarReconciler.RemoteEvent>(), new Dictionary<string, string>());
+            check("本地规则不会作为单次日程推送", plan.CreateLines.SequenceEqual(new[] { ordinary }), "");
+            var noises = new List<string>();
+            var scheduler = Schedule(noises);
+            scheduler.Check(day.AddMinutes(-6), TimeZoneInfo.Utc, 0);
+            bool quiet = noises.Count == 0;
+            scheduler.Check(day.AddMinutes(-5), TimeZoneInfo.Utc, 0);
+            scheduler.Check(day.AddMinutes(1), TimeZoneInfo.Utc, 30);
+            bool early = noises.SequenceEqual(new[] { "00:10 周报" });
+            scheduler.Check(day.AddMinutes(5), TimeZoneInfo.Utc, 30);
+            check("跨午夜提前 15 分钟及准时规则覆盖全局设置且不重发",
+                quiet && early && noises.SequenceEqual(new[] { "00:10 周报", "准时" }), string.Join(", ", noises));
+            check("月历预览默认隐藏标题，可显式开启，且不超过三条",
+                !DesktopWidgetForm.PreviewText(day, false).Contains("周报") &&
+                DesktopWidgetForm.PreviewText(day, true).Contains("周报") &&
+                DesktopWidgetForm.PreviewText(day, true).Contains("另有 1 项"), "");
+            check("时间冲突识别现有日程及同批输入",
+                AgendaEditor.HasConflict(new[] { AgendaStore.ParseLine("2027-01-20|09:30 新会议") }) &&
+                AgendaEditor.HasConflict(new[] { AgendaStore.ParseLine("2027-01-20|15:00 A"), AgendaStore.ParseLine("2027-01-20|15:00 B") }), "");
+            var saved = Settings.Widgets;
+            try
+            {
+                Settings.Widgets = new WidgetSettings();
+                Settings.Widgets.Target = WidgetCountdown.Key(rules[3]);
+                var move = new AgendaStore.ManagerEdit { OrigLine = ordinary, Item = AgendaStore.ParseLine("2027-01-23|16:30 复盘") };
+                var error = AgendaStore.SaveManagerEdits(new List<AgendaStore.ManagerEdit> { move });
+                var pinned = WidgetCountdown.Resolve(day, Settings.Widgets.Target);
+                check("管理器改期与改名后固定目标跟随", error == null && pinned != null && pinned.Day == day.AddDays(3) &&
+                    pinned.Title == "复盘", error ?? "");
+                AgendaStore.Set(day.AddDays(3), new List<string> { "17:00 第二次复盘" }, AgendaStore.EditableBaseline(day.AddDays(3)));
+                var renamed = WidgetCountdown.Resolve(day, Settings.Widgets.Target);
+                check("详情编辑单行后固定目标保留，其他规则不丢失", renamed != null && renamed.Title == "第二次复盘" &&
+                    AgendaStore.AllItems().Count == 4, "");
+            }
+            finally { Settings.Widgets = saved; }
         }
 
         private static void RealSaves(Action<string, bool, string> check)

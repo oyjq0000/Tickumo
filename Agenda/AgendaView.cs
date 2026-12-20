@@ -62,9 +62,32 @@ namespace ChinaClock
             return FormatTip(local.Concat(Subscriptions(now.Date)), utc, MainClock.Zone, mode);
         }
 
-        internal static string FormatTip(IEnumerable<AgendaItem> rows, DateTime utc, TimeZoneInfo zone, int mode)
+        internal sealed class NextEvent
         {
-            if (mode == 0) return "";
+            internal string Time, Title;
+            internal int Count;
+            internal long Minutes;
+
+            internal string Remaining
+            {
+                get
+                {
+                    if (Minutes == 0) return "现在开始";
+                    return (Minutes >= 60 ? Minutes / 60 + " 小时" : "") + (Minutes > 60 && Minutes % 60 != 0 ? " " : "")
+                        + (Minutes % 60 == 0 ? "" : Minutes % 60 + " 分钟") + "后";
+                }
+            }
+        }
+
+        internal static NextEvent NextForWidget(DateTime utc)
+        {
+            DateTime day = MainClock.ConvertFromUtc(utc).Date;
+            var local = AgendaStore.ReadReminderOccurrences(day) ?? new List<AgendaItem>();
+            return FindNext(local.Concat(Subscriptions(day)), utc, MainClock.Zone);
+        }
+
+        internal static NextEvent FindNext(IEnumerable<AgendaItem> rows, DateTime utc, TimeZoneInfo zone)
+        {
             DateTime today = TimeZoneInfo.ConvertTimeFromUtc(utc, zone).Date;
             long minute = utc.Ticks / TimeSpan.TicksPerMinute, next = long.MaxValue;
             int count = 0;
@@ -85,19 +108,25 @@ namespace ChinaClock
                 }
                 count++;
             }
-            if (count == 0) return "";
+            if (count == 0) return null;
             DateTime wall = TimeZoneInfo.ConvertTimeFromUtc(new DateTime(next * TimeSpan.TicksPerMinute, DateTimeKind.Utc), zone);
-            string info = "下一项  " + wall.ToString("HH:mm", CultureInfo.InvariantCulture);
+            return new NextEvent { Time = wall.ToString("HH:mm", CultureInfo.InvariantCulture), Count = count, Title = title, Minutes = next - minute };
+        }
+
+        internal static string FormatTip(IEnumerable<AgendaItem> rows, DateTime utc, TimeZoneInfo zone, int mode)
+        {
+            if (mode == 0) return "";
+            NextEvent item = FindNext(rows, utc, zone);
+            if (item == null) return "";
+            string title = item.Title;
+            string info = "下一项  " + item.Time;
             if (mode == 2 && !string.IsNullOrWhiteSpace(title))
             {
                 var text = new StringInfo(title.Replace('\r', ' ').Replace('\n', ' ').Trim());
                 info += " " + (text.LengthInTextElements > 18 ? text.SubstringByTextElements(0, 18) + "…" : text.String);
             }
-            if (count > 1) info += "（共 " + count + " 项）";
-            long left = next - minute;
-            return info + " · " + (left == 0 ? "现在开始" :
-                (left >= 60 ? left / 60 + " 小时" : "") + (left > 60 && left % 60 != 0 ? " " : "")
-                + (left % 60 == 0 ? "" : left % 60 + " 分钟") + "后");
+            if (item.Count > 1) info += "（共 " + item.Count + " 项）";
+            return info + " · " + item.Remaining;
         }
     }
 }

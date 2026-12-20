@@ -94,7 +94,7 @@ namespace ChinaClock
         public static string LineToEventBody(string canonicalLine, TimeZoneInfo zone, DateTime today)
         {
             AgendaItem item = AgendaStore.ParseLine(canonicalLine);
-            if (item == null || item.LunarMonth > 0) return null;
+            if (item == null || item.LocalRule || item.LunarMonth > 0) return null;
             DateTime day = item.Yearly ? NextOccurrence(item.SolarMonth, item.SolarDay, today) : item.Date;
             if (day == DateTime.MinValue) return null;
             DateTime lastDay = item.EndDate > day ? item.EndDate : day;
@@ -129,7 +129,7 @@ namespace ChinaClock
         {
             AgendaItem previous = AgendaStore.ParseLine(priorLine);
             AgendaItem next = AgendaStore.ParseLine(proposedLine);
-            if (previous == null || next == null || next.LunarMonth > 0 || previous.Yearly != next.Yearly
+            if (previous == null || next == null || next.LocalRule || next.LunarMonth > 0 || previous.Yearly != next.Yearly
                 || DescribeMarker(previous) != DescribeMarker(next) || (previous.Time == null) != (next.Time == null))
                 return null;
 

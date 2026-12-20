@@ -214,9 +214,10 @@ namespace ChinaClock
             _uiTimer.Stop();
             if (!Visible || !IsHandleCreated || !IsWindowVisible(Handle)) return;
             DateTime utc = DateTime.UtcNow;
+            long previousStamp = _lastStamp;
             UpdateTime(utc);
             // 自定义格式可能含秒；系统短格式只有确知不含秒时才用分钟节拍。
-            bool seconds = Settings.ShowSeconds || !string.IsNullOrEmpty(Settings.CustomTimeFormat)
+            bool seconds = Settings.CompactClock || Settings.ShowSeconds || !string.IsNullOrEmpty(Settings.CustomTimeFormat)
                 || CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern.IndexOf('s') >= 0;
             long period = seconds ? TimeSpan.TicksPerSecond : TimeSpan.TicksPerMinute;
             // 以刚绘制的时刻为准。若渲染或消息循环已经跨界，下一拍立即补上。
@@ -224,6 +225,8 @@ namespace ChinaClock
             long untilNext = (next - DateTime.UtcNow.Ticks) / TimeSpan.TicksPerMillisecond;
             _uiTimer.Interval = (int)Math.Max(20, Math.Min(untilNext, period / TimeSpan.TicksPerMillisecond));
             _uiTimer.Start();
+            // Fit 也会检查计时器是否运行，先启动再排版，避免在恢复时重入 RefreshClock。
+            if (Settings.CompactClock && previousStamp != _lastStamp) FitToNativeClock(Rectangle.Empty);
         }
 
         // explorer 重启时系统广播 TaskbarCreated：旧托盘图标随之消失且 NotifyIcon
@@ -254,6 +257,8 @@ namespace ChinaClock
                 ReprobeAsync(true);
             }
             else if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HotkeyId) SmartPanelToggle(); // C6：弹窗组开着优先拉回
+            else if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == PeekHotkeyId) ToggleWidgetPeek();
+            else if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == QuickHotkeyId) ShowQuickEntry();
             else if (m.Msg == WM_POWERBROADCAST && m.WParam.ToInt32() == PBT_APMRESUMEAUTOMATIC && _keepTopRunning)
             {
                 PollSystemZoneFromUi();
@@ -510,6 +515,10 @@ namespace ChinaClock
             IcsSubscriptions.Initialize(this);
             UpdateClockVisibility(GetForegroundWindow());
             RefreshClock();
+            // 先完成所有常驻窗口的句柄创建和置顶，再打开需要焦点的月历或设置。
+            // 否则 Form.CreateHandle 设置 TopMost 时可能在月历首次绘制前同步触发失焦。
+            if (Settings.CompanionEnabled || Settings.QuotaEnabled) SyncDesktopOverlay();
+            SyncWidgets();
             if (_openPanel) TogglePanel();
             if (_openSettingsPage >= 0) ShowSettings(_openSettingsPage); // Z5：--settings:N 直开指定页
             if (_openAgendaDemo)
@@ -549,7 +558,6 @@ namespace ChinaClock
                 }
                 catch { }
             }
-            if (Settings.CompanionEnabled || Settings.QuotaEnabled || _openQuotaDemo) SyncDesktopOverlay();
             CheckReminders(); // 启动即检查一次当天日程（带时间的到点后由 15s 定时器补发）
             SampleBackgroundAsync(); // 首次显示后立刻按"可见状态"重新采底色（不等 15s 定时器）
         }
@@ -569,6 +577,7 @@ namespace ChinaClock
         {
             bool changed = AgendaStore.CheckExternalChange();
             if (changed && _panel != null && !_panel.IsDisposed) _panel.RefreshAgenda();
+            if (changed) UpdateWidgetData();
             CheckReminders();
         }
 
@@ -718,7 +727,8 @@ namespace ChinaClock
                 + "|" + _trayRect.X + "," + _trayRect.Y + "," + _trayRect.Width + "," + _trayRect.Height
                 + "|" + (int)_dock
                 + "|" + _notifyRect.X + "," + _notifyRect.Y + "," + _notifyRect.Width + "," + _notifyRect.Height
-                + "|" + Settings.ClockFontSize
+                + "|" + Settings.ClockFontSize + "|" + Settings.CompactClock
+                + (Settings.CompactClock ? "|" + _compactNow.ToString("yyyyMMddHHmm") : "")
                 + "|" + _timeCore + "|" + _weekText + "|" + _timeText + "|" + _dateText + "|" + _tzText;
             if (sig == _lastFitSig) { UpdateClockVisibility(GetForegroundWindow()); return; }
 
@@ -762,6 +772,13 @@ namespace ChinaClock
             // Stacked 的高度预算：水平停靠上下各留 2px（h-4）；垂直停靠按需加高、钳在
             // 任务栏内（见下 total 分支），预算再扣 4px 边距（total+4 与钳制值对齐）
             int maxHeight = vertical ? Math.Max(0, _trayRect.Height - 12) : Math.Max(0, h - 4);
+            if (Settings.CompactClock)
+            {
+                int compactWidth = Math.Max(1, Math.Min(maxW, r.Width + 10));
+                FitCompact(compactWidth, h, Math.Max(0, h - 4));
+                PlaceClock(r, vertical, compactWidth, h, sig);
+                return;
+            }
             float[] ladder = new float[] { 1.00f, 0.95f, 0.90f, 0.85f, 0.80f };
             int inlineIdx = -1, stackedIdx = -1, noWeekIdx = -1;   // 各形态命中的最大 scale 档位
             Size[] snapInline = new Size[ladder.Length];           // wInline：_timeText 整行
@@ -852,9 +869,11 @@ namespace ChinaClock
                 timeSize = enlargedSize;
             }
 
-            int w = Math.Max(r.Width + 10,
-                Math.Max(Math.Max(Math.Max(timeSize.Width, weekSize.Width), _hideDate ? 0 : s2.Width),
-                    _hideTz ? 0 : s4.Width) + padding);
+            ClockTextWidth = Math.Max(Math.Max(timeSize.Width, weekSize.Width),
+                Math.Max(_hideDate ? 0 : s2.Width, _hideTz ? 0 : s4.Width));
+            FitNote = (_hideDate || _hideTz || (mode == ClockLineMode.NoWeek && _weekText.Length > 0))
+                ? "已隐藏次要信息" : "";
+            int w = Math.Max(r.Width + 10, ClockTextWidth + padding);
             if (vertical)
             {
                 // 侧边栏可按多行内容加高。
@@ -862,6 +881,11 @@ namespace ChinaClock
                 h = Math.Max(h, Math.Min(total + 4, _trayRect.Height - 8));
             }
 
+            PlaceClock(r, vertical, w, h, sig);
+        }
+
+        private void PlaceClock(Rectangle r, bool vertical, int w, int h, string sig)
+        {
             // 右锚（Win11 水平停靠）：覆盖窗右缘改用托盘通知区（TrayNotifyWnd）右缘锚定，
             // 不再随实测矩形平移而切进原生钟文字；垂直停靠、Win10 式任务栏（时钟右侧是
             // 操作中心按钮）、取不到通知区时一律走旧逻辑（rightAnchor=0）。
@@ -1096,9 +1120,11 @@ namespace ChinaClock
 
         // ---- 外观 ----
 
+        private bool _compactFonts;
         private void RecalcFonts(int h, float scale)
         {
-            if (h == _fontH && scale == _fontScaleCache && _f1 != null) return;
+            if (h == _fontH && scale == _fontScaleCache && _compactFonts == Settings.CompactClock && _f1 != null) return;
+            _compactFonts = Settings.CompactClock;
             _fontH = h;
             _fontScaleCache = scale;
             if (_f1 != null) _f1.Dispose();
@@ -1107,7 +1133,7 @@ namespace ChinaClock
             // 窄栏缩字号（F1）：scale<1 时下限放宽到 7px，否则维持原下限
             int min1 = scale < 1f ? 7 : 10, min2 = scale < 1f ? 6 : 8, min3 = scale < 1f ? 5 : 7;
             _f1 = new Font("Segoe UI", Math.Max(min1, (int)Math.Round(h * 0.30f * scale)), FontStyle.Regular, GraphicsUnit.Pixel);
-            _f2 = new Font("Segoe UI", Math.Max(min2, (int)Math.Round(h * 0.22f * scale)), FontStyle.Regular, GraphicsUnit.Pixel);
+            _f2 = new Font("Segoe UI", Math.Max(min2, (int)Math.Round(h * (_compactFonts ? 0.26f : 0.22f) * scale)), FontStyle.Regular, GraphicsUnit.Pixel);
             _f3 = new Font("Segoe UI", Math.Max(min3, (int)Math.Round(h * 0.17f * scale)), FontStyle.Regular, GraphicsUnit.Pixel);
         }
 
@@ -1358,7 +1384,16 @@ namespace ChinaClock
             // F2：本机时间不上任务栏（字号太小看不清）——悬停提示与日历面板展示
             string tz = Settings.ShowSecondClock ? SecondClockText(utc) : "";
             UpdateTip(now, utc);
-            if (t == _timeCore && week == _weekText && date == _dateText && tz == _tzText) return;
+            bool compactChanged = false;
+            if (Settings.CompactClock)
+            {
+                compactChanged = _compactNow.Date != now.Date || _compactNow.Minute != now.Minute || _compactNow.Hour != now.Hour;
+                _compactNow = now;
+                week = "";
+                t = ClockTemplate.Format(now, Settings.CompactTime);
+                date = ClockTemplate.Format(now, Settings.CompactDate);
+            }
+            if (!compactChanged && t == _timeCore && week == _weekText && date == _dateText && tz == _tzText) return;
             _timeCore = t;
             _weekText = week;
             _timeText = t + week;
@@ -1457,7 +1492,12 @@ namespace ChinaClock
             // Inline=现状（时间+星期同一行）；Stacked=时间/星期/日期三行（窄槽位保可读）；
             // NoWeek=去星期两行。空字符串行跳过，_hideDate/_hideTz 继续生效。
             List<Line> ls = new List<Line>();
-            if (_lineMode == ClockLineMode.Stacked)
+            if (Settings.CompactClock)
+            {
+                ls.Add(new Line(_compactTop.Length == 0 ? _timeCore : _compactTop, _f1, c1));
+                if (_compactBottom.Length > 0) ls.Add(new Line(_compactBottom, _f2, c2));
+            }
+            else if (_lineMode == ClockLineMode.Stacked)
             {
                 if (_timeCore.Length > 0) ls.Add(new Line(_timeCore, _f1, c1));
                 string wk = _weekText.Trim();
@@ -1720,6 +1760,7 @@ namespace ChinaClock
 
         private void RefreshSubscriptions()
         {
+            UpdateWidgetData();
             _lastTipMinute = -1;
             if (_panel != null && !_panel.IsDisposed) _panel.RefreshAgenda();
         }
@@ -1739,8 +1780,9 @@ namespace ChinaClock
             Invalidate();
             ReapplyHotkey(); // 热键开关即时生效
             SyncDesktopOverlay();
+            SyncWidgets();
             // 主题/强调色在面板构造时读取：面板开着时关掉重开一次立即生效（原"下次打开才生效"）
-            if (_panel != null && !_panel.IsDisposed && _panel.Visible)
+            if (_panel != null && !_panel.IsDisposed && _panel.Visible && _panel.Enabled)
             {
                 _panel.Close();
                 OpenPanel();
@@ -1813,13 +1855,15 @@ namespace ChinaClock
             if (_panel == null || _panel.IsDisposed)
             {
                 Settings.Load();
-                _panel = new CalendarPanel();
+                _panel = new CalendarPanel { HostClock = this };
                 _panel.FormClosed += delegate { _panelClosedAt = DateTime.Now; };
             }
-            if (!_panel.Visible) _panel.Show();
-            _panel.Activate();
-            // 时钟本体不抢焦点，主动交给面板以支持滚轮和 Esc。
-            SetForegroundWindow(_panel.Handle);
+            var panel = _panel;
+            if (!panel.Visible) panel.Show();
+            if (panel.IsDisposed || panel.Disposing || !panel.Visible) return;
+            panel.Activate();
+            // 激活也会同步分派窗口消息，不为已经关闭的窗口重新创建句柄。
+            if (panel.IsHandleCreated && !panel.Disposing) SetForegroundWindow(panel.Handle);
         }
 
         private void BuildMenu()
@@ -1863,6 +1907,7 @@ namespace ChinaClock
             IcsSubscriptions.Changed -= RefreshSubscriptions;
             _keepTopRunning = false;
             if (_motionHook != IntPtr.Zero) UnhookWinEvent(_motionHook);
+            DisposeWidgets();
             _uiTimer.Dispose();
             _fitTimer.Dispose();
             _bgTimer.Dispose();

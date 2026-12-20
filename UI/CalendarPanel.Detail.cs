@@ -155,6 +155,7 @@ namespace ChinaClock
 
         private void DrawAgendaRow(Graphics g, Rectangle row, AgendaItem item, DateTime now, bool next)
         {
+            _pinRows[row] = item;
             Color ink = next ? AccentInk : AgendaInk(item, now, false);
             if (next)
             {

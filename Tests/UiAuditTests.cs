@@ -27,6 +27,135 @@ namespace ChinaClock
             SavedPanelPosition(check);
             AgendaEditorPosition(check);
             AgendaDefaults(check);
+            WidgetCases(check);
+            WidgetLayoutCases(check);
+        }
+
+        private static void WidgetLayoutCases(Action<string, bool, string> check)
+        {
+            var opts = new WidgetSettings();
+            opts.Read("WidgetMonthStyle", "True,True,False,True,75,115,110,8");
+            opts.Read("WidgetTodayStyle", "False,True,True,True,100,100,100,15");
+            opts.Read("WidgetMonthDimensions", "481,386");
+            opts.Read("WidgetColumn", "210");
+            opts.Read("WidgetView", "7");
+            opts.Read("WidgetMonthPosition", "-400,40");
+            opts.Read("WidgetMonthDisplay", "Screen 2|992,40");
+            opts.Read("WidgetTitles", "True");
+            var lines = new List<string>();
+            opts.Write(lines);
+            var restored = new WidgetSettings();
+            foreach (string line in lines)
+            {
+                int split = line.IndexOf('=');
+                restored.Read(line.Substring(0, split), line.Substring(split + 1));
+            }
+            var month = restored.Style(2);
+            check("单卡交互、尺度和显示器位置可恢复，默认卡仍继承全局", !restored.Style(0).Pinned &&
+                month.Pinned && month.ClickThrough && month.Size == 115 && month.Font == 110 && month.Radius == 8 &&
+                month.Opacity == 75 && restored.Offsets[2] == new Point(992, 40) && restored.Devices[2] == "Screen 2" &&
+                restored.View == 7 && restored.Titles && restored.Column == "210", "");
+            check("拖边调整的尺寸独立保存，不改变原大小档位", month.ManualSize == new Size(481, 386) &&
+                restored.Style(0).ManualSize.IsEmpty && month.Size == 115, "");
+            restored.Read("WidgetTodayDimensions", "-60,200");
+            restored.Read("WidgetCountdownDimensions", "200,999999");
+            check("异常尺寸回退到预设", restored.Style(0).ManualSize.IsEmpty && restored.Style(1).ManualSize.IsEmpty, "");
+            restored.Read("WidgetColumn", "002");
+            restored.Read("WidgetMonthStyle", "True,False,True,False,0,-99,800,100");
+            check("非法组件偏好不会导致重复窗口或失去点击区域", restored.Column == "210" &&
+                restored.Style(2).Size == 100 && restored.Style(2).Opacity == 30 && restored.Style(2).Radius == 15, "");
+            bool stack;
+            var a = new Rectangle(-500, 80, 288, 106);
+            var snapped = ClockForm.SnapCard(new Rectangle(-492, 196, 288, 150), a, 14, 8, out stack);
+            check("副屏负坐标吸附，距离 8 像素对齐", stack && snapped == new Point(-500, 200), snapped.ToString());
+            ClockForm.SnapCard(new Rectangle(-491, 196, 288, 150), a, 14, 8, out stack);
+            check("超过吸附距离时允许独立拖动", !stack, "");
+            var sizes = new[] { new Size(288, 213), new Size(288, 179), new Size(374, 490) };
+            var work = new Rectangle(-1280, -80, 1280, 730);
+            var pos = ClockForm.ArrangeColumn(new Point(-300, 600), work, sizes, 14);
+            bool fits = true;
+            for (int i = 0; i < sizes.Length; i++)
+            {
+                var r = new Rectangle(pos[i], sizes[i]);
+                if (!work.Contains(r)) fits = false;
+                for (int j = 0; j < i; j++) if (r.IntersectsWith(new Rectangle(pos[j], sizes[j]))) fits = false;
+            }
+            check("短屏展开、放大后分列显示，不遮挡下一卡", fits && pos[1].Y == pos[0].Y + 227, "");
+            var original = new Rectangle(-900, 60, 360, 300);
+            Size minimum = new Size(245, 215);
+            int verified = 0;
+            foreach (var horizontal in new[] { AnchorStyles.Left, AnchorStyles.None, AnchorStyles.Right })
+                foreach (var vertical in new[] { AnchorStyles.Top, AnchorStyles.None, AnchorStyles.Bottom })
+                {
+                    AnchorStyles handle = horizontal | vertical;
+                    Point point = new Point(horizontal == AnchorStyles.Left ? 4 : horizontal == AnchorStyles.Right ? 355 : 180,
+                        vertical == AnchorStyles.Top ? 4 : vertical == AnchorStyles.Bottom ? 295 : 150);
+                    AnchorStyles hit = DesktopWidgetForm.ResizeHit(original.Size, point, 6, 16);
+                    var moved = DesktopWidgetForm.ResizeBounds(original, hit, new Point(-21, 37), minimum, work);
+                    if (hit == handle && moved.Left == original.Left - (horizontal == AnchorStyles.Left ? 21 : 0)
+                        && moved.Right == original.Right - (horizontal == AnchorStyles.Right ? 21 : 0)
+                        && moved.Top == original.Top + (vertical == AnchorStyles.Top ? 37 : 0)
+                        && moved.Bottom == original.Bottom + (vertical == AnchorStyles.Bottom ? 37 : 0)) verified++;
+                }
+            check("四边四角固定对侧，中心不触发缩放", verified == 9, verified.ToString());
+            var corner = AnchorStyles.Top | AnchorStyles.Left;
+            var shrink = DesktopWidgetForm.ResizeBounds(original, corner, new Point(3000, 3000), minimum, work);
+            var grow = DesktopWidgetForm.ResizeBounds(original, corner, new Point(-3000, -3000), minimum, work);
+            check("负坐标副屏放大不越界，缩小不低于可读尺寸", shrink.Size == minimum && grow.Location == work.Location &&
+                shrink.Bottom == original.Bottom && grow.Right == original.Right, "");
+            var yearly = AgendaStore.ParseLine("每年 02-29|纪念日");
+            var lunar = AgendaStore.ParseLine("农历 12-15|生日");
+            DateTime today = new DateTime(2027, 1, 19);
+            check("桌面生日按下一次公历闰日和春节前的农历年计算",
+                WidgetCountdown.From(yearly, today).Day == new DateTime(2028, 2, 29) &&
+                WidgetCountdown.From(lunar, today).Day == new DateTime(2027, 1, 22) &&
+                WidgetCountdown.From(lunar, new DateTime(2027, 1, 23)).Day.Year == 2028, "");
+            var literal = QuickAgenda.Parse(today, new[] { "明天下午三点开会" }, null, today, TimeZoneInfo.Utc, false);
+            check("关闭识别后保留标题及所选日期", literal.Items.Count == 1 &&
+                literal.Items[0].Date == today && literal.Items[0].Time == null && literal.Items[0].Text == "明天下午三点开会", "");
+        }
+
+        private static void WidgetCases(Action<string, bool, string> check)
+        {
+            var prefs = new WidgetSettings();
+            check("旧版升级不自动显示桌面组件", !prefs.Any && !prefs.ClickThrough && prefs.QuickKey == "", "");
+            prefs.Read("WidgetCountdown", "True");
+            prefs.Read("WidgetCountdownPosition", "-1280,-56");
+            prefs.Read("WidgetOpacity", "0");
+            prefs.Read("WidgetQuickKey", "C");
+            check("透明度有下限且保留原月历热键", prefs.Opacity == 100 && prefs.QuickKey == "", "");
+            prefs.Read("WidgetOpacity", "65");
+            prefs.Read("WidgetQuickKey", "N");
+            prefs.Read("WidgetAutoHide", "True");
+            prefs.Read("WidgetClickThrough", "True");
+            var first = AgendaStore.ParseLine("倒数 2027-02-01|样例目标");
+            var other = AgendaStore.ParseLine("倒数 2027-02-01|另一个目标");
+            prefs.Target = WidgetCountdown.Key(first);
+            var lines = new List<string>();
+            prefs.Write(lines);
+            var restored = new WidgetSettings();
+            foreach (string line in lines)
+            {
+                int i = line.IndexOf('=');
+                restored.Read(line.Substring(0, i), line.Substring(i + 1));
+            }
+            check("桌面组件开关、跨屏坐标、热键与穿透往返", restored.Any && restored.Enabled[1] && !restored.Enabled[0] &&
+                restored.Locations[1] == new Point(-1280, -56) && restored.Opacity == 65 && restored.AutoHide &&
+                restored.QuickKey == "N" && restored.ClickThrough, "");
+            check("同日不同目标可区分且设置不含标题", restored.Target == prefs.Target && restored.Target != WidgetCountdown.Key(other)
+                && !string.Join("", lines).Contains(first.Text), "");
+            Rectangle work = new Rectangle(-1280, -300, 1280, 980);
+            check("组件移除副屏后回到可见区域", DesktopWidgetForm.Clamp(new Point(4500, 1600),
+                new Size(288, 300), work) == new Point(-288, 380), "");
+            var target = new WidgetCountdown { Day = first.Date };
+            check("倒数日跨日与过期显示", target.Distance(first.Date.AddMinutes(-1)) == "还有 1 天"
+                && target.Distance(first.Date.AddHours(3)) == "就在今天" && target.Distance(first.Date.AddDays(1)) == "已过 1 天", "");
+            DateTime utc = Utc(2026, 12, 19, 8, 5);
+            var next = AgendaView.FindNext(new[] { AgendaStore.ParseLine("2026-12-19|全天"),
+                AgendaStore.ParseLine("2026-12-19|07:00 已过"), AgendaStore.ParseLine("2026-12-19|09:06 下一项"),
+                AgendaStore.ParseLine("2026-12-19|09:06 同时") }, utc, TimeZoneInfo.Utc);
+            check("小卡下一项忽略全天和过期安排、合并同时项", next != null && next.Count == 2
+                && next.Time == "09:06" && next.Remaining == "1 小时 1 分钟后", "");
         }
 
         private static DateTime Utc(int year, int month, int day, int hour, int minute)

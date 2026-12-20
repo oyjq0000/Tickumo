@@ -16,7 +16,7 @@ namespace ChinaClock
     // U1 设置窗重构：左侧分类导航 + 右侧行式布局（标题+灰色说明+右控件，参考 Win11 设置/ElevenClock）。
     // 无边框圆角自绘，跟随 PanelPalette 深浅色主题与强调色；改动即时保存（文本框失焦/回车生效）。
     // 坐标按 96dpi 设计、经 Scale() 按 DPI 缩放（AutoScaleMode 关闭，避免双重缩放）。
-    internal sealed class SettingsForm : Form
+    internal sealed partial class SettingsForm : Form
     {
         private readonly ClockForm _clock;
         private PanelPalette P;
@@ -27,7 +27,7 @@ namespace ChinaClock
         private readonly List<Font> _fonts = new List<Font>(); // 统一在窗体关闭时释放
 
         private Panel _nav, _content;
-        private int _page;                 // 0 外观 1 时钟 2 提醒与交互 3 假日与日程 4 桌面伙伴 5 订阅额度 6 数据与备份
+        private int _page;                 // 0 外观 1 时钟 2 提醒与交互 3 假日与日程 4 桌面伙伴 5 订阅额度 6 数据与备份 7 桌面组件
         private int _navHot = -1;
         private bool _closeHot;
         private Rectangle _closeRect;
@@ -66,7 +66,7 @@ namespace ChinaClock
         private Button[] _swatchBtns;   // 强调色色板（选中态标 ✓）
         private string[] _swatchHtml;
 
-        private static readonly string[] NavItems = { "外观", "时钟", "提醒与交互", "假日与日程", "桌面伙伴", "订阅额度", "数据与备份" };
+        private static readonly string[] NavItems = { "外观", "时钟", "提醒与交互", "假日与日程", "桌面伙伴", "订阅额度", "数据与备份", "桌面组件" };
 
         // 时钟点击动作文案（下标即动作枚举：0=面板 1=设置 2=新建日程 3=无 4=通知中心）
         private static readonly string[] ClickActions = { "打开日历面板", "打开设置", "新建日程", "无操作", "Windows 通知中心" };
@@ -320,6 +320,7 @@ namespace ChinaClock
                 case 4: BuildCompanion(); break;
                 case 5: BuildQuota(); break;
                 case 6: BuildData(); break;
+                case 7: BuildWidgets(); break;
             }
             // 尾部 8px 留白加窗体底部的 10px 圆角，保持原有的滚动余量。
             Label tail = new Label();
@@ -711,6 +712,9 @@ namespace ChinaClock
             _cboCalendarWheel = NewCombo(Scale(130), Settings.CalendarWheelByMonth ? 0 : 1,
                 new[] { "按月翻页", "连续滚动" });
             AddRow("日历滚轮", "选择每格翻一月或连续浏览相邻月份", _cboCalendarWheel, false);
+            var toolbar = NewButton("自定义…", Scale(96), false);
+            AddRow("月历工具栏", "选择底部入口并调整顺序", toolbar, false);
+            toolbar.Click += delegate { using (var dialog = new ToolbarDialog()) dialog.ShowDialog(this); };
         }
 
         // ---------- 页 1 时钟 ----------
@@ -770,6 +774,7 @@ namespace ChinaClock
         private static string TaskbarTimeSummary()
         {
             string size = Settings.ClockFontSize == 1 ? "大字号" : Settings.ClockFontSize == 2 ? "更大字号" : "自动字号";
+            if (Settings.CompactClock) return size + " · 紧凑双行";
             if (!string.IsNullOrEmpty(Settings.CustomTimeFormat)) return size + " · 自定义格式";
             List<string> parts = new List<string>();
             if (Settings.ShowSeconds) parts.Add("秒");
@@ -848,7 +853,7 @@ namespace ChinaClock
             AddRow("节假日配置", "月历上点选标 休/班，再点一次取消；无需记格式", hol, false);
             hol.Click += delegate
             {
-                try { new HolidayOverrideForm().ShowDialog(this); }
+                try { using (var form = new HolidayOverrideForm()) form.ShowDialog(this); }
                 catch (Exception ex) { MessageBox.Show("打开节假日配置失败：" + ex.Message, Brand.DisplayName); }
             };
 
@@ -856,7 +861,7 @@ namespace ChinaClock
             AddRow("日程管理", "结构化管理日程与倒数日；纯文本编辑为弹窗内可选入口", ag, false);
             ag.Click += delegate
             {
-                try { new AgendaManagerForm().ShowDialog(this); }
+                try { using (var form = new AgendaManagerForm()) form.ShowDialog(this); }
                 catch (Exception ex) { MessageBox.Show("打开日程管理失败：" + ex.Message, Brand.DisplayName); }
             };
 
@@ -874,7 +879,7 @@ namespace ChinaClock
             {
                 try
                 {
-                    new FeishuSyncForm().ShowDialog(this);
+                    using (var form = new FeishuSyncForm()) form.ShowDialog(this);
                     // U5：弹窗关闭后刷新本行摘要（设置窗仍存活时）——连接/故障/暂停状态直接可见
                     if (_lblFeishu != null && !_lblFeishu.IsDisposed) _lblFeishu.Text = FeishuSyncStatusText();
                 }
@@ -1403,6 +1408,9 @@ namespace ChinaClock
                     if (_numQuotaWarning != null)
                         Settings.QuotaWarningPercent = Decimal.ToInt32(_numQuotaWarning.Value);
                     break;
+                case 7:
+                    ApplyWidgets();
+                    return;
                 case 6:
                     ClockForm.SetAutoStart(_cbAutoStart.Checked);
                     break;

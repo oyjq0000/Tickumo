@@ -267,6 +267,7 @@ p { margin: 0; }
 .shot:hover { text-decoration: none; transform: translateY(-3px); }
 .shot img { width: 100%; border-radius: 8px; }
 .shot span { display: block; font-size: 13.5px; padding: 10px 4px 2px; color: var(--ink-3); }
+.shot-widget img { width: auto; max-width: 100%; margin: auto; }
 .shot-wide { grid-column: span 2; }   /* 当日详情大图独占一行，限制宽度避免放大发虚 */
 .shot-wide img { max-width: 720px; margin: 0 auto; }
 @media (max-width: 620px) {

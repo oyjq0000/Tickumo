@@ -64,7 +64,7 @@ namespace ChinaClock
         internal static string Create(string uid, string line, TimeZoneInfo zone, DateTime utcNow)
         {
             AgendaItem item = AgendaStore.ParseLine(line);
-            if (item == null || item.LunarMonth > 0) return null;
+            if (item == null || item.LocalRule || item.LunarMonth > 0) return null;
             if (string.IsNullOrWhiteSpace(uid) || uid.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
                 throw new ArgumentException("CalDAV UID 无效。", "uid");
 
@@ -97,7 +97,7 @@ namespace ChinaClock
             Component evt = doc.Events[0];
             AgendaItem item = AgendaStore.ParseLine(line);
             if (doc.Events.Count != 1 || evt.Has("RECURRENCE-ID", "ATTENDEE", "ORGANIZER")
-                || doc.Root.Has("METHOD") || item == null || item.LunarMonth > 0)
+                || doc.Root.Has("METHOD") || item == null || item.LocalRule || item.LunarMonth > 0)
                 throw new InvalidOperationException("此 CalDAV 事件不支持从刻豆编辑。");
             DateTime today = TimeZoneInfo.ConvertTimeFromUtc(utcNow, zone).Date;
             AgendaItem old = Project(doc, evt, zone, true, today);

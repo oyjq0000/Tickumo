@@ -19,6 +19,7 @@ namespace ChinaClock
         internal const float DayFontPoints = 10.5F, LunarFontPoints = 8.5F;
 
         private readonly bool _fontPreview;
+        private readonly Dictionary<Rectangle, AgendaItem> _pinRows = new Dictionary<Rectangle, AgendaItem>();
         private readonly float _dpiScale;
         private DateTime _selected;   // 头部展示的日期
         private DateTime _viewMonth;  // 视口顶块对应的月份（吸附完成后与滚动零偏移对齐）
@@ -30,7 +31,6 @@ namespace ChinaClock
         private Font _fTime, _fDate, _fInfo, _fWeek, _fDay, _fSmall, _fFoot;
         private Font _fHeading, _fCardDate;
         private Font _fSection;                  // 小节标题粗体（日程/黄历 + 宜/忌标签）
-        private Rectangle _btnToday, _btnAgenda;
         private Rectangle _viewport;             // 滚动视口（月块卡片流区域，mode0 的可见范围）
         private const TextFormatFlags MonthTextClip = TextFormatFlags.PreserveGraphicsClipping;
         private const int WheelDeltaPerDetent = 120;
@@ -39,7 +39,7 @@ namespace ChinaClock
         private int _pickYear;      // 选月/选年视图浏览的年份
         private int _scrollOffset;               // 滚动像素偏移（块 k 顶部 y = k*STEP - offset；吸附后归零）
         private int _monthWheelDelta;            // 高精度滚轮未满一格的位移
-        private int _hot = -1;      // 悬停：-1 无 4=回到今天 5=近期日程 10+i=选择器格子 200+i=列表行
+        private int _hot = -1;      // 悬停：-1 无 40+i=底部工具栏 10+i=选择器格子 200+i=列表行
         private DateTime _hotDate = DateTime.MinValue; // 月块日格悬停（按日期，滚动后不易错位）
         private readonly Timer _wheelHint = new Timer { Interval = 900 };
         private readonly Timer _anim = new Timer();       // 16ms 吸附动画（仅动画期间开启）
@@ -269,7 +269,7 @@ namespace ChinaClock
         protected override void OnVisibleChanged(EventArgs e)
         {
             base.OnVisibleChanged(e);
-            if (IsDisposed || Disposing) return;
+            if (_closingPanel || IsDisposed || Disposing) return;
             if (Visible)
             {
                 Invalidate();
@@ -291,6 +291,7 @@ namespace ChinaClock
 
         private void RefreshTime()
         {
+            if (_closingPanel || IsDisposed || Disposing) return;
             _timer.Stop();
             if (!Visible) return;
             DateTime now = Now();
@@ -375,22 +376,53 @@ namespace ChinaClock
             Invalidate();
         }
 
+        private bool _closingPanel, _deactivatePending;
+
+        private bool CanDismiss
+        {
+            get { return !_closingPanel && !Disposing && !IsDisposed && IsHandleCreated && Visible &&
+                !_fontPreview && !_editOpen && !_pinMenuOpen; }
+        }
+
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
-            if (_fontPreview || _editOpen) return;
-            Close();
+            if (!CanDismiss || _deactivatePending) return;
+            // WM_ACTIVATE 可能来自另一个窗口正在进行的 CreateHandle/SetWindowPos。
+            // 等这次消息处理完再确认焦点，避免在原调用栈内销毁月历及其待处理回调。
+            Control dispatcher = HostClock != null ? (Control)HostClock : this;
+            if (!dispatcher.IsHandleCreated || dispatcher.Disposing) return;
+            _deactivatePending = true;
+            dispatcher.BeginInvoke((Action)delegate
+            {
+                _deactivatePending = false;
+                if (CanDismiss && !ContainsFocus && Form.ActiveForm != this) Close();
+            });
+        }
+
+        private bool _pinMenuOpen;
+        private void ShowPinMenu(Point point)
+        {
+            var hit = _pinRows.FirstOrDefault(pair => pair.Key.Contains(point)).Value;
+            if (hit == null || hit.SourceLine == null) return;
+            var menu = new ContextMenuStrip { ShowImageMargin = false };
+            menu.Items.Add(ClockForm.PinLabel(hit), null, delegate { ClockForm.PinAgenda(hit); });
+            _pinMenuOpen = true;
+            menu.Closed += delegate { _pinMenuOpen = false; if (IsHandleCreated) BeginInvoke((Action)menu.Dispose); else menu.Dispose(); };
+            menu.Show(this, point);
         }
 
         protected override void OnMouseClick(MouseEventArgs e)
         {
             base.OnMouseClick(e);
+            if (!_fontPreview && e.Button == MouseButtons.Right) { ShowPinMenu(e.Location); return; }
             if (_fontPreview || e.Button != MouseButtons.Left) return;
             Point pRaw = e.Location;
             if (_cardOpen && _cardRect.Contains(pRaw)) { CardClick(pRaw); return; } // F1：卡片内点击
             Point p = pRaw; // 月历矩形全部为窗内坐标（含 _calX），命中无需再平移
-            if (_btnAgenda.Contains(p)) { ToggleList(); return; } // N2：近期日程
-            if (_btnToday.Contains(p)) { GoToday(); return; }
+            _focusTool = -1;
+            int tool = ToolAt(p);
+            if (tool >= 0) { RunTool(_tools[tool], _toolBounds[tool]); return; }
             if (_pickMode == 3)
             {
                 // 列表：点条目跳转那天；点空白收起
@@ -521,7 +553,17 @@ namespace ChinaClock
             }
             if (_cardHot != 0) { _cardHot = 0; Invalidate(); }
             int hot = HitHot(pRaw); // 月历矩形为窗内坐标（含 _calX），直接命中
-            if (hot != _hot) { _hot = hot; Invalidate(); }
+            if (hot != _hot)
+            {
+                if (_hot >= 40 && _hot < 40 + _tools.Count) _tipPanel.SetToolTip(this, "");
+                if (hot >= 40 && hot < 40 + _tools.Count)
+                {
+                    ClearDayTip();
+                    _tipPanel.SetToolTip(this, ToolHint(_tools[hot - 40]));
+                }
+                _hot = hot;
+                Invalidate();
+            }
             DateTime hd;
             if (_pickMode == 0 && HitDayCell(pRaw, out hd))
             {
@@ -691,6 +733,7 @@ namespace ChinaClock
         {
             base.OnMouseLeave(e);
             if (_fontPreview) return;
+            if (_hot >= 40 && _hot < 40 + _tools.Count) _tipPanel.SetToolTip(this, "");
             if (_hot != -1) { _hot = -1; Invalidate(); }
             if (_hotDate != DateTime.MinValue) { _hotDate = DateTime.MinValue; Invalidate(); }
             if (_cardHot != 0) { _cardHot = 0; Invalidate(); }
@@ -701,8 +744,8 @@ namespace ChinaClock
         // 按钮 / 选择器格子 / 列表行 的悬停命中（驱动手型光标与高亮）；日格悬停走 _hotDate（HitDayCell）
         private int HitHot(Point p)
         {
-            if (_btnToday.Contains(p)) return 4;
-            if (_btnAgenda.Contains(p)) return 5;
+            int tool = ToolAt(p);
+            if (tool >= 0) return 40 + tool;
             if (_pickMode == 3)
             {
                 Rectangle a = PickArea();
@@ -1048,7 +1091,10 @@ namespace ChinaClock
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            // DestroyHandle 清理队列时可能嵌套分派 WM_PAINT。此时不再进入绘制路径。
+            if (_closingPanel || Disposing || IsDisposed) return;
             base.OnPaint(e);
+            if (_closingPanel || Disposing || IsDisposed) return;
             Graphics g = e.Graphics;
             DateTime now = Now();
             if (ClockBounds().Contains(e.ClipRectangle)
@@ -1057,6 +1103,7 @@ namespace ChinaClock
                 DrawTime(g, now);
                 return;
             }
+            _pinRows.Clear();
             g.SmoothingMode = SmoothingMode.AntiAlias;
             int w = _calW; // 月历区宽度（详情卡片开着时窗体更宽，月历坐标整体平移 _calX）
 
@@ -1114,13 +1161,10 @@ namespace ChinaClock
                 DrawPicker(g);
             }
 
-            // 底部：近期日程（N2） + 回到今天
+            // 底部操作区
             int fy = _viewport.Bottom + Scale(20);
             DrawRule(g, _calX + _pad, _viewport.Bottom + Scale(2), _calW - _pad * 2);
-            _btnAgenda = new Rectangle(_calX + _pad, fy, Scale(84), Scale(28));
-            _btnToday = new Rectangle(_calX + w - _pad - Scale(80), fy, Scale(80), Scale(28));
-            DrawMiniButton(g, _btnAgenda, "近期日程", _hot == 5);
-            DrawMiniButton(g, _btnToday, "回到今天", _hot == 4);
+            DrawToolbar(g, fy);
 
             if (_cardOpen) DrawCard(g); // F1：详情卡片（窗内坐标）
         }
@@ -1203,6 +1247,7 @@ namespace ChinaClock
                 if (y + rowH > a.Bottom) break;
                 AgendaItem it = _listItems[i];
                 Rectangle rr = new Rectangle(a.X + Scale(6), y, a.Width - Scale(12), rowH);
+                _pinRows[rr] = it;
                 if (_hot == 200 + i)
                     using (SolidBrush b = new SolidBrush(_cHover))
                         FillRounded(g, b, rr, Scale(4));
@@ -1418,16 +1463,26 @@ namespace ChinaClock
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
+            if (!disposing) { base.Dispose(false); return; }
+            if (_closingPanel) return;
+            _closingPanel = true;
+            _timer.Stop();
+            _wheelHint.Stop();
+            _anim.Stop();
+            try
+            {
+                if (_editor != null && !_editor.IsDisposed) _editor.Dispose();
+                // 窗口仍然可接收消息时，字体和提示对象必须保持有效。
+                base.Dispose(true);
+            }
+            finally
             {
                 _timer.Dispose();
                 _wheelHint.Dispose();
                 _anim.Dispose();
                 if (_tipPanel != null) _tipPanel.Dispose();
-                if (_editor != null && !_editor.IsDisposed) _editor.Dispose();
                 DisposePanelFonts();
             }
-            base.Dispose(disposing);
         }
 
         private void DisposePanelFonts()

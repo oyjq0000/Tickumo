@@ -13,14 +13,19 @@ namespace ChinaClock
         private readonly Timer _refreshTimer;
         private ComboBox _cboClockFontSize;
         private CheckBox _cbSeconds, _cbWeekday, _cbDateLine;
-        private TextBox _tbFormat;
+        private TextBox _tbFormat, _tbDate;
+        private ComboBox _template;
+        private Label _status, _display;
+        private RoundButton _done;
+        private Control[] _compactOptions;
+        private bool _invalid;
         private DbPanel _preview;
         private bool _building;
         private readonly Font[] _previewFonts;
         private RoundButton[] _formatButtons;
         private readonly string[] _formatValues = { "", "HH:mm", "HH:mm:ss" };
 
-        public TaskbarTimeDialog(ClockForm clock) : base("任务栏时间", 440, 400)
+        public TaskbarTimeDialog(ClockForm clock) : base("任务栏时间", 440, 505)
         {
             _clock = clock;
             _previewFonts = new[]
@@ -51,6 +56,18 @@ namespace ChinaClock
                 _preview.Paint += PaintPreview;
                 Controls.Add(_preview);
 
+                _status = MakeLabel("", _fSub, P.Sub, 20, 130);
+                Controls.Add(_status);
+                _template = new RoundComboBox
+                {
+                    Font = _fText, Size = new Size(Scale(148), Scale(28)), AccessibleName = "时钟模板",
+                    FillColor = P.BtnBg, BorderColor = P.Border, TextColor = P.Text, Accent = P.Accent
+                };
+                _template.Items.AddRange(new object[] { "标准", "紧凑双行" });
+                _template.SelectedIndex = Settings.CompactClock ? 1 : 0;
+                _template.SelectedIndexChanged += delegate { SelectTemplate(); };
+                AddSimpleRow("时钟模板", _template, 153);
+
                 _cboClockFontSize = new RoundComboBox
                 {
                     Font = _fText,
@@ -64,17 +81,18 @@ namespace ChinaClock
                 _cboClockFontSize.Items.AddRange(new object[] { "自动", "大", "更大" });
                 _cboClockFontSize.SelectedIndex = Settings.ClockFontSize;
                 _cboClockFontSize.SelectedIndexChanged += delegate { ApplyChanges(); };
-                AddSimpleRow("字号", _cboClockFontSize, 134);
+                AddSimpleRow("字号", _cboClockFontSize, 195);
 
-                Controls.Add(MakeLabel("显示", _fText, P.Text, 20, 184));
+                _display = MakeLabel("显示", _fText, P.Text, 20, 370);
+                Controls.Add(_display);
                 _cbSeconds = NewOptionCheck(Settings.ShowSeconds, "显示秒", "秒", 130);
                 _cbWeekday = NewOptionCheck(Settings.ShowWeekday, "显示星期", "星期", 205);
                 _cbDateLine = NewOptionCheck(Settings.ShowDateLine, "显示日期行", "日期行", 280);
-                Controls.Add(MakeLabel("时间格式", _fText, P.Text, 20, 232));
+                Controls.Add(MakeLabel("时间格式", _fText, P.Text, 20, 243));
 
                 _tbFormat = new TextBox { Text = Settings.CustomTimeFormat, AccessibleName = "自定义时间格式" };
                 Panel formatBox = NewTextWrap(_tbFormat, Scale(400), Scale(30));
-                formatBox.Location = new Point(Scale(20), Scale(298));
+                formatBox.Location = new Point(Scale(20), Scale(308));
                 Controls.Add(formatBox);
 
                 string[] labels = { "默认", "HH:mm", "HH:mm:ss" };
@@ -85,7 +103,7 @@ namespace ChinaClock
                 {
                     int index = i;
                     RoundButton button = NewBtn(labels[i], widths[i], false);
-                    button.Location = new Point(Scale(x), Scale(258));
+                    button.Location = new Point(Scale(x), Scale(268));
                     button.AccessibleName = "使用格式 " + labels[i];
                     button.Click += delegate
                     {
@@ -106,13 +124,61 @@ namespace ChinaClock
                     _preview.Focus();
                 };
 
-                RoundButton done = NewBtn("完成", Scale(88), true);
-                done.Location = new Point(Width - Scale(20) - done.Width, Scale(350));
-                done.Click += delegate { ApplyChanges(); DialogResult = DialogResult.OK; Close(); };
-                Controls.Add(done);
+                var secondLabel = MakeLabel("第二行", _fText, P.Text, 20, 353);
+                var hint = MakeLabel("M 月  ·  d 日  ·  {周} 周日  ·  {星期} 星期日", _fSub, P.Sub, 149, 355);
+                _tbDate = new TextBox { AccessibleName = "第二行格式", MaxLength = 48 };
+                _tbDate.TextChanged += delegate { ApplyChanges(); };
+                Panel dateBox = NewTextWrap(_tbDate, Scale(400), Scale(30));
+                dateBox.Location = new Point(Scale(20), Scale(411));
+                var options = new[] { "M/d {周}", "MM/dd", "{周}" };
+                var dateButtons = new RoundButton[3];
+                for (int i = 0; i < options.Length; i++)
+                {
+                    int index = i;
+                    var button = NewBtn(options[i], 128, false);
+                    button.Location = new Point(Scale(20 + i * 136), Scale(376));
+                    button.Click += delegate { _tbDate.Text = options[index]; };
+                    dateButtons[i] = button;
+                }
+                _compactOptions = new Control[] { secondLabel, hint, dateBox, dateButtons[0], dateButtons[1], dateButtons[2] };
+                Controls.AddRange(_compactOptions);
+                _done = NewBtn("完成", 88, true);
+                _done.Click += delegate { ApplyChanges(); DialogResult = DialogResult.OK; Close(); };
+                Controls.Add(_done);
+                SelectTemplate();
             }
             finally { _building = false; }
             UpdateFormatButtons();
+            UpdateStatus();
+        }
+
+        private void SelectTemplate()
+        {
+            bool compact = _template.SelectedIndex == 1;
+            bool wasBuilding = _building;
+            _building = true;
+            ResizeTo(440, compact ? 505 : 450);
+            _done.Location = new Point(Width - Scale(20) - _done.Width, Scale(compact ? 457 : 402));
+            _formatValues[0] = compact ? "H:mm" : "";
+            _formatButtons[0].Text = compact ? "H:mm" : "默认";
+            _formatButtons[0].AccessibleName = "使用格式 " + _formatButtons[0].Text;
+            _cbSeconds.Visible = _cbWeekday.Visible = _cbDateLine.Visible = _display.Visible = !compact;
+            foreach (var control in _compactOptions) control.Visible = compact;
+            _tbFormat.Text = compact ? Settings.CompactTime : Settings.CustomTimeFormat;
+            _tbDate.Text = Settings.CompactDate;
+            _building = wasBuilding;
+            if (!_building) ApplyChanges();
+        }
+
+        private void UpdateStatus()
+        {
+            _done.Enabled = !_invalid;
+            _status.ForeColor = _invalid ? P.Red : P.Sub;
+            if (_invalid) _status.Text = "格式无效，已保留上次有效的设置。";
+            else if (_clock == null || _clock.IsDisposed || _clock.ClockTextWidth == 0)
+                _status.Text = "按任务栏实际宽度调整，优先保留时间";
+            else _status.Text = "文字 " + _clock.ClockTextWidth + " px   /   时钟区域 " + _clock.Width + " px"
+                + (string.IsNullOrEmpty(_clock.FitNote) ? "" : "    ·    " + _clock.FitNote);
         }
 
         private Label MakeLabel(string text, Font font, Color color, int x, int y)
@@ -139,7 +205,7 @@ namespace ChinaClock
                 ForeColor = P.Text,
                 BackColor = P.Back,
                 AccessibleName = accessibleName,
-                Location = new Point(Scale(x), Scale(182))
+                Location = new Point(Scale(x), Scale(369))
             };
             check.CheckedChanged += delegate { ApplyChanges(); };
             Controls.Add(check);
@@ -184,8 +250,16 @@ namespace ChinaClock
 
             if (hasClock)
             {
-                outline.Inflate(-Scale(10), -Scale(4));
-                _clock.DrawClockFace(g, outline);
+                UpdateStatus();
+                int width = Math.Min(outline.Width - Scale(8), _clock.Width);
+                var face = new Rectangle((outline.Width - width) / 2, Scale(4), width, outline.Height - Scale(8));
+                using (var pen = new Pen(Color.FromArgb(110, _clock.BackColor.GetBrightness() > .5f ? Color.Black : Color.White)))
+                {
+                    pen.DashStyle = System.Drawing.Drawing2D.DashStyle.Dot;
+                    g.DrawLine(pen, face.Left, face.Top, face.Left, face.Bottom);
+                    g.DrawLine(pen, face.Right, face.Top, face.Right, face.Bottom);
+                }
+                _clock.DrawClockFace(g, face);
                 return;
             }
 
@@ -193,15 +267,16 @@ namespace ChinaClock
             string time;
             try { time = now.ToString(TimePattern(), CultureInfo.CurrentCulture); }
             catch { time = now.ToString("HH:mm:ss", CultureInfo.CurrentCulture); }
-            if (Settings.ShowWeekday) time += "  " + now.ToString("ddd", CultureInfo.CurrentCulture);
+            if (Settings.CompactClock) time = ClockTemplate.Format(now, Settings.CompactTime);
+            else if (Settings.ShowWeekday) time += "  " + now.ToString("ddd", CultureInfo.CurrentCulture);
             Font previewFont = _previewFonts[Math.Max(0, Math.Min(2, Settings.ClockFontSize))];
-            bool showDate = Settings.ShowDateLine;
+            bool showDate = Settings.ShowDateLine || Settings.CompactClock;
             Rectangle timeRect = new Rectangle(Scale(8), Scale(4), _preview.Width - Scale(16),
                 showDate ? Scale(38) : _preview.Height - Scale(8));
             TextRenderer.DrawText(g, time, previewFont, timeRect, P.Text,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             if (showDate)
-                TextRenderer.DrawText(g, now.ToString("yyyy/MM/dd", CultureInfo.CurrentCulture), _fSub,
+                TextRenderer.DrawText(g, Settings.CompactClock ? ClockTemplate.Format(now, Settings.CompactDate) : now.ToString("yyyy/MM/dd", CultureInfo.CurrentCulture), _fSub,
                     new Rectangle(Scale(8), Scale(41), _preview.Width - Scale(16), Scale(18)), P.Sub,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
@@ -218,15 +293,33 @@ namespace ChinaClock
         private void ApplyChanges()
         {
             if (_building) return;
+            bool compact = _template.SelectedIndex == 1;
+            string format = _tbFormat.Text.Trim(), date = _tbDate.Text.Trim();
+            UpdateFormatButtons();
+            _invalid = compact ? !ClockTemplate.IsValid(format) || !ClockTemplate.IsValid(date) : !ValidStandard(format);
+            if (_invalid) { UpdateStatus(); return; }
+            Settings.CompactClock = compact;
             if (_cboClockFontSize.SelectedIndex >= 0) Settings.ClockFontSize = _cboClockFontSize.SelectedIndex;
             Settings.ShowSeconds = _cbSeconds.Checked;
             Settings.ShowWeekday = _cbWeekday.Checked;
             Settings.ShowDateLine = _cbDateLine.Checked;
-            Settings.CustomTimeFormat = _tbFormat.Text.Trim();
+            if (compact)
+            {
+                Settings.CompactTime = format;
+                Settings.CompactDate = date;
+            }
+            else Settings.CustomTimeFormat = format;
             Settings.Save();
-            if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
+            if (_clock != null && !_clock.IsDisposed) _clock.RefreshClockStyle();
             if (_preview != null) _preview.Invalidate();
-            UpdateFormatButtons();
+            UpdateStatus();
+        }
+
+        private static bool ValidStandard(string format)
+        {
+            if (format.Length == 0) return true;
+            try { return MainClock.Now.ToString(format).Trim().Length > 0; }
+            catch (FormatException) { return false; }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)

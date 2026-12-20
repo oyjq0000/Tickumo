@@ -19,12 +19,16 @@ namespace ChinaClock
         public int AdvanceDays;                     // 0 表示不提前
         public DateTime EndDate;                    // 跨天结束日；MinValue 表示单日
 
+        // Local calendar rules. A negative lead follows the global reminder setting.
+        internal int LeadMinutes = -1;
+        internal string Repeat = "";
+        internal bool LocalRule { get { return Repeat.Length != 0 || LeadMinutes >= 0; } }
         public bool Yearly { get { return LunarMonth > 0 || SolarMonth > 0; } }
         public bool IsMultiDay { get { return EndDate > Date; } }
 
         internal bool SameDateRule(AgendaLine other)
         {
-            if (Countdown != other.Countdown || Yearly != other.Yearly) return false;
+            if (Repeat != other.Repeat || LeadMinutes != other.LeadMinutes || Countdown != other.Countdown || Yearly != other.Yearly) return false;
             if (Yearly)
             {
                 if (LunarMonth > 0) return LunarMonth == other.LunarMonth && LunarDay == other.LunarDay;
@@ -52,6 +56,8 @@ namespace ChinaClock
                 if (IsMultiDay) datePart += " " + EndDate.ToString(dateFormat, Invariant);
             }
             if (AdvanceDays > 0) datePart = "提前 " + AdvanceDays.ToString(Invariant) + " " + datePart;
+            if (Repeat.Length != 0) datePart = Repeat + " " + datePart;
+            if (LeadMinutes >= 0) datePart = "分钟 " + LeadMinutes.ToString(Invariant) + " " + datePart;
             return datePart + "|" + (Time == null ? Text : Time + " " + Text);
         }
 

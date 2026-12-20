@@ -21,7 +21,9 @@ powershell -File scripts/verify.ps1
 | `.\mcp-bridge-test.ps1` | 通过标准输入输出调用 MCP 工具 |
 | `.\tz-logic-test.ps1` | 主时区解析、跟随系统、回退与配置读写 |
 
-主程序支持 `--show-panel`、`--settings`、`--settings:0` 至 `--settings:6`、`--agenda-demo`、`--list-demo`、`--picker-demo`、`--day-detail`、`--feishu-demo`、`--quota-demo` 等界面测试入口。可用 `--pretend-dock:left`、`--pretend-dock:top` 或 `--pretend-dock:right` 模拟任务栏停靠位置。
+完整验证结束后，可在 `artifacts/windows/` 目录单独运行 `.\ClockResumeTest.exe .\TaskbarChinaClock.exe --resize`，在隔离桌面上检查四边四角缩放、日期命中、尺寸恢复和吸附排列。将环境变量 `TICKUMO_TEST_SHOTS` 指向已有目录可输出测试截图。
+
+主程序支持 `--show-panel`、`--settings`、`--settings:0` 至 `--settings:7`、`--agenda-demo`、`--list-demo`、`--picker-demo`、`--day-detail`、`--feishu-demo`、`--quota-demo` 等界面测试入口。可用 `--pretend-dock:left`、`--pretend-dock:top` 或 `--pretend-dock:right` 模拟任务栏停靠位置。
 
 ## 更新本地部署
 
@@ -40,7 +42,7 @@ powershell -File update-deploy.ps1
 
 | 文件 | 内容 |
 | --- | --- |
-| `settings.ini` | 时钟、时区、主题、交互和提醒设置 |
+| `settings.ini` | 时钟、时区、主题、交互、提醒及桌面组件设置 |
 | `holidays.txt` | 手动标记的休班日期，如 `休 2026-10-01 2026-10-08`、`班 2026-09-27` |
 | `agenda.txt` | 本地日程，每行一条。示例见下方。 |
 | `agenda.txt.bak` | 上次全量写入前的备份，行级合并保存不产生此文件 |
@@ -57,9 +59,13 @@ powershell -File update-deploy.ps1
 每年 05-12|生日
 农历 08-15|中秋团聚
 提前 3 倒数 2027-01-01|新年
+分钟 15 工作日 2027-01-04|09:30 站会
+每周 2027-01-04|15:00 复盘
 ```
 
-日程前缀也接受 `yearly`、`solar`、`lunar`、`countdown`、`advance N` 等英文别名。程序写入时使用中文格式。
+桌面快记支持本地规则 `[分钟 N] [每天|每周|工作日] 开始日期|时间 标题`。分钟提前量限 0 到 60，只能用于有时间的日程。每周以起始日期的星期为准，工作日以 `CalendarData.Get(day).Badge` 判断。含这类前缀的记录不推送至双向日历，MCP Bridge 会跳过并原样保留。固定目标只在设置中记录标识，单条日程修改成功后更新关联。
+
+原有日程前缀也接受 `yearly`、`solar`、`lunar`、`countdown`、`advance N` 等英文别名。程序写入时使用中文格式。
 
 ## 图标、截图与官网
 

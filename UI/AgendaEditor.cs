@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -19,6 +20,9 @@ namespace ChinaClock
         private readonly Label _summary;
         private readonly ListBox _preview;
         private QuickAgenda _draft;
+        private ComboBox _lead, _repeat;
+        private DateTime _inputUtc;
+        private CheckBox _recognize;
         private readonly float _scale;
         private int S(int value) { return (int)Math.Round(value * _scale); }
         private readonly PanelPalette P;
@@ -37,7 +41,7 @@ namespace ChinaClock
         {
             _owner = owner;
             _day = day.Date;
-            _baseline = AgendaStore.EditableBaseline(_day); // 审查 S01：保存时的三方合并基线
+            _baseline = owner == null ? new HashSet<string>() : AgendaStore.EditableBaseline(_day); // 审查 S01：保存时的三方合并基线
             P = PanelPalette.Load();
             Icon = AppIcon.Shared;          // Alt-Tab 处显示品牌图标
             FormBorderStyle = FormBorderStyle.None;
@@ -46,13 +50,14 @@ namespace ChinaClock
             TopMost = true;
             DoubleBuffered = true;
             BackColor = P.Back;
-            Rectangle calendar = owner.CalendarScreenBounds;
+            Text = owner == null ? "刻豆 · 快速记日程" : "刻豆 · 日程备忘";
+            Rectangle calendar = owner == null ? Screen.FromPoint(Cursor.Position).WorkingArea : owner.CalendarScreenBounds;
             Rectangle wa = Screen.FromRectangle(calendar).WorkingArea;
             using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
-                _scale = Math.Min(g.DpiX / 96f, Math.Min((wa.Width - 8) / 408f, (wa.Height - 8) / 386f));
+                _scale = Math.Min(g.DpiX / 96f, Math.Min((wa.Width - 8) / 408f, (wa.Height - 8) / (owner == null ? 410f : 386f)));
             AutoScaleMode = AutoScaleMode.None;
-            List<string> recur = AgendaStore.ForRecurring(_day);
-            ClientSize = new Size(S(408), S(recur.Count > 0 ? 386 : 362));
+            List<string> recur = owner == null ? new List<string>() : AgendaStore.ForRecurring(_day);
+            ClientSize = new Size(S(408), S(owner == null ? 410 : recur.Count > 0 ? 386 : 362));
             Region = UiDraw.WindowRegion(ClientRectangle, S(10));
 
             // 深浅两套补充色（kimi 规范值）
@@ -92,7 +97,7 @@ namespace ChinaClock
             _box.ForeColor = P.Text;
             _box.Location = new Point(S(12), S(10));
             _box.Size = new Size(S(352), S(112));
-            _box.Text = string.Join("\r\n", AgendaStore.ForEditable(_day).ToArray());
+            if (owner != null) _box.Text = string.Join("\r\n", AgendaStore.ForEditable(_day).ToArray());
             if (append && _box.TextLength > 0) _box.AppendText(Environment.NewLine);
             box.Controls.Add(_box);
 
@@ -114,7 +119,17 @@ namespace ChinaClock
                 Bounds = new Rectangle(S(16), S(218), S(376), S(78)) };
             _preview.DrawItem += DrawPreview;
             Controls.Add(_preview);
-            _box.TextChanged += delegate { UpdatePreview(); };
+            if (owner == null)
+            {
+                _repeat = Choice("重复规则", 16, 116, new[] { "不重复", "每天", "每周", "工作日" });
+                _lead = Choice("提前提醒", 140, 142, AgendaRuleOptions.LeadLabels);
+                _recognize = new CheckBox { Text = "识别时间", Font = _fBtn, ForeColor = P.Text,
+                    Checked = true, Bounds = new Rectangle(S(296), S(309), S(98), S(28)) };
+                Controls.Add(_recognize);
+                _recognize.CheckedChanged += delegate { UpdatePreview(); };
+            }
+            _box.TextChanged += delegate { _inputUtc = DateTime.UtcNow; UpdatePreview(); };
+            _inputUtc = DateTime.UtcNow;
             UpdatePreview();
 
             // 审查 T07：每年/农历重复条目不再预填进编辑框（保存会复制成一次性副本），
@@ -129,7 +144,7 @@ namespace ChinaClock
                 recurTip.ForeColor = _subC;
                 recurTip.BackColor = P.Back;
                 recurTip.AutoEllipsis = true;
-                recurTip.Text = "当天另有 " + recur.Count + " 条重复日程，请在「设置 → 日程管理」中修改";
+                recurTip.Text = "当天另有 " + recur.Count + " 条规则日程，请在「设置 → 日程管理」中修改";
                 Controls.Add(recurTip);
             }
 
@@ -168,7 +183,7 @@ namespace ChinaClock
                 _box.SelectionStart = _box.TextLength; // 光标落末尾，避免预填内容呈全选蓝底
                 _box.ScrollToCaret();
             };
-            FormClosed += delegate { _owner.EndAgendaEdit(); };
+            if (owner != null) FormClosed += delegate { _owner.EndAgendaEdit(); };
         }
 
         internal static Point CenterOnCalendar(Rectangle calendar, Size size, Rectangle workingArea)
@@ -200,7 +215,7 @@ namespace ChinaClock
             g.SmoothingMode = SmoothingMode.AntiAlias;
             UiDraw.DrawWindowBorder(g, ClientRectangle, S(10), P);
             // 标题（48px 标题栏，左 16 垂直居中）
-            TextRenderer.DrawText(g, _day.ToString("M月d日") + " 日程备忘", _fTitle,
+            TextRenderer.DrawText(g, _owner == null ? "快速记日程   ·   " + _day.ToString("yyyy 年 M 月 d 日") : _day.ToString("M月d日") + " 日程备忘", _fTitle,
                 new Rectangle(S(16), 0, S(300), S(48)), P.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             TextRenderer.DrawText(g, "Ctrl + Enter 保存", _fBtn,
@@ -247,12 +262,57 @@ namespace ChinaClock
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
+        private ComboBox Choice(string name, int x, int width, string[] options)
+        {
+            var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat,
+                BackColor = P.SelBg, ForeColor = P.Text, AccessibleName = name, Font = _fBtn,
+                Bounds = new Rectangle(S(x), S(312), S(width), S(28)) };
+            combo.Items.AddRange(options);
+            combo.SelectedIndex = 0;
+            combo.SelectedIndexChanged += delegate { UpdatePreview(); };
+            Controls.Add(combo);
+            return combo;
+        }
+
+        internal static bool HasConflict(IEnumerable<AgendaItem> items)
+        {
+            var seen = new HashSet<DateTime>();
+            foreach (var item in items)
+            {
+                int minute = AgendaView.Minute(item);
+                if (minute < 0) continue;
+                DateTime day = WidgetCountdown.NextDay(item, item.Date);
+                if (!seen.Add(day.AddMinutes(minute)) || AgendaView.Day(day).Any(a => AgendaView.Minute(a) == minute))
+                    return true;
+            }
+            return false;
+        }
+
         private void UpdatePreview()
         {
-            _draft = QuickAgenda.Parse(_day, _box.Lines, _baseline, DateTime.UtcNow, MainClock.Zone);
+            _draft = QuickAgenda.Parse(_day, _box.Lines, _baseline, _inputUtc, MainClock.Zone,
+                _recognize == null || _recognize.Checked);
+            if (_owner == null)
+            {
+                foreach (var item in _draft.Items)
+                {
+                    if (_repeat.SelectedIndex > 0) item.Repeat = _repeat.Text;
+                    if (item.Time != null) item.LeadMinutes = AgendaRuleOptions.Leads[_lead.SelectedIndex];
+                }
+                _lead.Enabled = _draft.Items.Any(i => i.Time != null) || _draft.Items.Count == 0;
+            }
             _summary.ForeColor = _draft.Error != null ? P.Red : _subC;
             _summary.Text = _draft.Error != null ? "暂时无法保存"
                 : _draft.Items.Count == 0 ? "保存预览  ·  每行一条" : "保存预览  ·  " + _draft.Items.Count + " 条";
+            if (_owner == null && _draft.Error == null && _draft.Items.Count > 0)
+            {
+                if (_draft.Items.Any(i => i.LocalRule)) _summary.Text += "  ·  仅本地";
+                if (HasConflict(_draft.Items))
+                {
+                    _summary.ForeColor = P.Accent;
+                    _summary.Text += "  ·  此时已有安排";
+                }
+            }
             // 自动换行不增加输入行号。
             int line = 1, caret = _box.SelectionStart;
             string text = _box.Text;
@@ -279,7 +339,8 @@ namespace ChinaClock
 
         private static string PreviewDate(AgendaItem it)
         {
-            return it.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "  周" + "日一二三四五六"[(int)it.Date.DayOfWeek];
+            DateTime date = WidgetCountdown.NextDay(it, it.Date);
+            return date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "  周" + "日一二三四五六"[(int)date.DayOfWeek];
         }
 
         private void DrawPreview(object sender, DrawItemEventArgs e)
@@ -315,7 +376,7 @@ namespace ChinaClock
                 return;
             }
             CalendarSync.PushSoon();
-            if (!_owner.IsDisposed)
+            if (_owner != null && !_owner.IsDisposed)
             {
                 if (_draft.Items.Count > 0 && _draft.Items[0].Date != _day &&
                     _draft.Items.TrueForAll(it => it.Date == _draft.Items[0].Date))

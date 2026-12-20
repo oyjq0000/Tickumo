@@ -3,6 +3,7 @@
 # Re-audit R09: a busy bridge EXE (AI host holding it open) must not abort the update
 # and leave the clock dead. Bridge copy is best-effort with a loud warning; the GUI
 # restart runs in a finally block so every failure path still restores a running clock.
+param([switch]$ShowPanel)
 $ErrorActionPreference = 'Stop'
 
 $repoExe     = Join-Path $PSScriptRoot 'TaskbarChinaClock.exe'
@@ -68,7 +69,9 @@ finally {
     #    freshly started clock gets killed along with that session (observed
     #    2026-11-19: clock+calendar vanished hours after deploy, no crash events).
     #    WMI-created processes survive the caller.
-    $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '"' + $deployExe + '"' }
+    $commandLine = '"' + $deployExe + '"'
+    if ($ShowPanel) { $commandLine += ' --show-panel' }
+    $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $commandLine }
     # Win32_Process.Create 返回的字段是 ReturnValue（0=成功）+ ProcessId；ReturnCode 字段不存在（恒 $null，会误判失败）
     if ($r.ReturnValue -ne 0) { throw ('WMI create failed: ReturnValue=' + $r.ReturnValue) }
     Write-Host ("started via WMI: PID " + $r.ProcessId)

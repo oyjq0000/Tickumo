@@ -81,7 +81,7 @@ namespace ChinaClock
             // 本地新增候选 = L − 状态值（农历行永不进日历：决策，剔除；⑦③⑧ 逐步消费）
             var addedLocal = new HashSet<string>(localSet);
             addedLocal.ExceptWith(stateVals);
-            addedLocal.RemoveWhere(IsLunarLine);
+            addedLocal.RemoveWhere(IsLocalOnlyLine);
             bool localHasNewRows = addedLocal.Count > 0;
             var removedTitles = new HashSet<string>(StringComparer.Ordinal);
             var ambiguousTitles = new HashSet<string>(StringComparer.Ordinal);
@@ -257,7 +257,7 @@ namespace ChinaClock
             string found = null;
             foreach (string c in addedLocal)
             {
-                if (IsLunarLine(c)) continue;
+                if (IsLocalOnlyLine(c)) continue;
                 AgendaItem it = AgendaStore.ParseLine(c);
                 if (it == null || it.Text != oldIt.Text) continue;
                 if (found != null) return null; // 多候选不猜
@@ -273,11 +273,11 @@ namespace ChinaClock
                 && (left.Yearly ? left.SolarMonth == right.SolarMonth && left.SolarDay == right.SolarDay : left.Date == right.Date);
         }
 
-        // 农历行判定（永不进日历的行）
-        internal static bool IsLunarLine(string line)
+        // 农历和本地提醒、重复规则不上传，避免远端将其展开成普通单次日程。
+        internal static bool IsLocalOnlyLine(string line)
         {
             AgendaItem it = AgendaStore.ParseLine(line);
-            return it != null && it.LunarMonth > 0;
+            return it != null && (it.LunarMonth > 0 || it.LocalRule);
         }
     }
 }
