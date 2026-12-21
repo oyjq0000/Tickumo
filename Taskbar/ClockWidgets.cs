@@ -121,6 +121,15 @@ namespace ChinaClock
                 if (_widgets[i] != null) _widgets[i].SetPeek(false);
         }
 
+        internal void WidgetItem(AgendaItem item)
+        {
+            EndWidgetPeek();
+            if (_settings != null && !_settings.IsDisposed && !_settings.Enabled) { RaiseSettings(); return; }
+            OpenPanel();
+            _panel.SelectDate(item.Date);
+            _panel.LocateItem(item);
+        }
+
         internal void WidgetDay(DateTime day)
         {
             EndWidgetPeek();

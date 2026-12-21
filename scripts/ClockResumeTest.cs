@@ -37,6 +37,7 @@ internal static class ClockResumeTest
                 throw new System.ComponentModel.Win32Exception();
             Assembly app = Assembly.LoadFrom(args[0]);
             if (args.Length > 1 && args[1] == "--panel-startup") { CheckPanelStartup(app, data, true); return 0; }
+            if (args.Length > 1 && args[1] == "--agenda-actions") { CheckAgendaActions(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--widgets") { CheckWidgetActions(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--widget-menu") { CheckWidgetMenu(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--resize") { CheckWidgetResizing(app, data); return 0; }
@@ -50,6 +51,7 @@ internal static class ClockResumeTest
             CheckToolbar(app, data);
             CheckWidgetResizing(app, data);
             CheckWidgetMenu(app, data);
+            CheckAgendaActions(app, data);
             CheckPanelStartup(app, data, false);
             Console.WriteLine("PASS taskbar clock resumes immediately and keeps ticking after fullscreen.");
             return 0;
@@ -413,6 +415,161 @@ internal static class ClockResumeTest
             if (!panel.Visible || (GetStyle(panel.Handle, -16) & 0x08000000) != 0 || !panel.TopMost)
                 throw new Exception("Calendar not restored after " + expected);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckAgendaActions(Assembly app, string data)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var day = DateTime.UtcNow.AddHours(8).Date.AddDays(1);
+        string file = Path.Combine(data, "agenda.txt");
+        string prefix = day.ToString("yyyy-MM-dd") + "|";
+        var lines = new System.Collections.Generic.List<string>();
+        for (int i = 0; i < 12; i++) lines.Add(prefix + (8 + i).ToString("00") + ":30 评审 " + i);
+        lines.Add(prefix + "20:45 Team Sync");
+        lines.Add("每周 " + prefix + "21:00 定期例会");
+        File.WriteAllLines(file, lines);
+        File.WriteAllText(Path.Combine(data, "settings.ini"), "HotkeyEnabled=False\nAutoFetchHolidays=False\n" +
+            "WidgetToday=True\nWidgetMonth=True\nWidgetView=3\nWidgetTitles=True\nWidgetPeekKey=\n" +
+            "WidgetTodayDimensions=334,321\nWidgetMonthDimensions=360,545\nThemeMode=1\n");
+        app.GetType("ChinaClock.AgendaStore").GetMethod("Reload").Invoke(null, null);
+        var type = app.GetType("ChinaClock.ClockForm");
+        using (var clock = (Form)Activator.CreateInstance(type, false, -1, false, false, false, false, false, false, false))
+        {
+            clock.Show();
+            Application.DoEvents();
+            var cards = (Form[])type.GetField("_widgets", fields).GetValue(clock);
+            var card = cards[0];
+            var month = cards[2];
+            var w = card.GetType();
+            var period = w.GetField("_period", fields);
+            foreach (int view in new[] { 3, 7 })
+            {
+                w.GetMethod("SetView", fields).Invoke(month, new object[] { view });
+                Application.DoEvents();
+                var start = day.AddDays(-1);
+                period.SetValue(month, start);
+                for (int i = 0; i < 2; i++) SendMessage(month.Handle, 0x020E, (IntPtr)(60 << 16), IntPtr.Zero);
+                if ((DateTime)period.GetValue(month) != start.AddDays(1)) throw new Exception("Partial horizontal wheel deltas were lost.");
+                if ((int)w.GetField("_extraLines", fields).GetValue(month) < 1)
+                    throw new Exception("Tall widget did not use vertical space: " + view + " " + month.Size);
+                Snapshot(month, "agenda-shift-" + view);
+                w.GetMethod("OnMouseWheel", fields).Invoke(month, new object[] { new MouseEventArgs(MouseButtons.None, 0, 100, 100, 120) });
+                if ((DateTime)period.GetValue(month) != start) throw new Exception("Vertical wheel skipped dates.");
+            }
+            w.GetMethod("ExpandToday", fields).Invoke(card, new object[] { true });
+            int visible = (int)w.GetProperty("TodayVisible", fields).GetValue(card, null);
+            if (visible < 5) throw new Exception("Today card did not expand its rows.");
+            Snapshot(card, "agenda-more");
+            var cell = (Rectangle)w.GetMethod("Box", fields).Invoke(card, new object[] { 12, 66 + 4 * 33, 264, 33 });
+            w.GetMethod("HandleClick", fields).Invoke(card, new object[] { new Point(cell.X + 10, cell.Y + 9) });
+            Application.DoEvents();
+            var panel = (Form)type.GetField("_panel", fields).GetValue(clock);
+            panel.Refresh();
+            var pt = panel.GetType();
+            var located = pt.GetField("_locatedItem", fields).GetValue(panel);
+            if (located == null || (string)located.GetType().GetField("Text").GetValue(located) != "评审 4")
+                throw new Exception("Today row did not link to the right item.");
+            Snapshot(panel, "agenda-locate");
+            CheckRowCommand(panel, "评审 4", "客户评审", fields);
+            if (!File.ReadAllText(file).Contains(prefix + "12:30 客户评审"))
+                throw new Exception("Day row editor failed to update the original item.");
+            pt.GetMethod("ToggleList").Invoke(panel, null);
+            pt.GetField("_listScroll", fields).SetValue(panel, 1);
+            CheckRowCommand(panel, "评审 3", null, fields);
+            if (!File.ReadAllText(file).Contains(prefix + "11:30 评审 3"))
+                throw new Exception("Cancel changed the agenda.");
+            panel.Close();
+            using (var manager = (Form)Activator.CreateInstance(app.GetType("ChinaClock.AgendaManagerForm")))
+            {
+                manager.Show();
+                Application.DoEvents();
+                var search = (TextBox)manager.GetType().GetField("_search", fields).GetValue(manager);
+                var list = manager.GetType().GetField("_list", fields);
+                search.Text = "team";
+                if (((Panel)list.GetValue(manager)).Controls.Count != 2) throw new Exception("Case-insensitive search failed.");
+                search.Text = "客户";
+                if (((Panel)list.GetValue(manager)).Controls.Count != 2) throw new Exception("Search failed after direct edit.");
+                Snapshot(manager, "agenda-search");
+                search.Clear();
+                if (((Panel)list.GetValue(manager)).Controls.Count != lines.Count + 1) throw new Exception("Clear lost rows.");
+                if (((Panel)list.GetValue(manager)).HorizontalScroll.Visible) throw new Exception("Unnecessary horizontal scrollbar.");
+                Snapshot(manager, "agenda-all");
+                manager.Close();
+            }
+            var choices = (System.Collections.IList)type.GetField("_recentNotices", fields).GetValue(clock);
+            choices.Clear();
+            var noticeType = app.GetType("ChinaClock.ReminderNotice");
+            foreach (string text in new[] { "确认需求", "提交评审" })
+            {
+                var notice = Activator.CreateInstance(noticeType);
+                noticeType.GetField("Day", fields).SetValue(notice, day);
+                noticeType.GetField("Time", fields).SetValue(notice, "09:30");
+                noticeType.GetField("Text", fields).SetValue(notice, text);
+                choices.Add(notice);
+            }
+            using (var dialog = (Form)Activator.CreateInstance(app.GetType("ChinaClock.ReminderChoiceDialog"), fields, null, new object[] { choices }, null))
+            {
+                dialog.Show();
+                var rows = (CheckedListBox)dialog.GetType().GetField("_rows", fields).GetValue(dialog);
+                rows.Focus();
+                rows.SetItemChecked(1, true);
+                var picked = (System.Collections.IList)dialog.GetType().GetProperty("Choices", fields).GetValue(dialog, null);
+                if (picked.Count != 1 || picked[0] != choices[1]) throw new Exception("Wrong reminder selected.");
+                Snapshot(dialog, "agenda-delay");
+                dialog.Close();
+            }
+            clock.Close();
+        }
+        Console.WriteLine("PASS direct agenda edits, original row, search, snooze selection, wheel and adaptive desktop cards.");
+    }
+
+    private static void CheckRowCommand(Form panel, string text, string replacement, BindingFlags fields)
+    {
+        panel.Refresh();
+        var type = panel.GetType();
+        var rows = (System.Collections.IDictionary)type.GetField("_pinRows", fields).GetValue(panel);
+        Point target = Point.Empty;
+        foreach (System.Collections.DictionaryEntry entry in rows)
+        {
+            if ((string)entry.Value.GetType().GetField("Text").GetValue(entry.Value) != text) continue;
+            var rect = (Rectangle)entry.Key;
+            target = new Point(rect.X + 10, rect.Y + 7);
+            break;
+        }
+        if (target.IsEmpty) throw new Exception("Missing expected visible row: " + text);
+        var menu = (ContextMenuStrip)type.GetMethod("ShowPinMenu", fields).Invoke(panel, new object[] { target });
+        if (menu == null || !menu.Visible || menu.Items.Count != 2 || !menu.Items[0].Text.Contains("编辑"))
+            throw new Exception("Missing agenda row actions.");
+        if (type.GetField("_contextItem", fields).GetValue(panel) == null) throw new Exception("Row was not highlighted.");
+        Snapshot(menu, "agenda-row-menu");
+        bool edited = false;
+        using (var timer = new System.Windows.Forms.Timer { Interval = 80 })
+        {
+            timer.Tick += delegate
+            {
+                foreach (Form f in Application.OpenForms)
+                {
+                    if (!f.Modal || f.GetType().Name != "AgendaEditForm") continue;
+                    timer.Stop();
+                    var b = (TextBox)f.GetType().GetField("_tbText", fields).GetValue(f);
+                    edited = b.Text == text && f.Owner == panel && IsAbove(f, panel) && !panel.TopMost;
+                    if (replacement == null) f.Close();
+                    else
+                    {
+                        b.Text = replacement;
+                        f.GetType().GetMethod("Save", fields).Invoke(f, null);
+                    }
+                    break;
+                }
+            };
+            timer.Start();
+            menu.Items[0].PerformClick();
+            if (menu.Visible) menu.Close(ToolStripDropDownCloseReason.ItemClicked);
+            Application.DoEvents();
+        }
+        if (!edited || !panel.Visible || !panel.TopMost || type.GetField("_contextItem", fields).GetValue(panel) != null)
+            throw new Exception("Agenda modal focus/close failed.");
     }
 
     // Reproduce --show-panel with both the topmost companion and all three desktop cards.

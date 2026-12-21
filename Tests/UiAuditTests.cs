@@ -41,6 +41,7 @@ namespace ChinaClock
             opts.Read("WidgetView", "7");
             opts.Read("WidgetMonthPosition", "-400,40");
             opts.Read("WidgetMonthDisplay", "Screen 2|992,40");
+            opts.Read("WidgetMonthWorkArea", "1920,1040");
             opts.Read("WidgetTitles", "True");
             var lines = new List<string>();
             opts.Write(lines);
@@ -51,6 +52,14 @@ namespace ChinaClock
                 restored.Read(line.Substring(0, split), line.Substring(split + 1));
             }
             var month = restored.Style(2);
+            var smaller = new Rectangle(-1280, -80, 1280, 680);
+            var cardSize = new Size(360, 300);
+            Point farCorner = DesktopWidgetForm.RestoreHome(smaller, restored.SavedWork[2], new Point(1560, 740), cardSize);
+            check("P2 副屏分辨率改变，保留右下对齐，跨屏负坐标可还原", restored.SavedWork[2] == new Size(1920, 1040)
+                && farCorner == new Point(-360, 300) && smaller.Contains(new Rectangle(farCorner, cardSize)), farCorner.ToString());
+            Point scaled = DesktopWidgetForm.RestoreHome(smaller, restored.SavedWork[2], new Point(780, 370), cardSize);
+            check("P2 工作区变小后中间锚点保持相对位置，旧配置也能找回", scaled == new Point(-820, 110)
+                && DesktopWidgetForm.RestoreHome(smaller, Size.Empty, new Point(2000, 410), cardSize) == farCorner, scaled.ToString());
             check("单卡交互、尺度和显示器位置可恢复，默认卡仍继承全局", !restored.Style(0).Pinned &&
                 month.Pinned && month.ClickThrough && month.Size == 115 && month.Font == 110 && month.Radius == 8 &&
                 month.Opacity == 75 && restored.Offsets[2] == new Point(992, 40) && restored.Devices[2] == "Screen 2" &&

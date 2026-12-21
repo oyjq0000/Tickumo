@@ -21,6 +21,7 @@ namespace ChinaClock
                 RealSaves(check);
                 TomorrowAndAdvance(check);
                 WidgetRules(check);
+                PersistentNotices(check);
             }
             finally
             {
@@ -28,6 +29,80 @@ namespace ChinaClock
                 else File.WriteAllBytes(AgendaStore.FilePath, original);
                 AgendaStore.RecordRestore();
             }
+        }
+
+        private static void PersistentNotices(Action<string, bool, string> check)
+        {
+            string path = Path.Combine(AgendaStore.DataDir, "test-alert-" + Guid.NewGuid().ToString("N") + ".tsv");
+            var batch = new List<ReminderNotice>();
+            Func<ReminderSchedule> restart = () => new ReminderSchedule(new ReminderJournal(path), batch.AddRange);
+            DateTime at = new DateTime(2027, 1, 20, 9, 30, 0, DateTimeKind.Utc);
+            var zone = TimeZoneInfo.Utc;
+            try
+            {
+                const string first = "2027-01-20|09:30 甲会议", second = "2027-01-20|09:30 乙会议";
+                WriteAgenda(first, second);
+                var scheduler = restart();
+                scheduler.Check(at.AddMinutes(-1), zone, 0);
+                bool quiet = batch.Count == 0;
+                scheduler.Check(at, zone, 0);
+                scheduler.Check(at.AddMinutes(1), zone, 0);
+                check("P0 同一时刻两项独立送达，状态不含日程标题", quiet && batch.Count == 2 &&
+                    batch[0].Id != batch[1].Id && !File.ReadAllText(path).Contains("会议"), "");
+                var old = batch.ToArray();
+                batch.Clear();
+                scheduler = restart();
+                scheduler.Check(at.AddMinutes(2), zone, 0);
+                check("P0 09:30 已发，09:32 重启不重复", batch.Count == 0, "");
+                scheduler.Journal.Snooze(old.Take(1), at);
+                scheduler = restart();
+                scheduler.Check(at.AddMinutes(4), zone, 0);
+                quiet = batch.Count == 0;
+                scheduler.Check(at.AddMinutes(5), zone, 0);
+                restart().Check(at.AddMinutes(6), zone, 0);
+                check("P0 只推迟甲，重启后仅甲到期一次", quiet && batch.Count == 1 &&
+                    batch[0].Id == old[0].Id && batch[0].Title == "稍后提醒", "");
+                scheduler.Journal.Snooze(old, at.AddMinutes(6));
+                WriteAgenda("2027-01-20|10:30 甲会议");
+                batch.Clear();
+                scheduler = restart();
+                scheduler.Check(at.AddMinutes(12), zone, 0);
+                quiet = batch.Count == 0;
+                scheduler.Check(at.AddHours(1), zone, 0);
+                check("P0 推迟后改期与删除，原两条不补报，新时间生效", quiet && batch.Count == 1 &&
+                    batch[0].Text == "甲会议" && batch[0].Title == "日程提醒", "");
+                scheduler.Journal.Snooze(batch, at.AddHours(1));
+                batch.Clear();
+                scheduler.Check(at.AddHours(1).AddMinutes(4).AddSeconds(58), zone, 0);
+                scheduler.Check(at.AddHours(1).AddMinutes(5).AddSeconds(2), zone, 0);
+                check("P0 同分钟比对延后期限", batch.Count == 1 && batch[0].Title == "稍后提醒", "");
+                WriteAgenda("每天 2027-01-20|23:59 晚报", "2027-01-21|00:01 通话");
+                batch.Clear();
+                DateTime midnight = at.Date.AddDays(1);
+                scheduler.Check(midnight.AddMinutes(-1), zone, 0);
+                scheduler.Journal.Snooze(batch, midnight.AddMinutes(-1));
+                batch.Clear();
+                scheduler = restart();
+                scheduler.Check(midnight.AddMinutes(6), zone, 0);
+                restart().Check(midnight.AddMinutes(7), zone, 0);
+                check("P0 跨午夜重启，补发推迟与错过的两项且各一次", batch.Count == 2 &&
+                    batch.Any(n => n.Text == "晚报" && n.Title == "稍后提醒") && batch.Any(n => n.Text == "通话"), "");
+                batch.Clear();
+                scheduler.Check(midnight.AddHours(23).AddMinutes(59), zone, 0);
+                check("P0 每日重复按发生日独立去重", batch.Count == 1 && batch[0].Text == "晚报", "");
+                WriteAgenda("2027-01-22|全天", "提前 2 2027-01-24|到期");
+                batch.Clear();
+                scheduler = restart();
+                scheduler.Check(midnight.AddDays(1).AddHours(8), zone, 0);
+                restart().Check(midnight.AddDays(1).AddHours(9), zone, 0);
+                check("P0 全天和提前按天提醒均跨进程去重", batch.Count == 2 && batch.Any(n => n.AllDay), "");
+                WriteAgenda(first);
+                var stale = new List<AgendaStore.ManagerEdit> { new AgendaStore.ManagerEdit
+                    { OrigLine = second, Item = AgendaStore.ParseLine("2027-01-20|09:45 改动") } };
+                check("P1 快捷编辑不覆盖外部变更，不追加冲突副本", AgendaStore.SaveManagerEdits(stale, true) != null &&
+                    File.ReadAllLines(AgendaStore.FilePath).SequenceEqual(new[] { first }), "");
+            }
+            finally { LocalDataFile.DeleteTemp(path); }
         }
 
         private static void WidgetRules(Action<string, bool, string> check)

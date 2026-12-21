@@ -83,6 +83,7 @@ namespace ChinaClock
 
         private void SetView(int view)
         {
+            _wheelDays = 0;
             Settings.Widgets.View = view;
             CommitOptions();
         }
@@ -118,11 +119,11 @@ namespace ChinaClock
             if (_kind == WidgetKind.Month)
             {
                 _menu.ActionItem("月视图", "", () => SetView(0), active: _view == 0, view: true);
-                _menu.ActionItem("三日视图", "", () => SetView(3), active: _view == 3, view: true);
-                _menu.ActionItem("周视图", "", () => SetView(7), active: _view == 7, view: true);
+                _menu.ActionItem("三日视图", "", () => SetView(3), active: _view == 3, hint: "滚轮或触控板横滑可逐日浏览", view: true);
+                _menu.ActionItem("周视图", "", () => SetView(7), active: _view == 7, hint: "滚轮或触控板横滑可逐日浏览", view: true);
             }
             if (_kind == WidgetKind.Today)
-                _menu.ActionItem(_expanded ? "收起安排" : "展开接下来三项", _expanded ? "\uE70E" : "\uE70D",
+                _menu.ActionItem(_expanded ? "收起安排" : "展开近期安排", _expanded ? "\uE70E" : "\uE70D",
                     () => ExpandToday(!_expanded));
             if (_kind == WidgetKind.Countdown)
             {

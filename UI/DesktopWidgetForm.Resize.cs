@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace ChinaClock
@@ -23,8 +24,22 @@ namespace ChinaClock
                 ? size.Width >= Dip(320) && size.Height >= Dip(90 + 48 * _monthRows)
                 : _style.Size >= 115);
             _logicalHeight = LunarGrid ? 90 + 48 * _monthRows : _baseHeight;
+            _extraLines = 0;
             if (manual)
             {
+                // 拉高时先利用多出来的纵向空间显示整行，再把剩余空间均分给各行。
+                int spare = (int)Math.Round(size.Height / _dpi) - _baseHeight;
+                if (spare > 0 && _kind == WidgetKind.Month && _view > 0)
+                {
+                    _extraLines = Math.Min(spare / (26 * _view), Math.Max(0, _schedule.Count == 0 ? 0 :
+                        _schedule.Max(items => items.Count) - (_view == 3 ? 2 : 1)));
+                    _logicalHeight += _extraLines * 26 * _view;
+                }
+                if (spare > 0 && _kind == WidgetKind.Today && _expanded && _coming.Count > 3)
+                {
+                    _extraLines = Math.Min(spare / 33, _coming.Count - 3);
+                    _logicalHeight += _extraLines * 33;
+                }
                 _scaleX = size.Width / 288f;
                 _scaleY = size.Height / (float)_logicalHeight;
                 _scale = Math.Min(_scaleX, _scaleY);

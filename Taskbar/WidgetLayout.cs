@@ -35,7 +35,11 @@ namespace ChinaClock
             {
                 _screenTick = Environment.TickCount;
                 string key = string.Join("|", Screen.AllScreens.Select(s => s.DeviceName + s.WorkingArea.ToString()));
-                if (key != _screenKey) { _screenKey = key; LayoutWidgets(); }
+                if (key != _screenKey && !_widgets.Any(c => c != null && (c.Dragging || c.MenuVisible)))
+                {
+                    _screenKey = key;
+                    LayoutWidgets();
+                }
             }
             return _onDesktop;
         }
@@ -77,8 +81,10 @@ namespace ChinaClock
             if (group.Count > 0)
             {
                 var head = group[0];
+                var work = Screen.FromPoint(head.Home).WorkingArea;
+                foreach (var card in group) card.FitWorkArea(work);
                 var start = head.Home;
-                var places = ArrangeColumn(start, Screen.FromPoint(start).WorkingArea, group.Select(c => c.Size).ToArray(), head.Gap);
+                var places = ArrangeColumn(start, work, group.Select(c => c.Size).ToArray(), head.Gap);
                 for (int i = 0; i < group.Count; i++) group[i].Place(places[i]);
             }
             int next = 0;
@@ -87,6 +93,7 @@ namespace ChinaClock
                 if (card == null || card.IsDisposed) continue;
                 if (!group.Contains(card))
                 {
+                    card.FitWorkArea(Screen.FromPoint(card.Home).WorkingArea);
                     Point pos = card.Home;
                     if (!Settings.Widgets.Locations[card.Index].HasValue || !card.DisplayAvailable)
                         pos.Y += next;

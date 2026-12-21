@@ -30,7 +30,7 @@ namespace ChinaClock
             var w = Settings.Widgets;
             AddPageTitle("桌面组件");
             string[] titles = { "今日小卡", "倒数日", "常驻月历" };
-            string[] notes = { "点击右上角展开接下来三项", "可在日程上右键，直接固定到桌面", "悬停预览日程，右键按日期新建" };
+            string[] notes = { "展开看安排，拉高可显示更多", "可在日程上右键，直接固定到桌面", "悬停预览日程，右键按日期新建" };
             for (int i = 0; i < titles.Length; i++)
             {
                 CheckBox cb = _widgetChecks[i] = NewCheck(w.Enabled[i]);

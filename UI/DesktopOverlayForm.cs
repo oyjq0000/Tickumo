@@ -585,41 +585,25 @@ namespace ChinaClock
 
         private void BuildMenu()
         {
-            _menu = new ContextMenuStrip();
-            if (HasQuota)
+            var menu = new ThemedMenu(this);
+            _menu = menu;
+            menu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs args)
             {
-                ToolStripMenuItem refresh = new ToolStripMenuItem("刷新订阅额度");
-                refresh.Click += delegate { _service.Refresh(); };
-                _menu.Items.Add(refresh);
-            }
-            ToolStripMenuItem calendar = new ToolStripMenuItem("打开日历面板");
-            calendar.Click += delegate { RequestCalendarOpen(); };
-            _menu.Items.Add(calendar);
-            if (HasCompanion)
-            {
-                ToolStripMenuItem settings = new ToolStripMenuItem("桌面伙伴设置…");
-                settings.Click += delegate { Raise(CompanionSettingsRequested); };
-                _menu.Items.Add(settings);
-            }
-            if (HasQuota)
-            {
-                ToolStripMenuItem settings = new ToolStripMenuItem("订阅额度设置…");
-                settings.Click += delegate { Raise(QuotaSettingsRequested); };
-                _menu.Items.Add(settings);
-            }
-            _menu.Items.Add(new ToolStripSeparator());
-            if (HasCompanion)
-            {
-                ToolStripMenuItem hide = new ToolStripMenuItem("关闭桌面伙伴");
-                hide.Click += delegate { Raise(DisableCompanionRequested); };
-                _menu.Items.Add(hide);
-            }
-            if (HasQuota)
-            {
-                ToolStripMenuItem hide = new ToolStripMenuItem("关闭订阅额度");
-                hide.Click += delegate { Raise(DisableQuotaRequested); };
-                _menu.Items.Add(hide);
-            }
+                PopulateMenu(menu);
+                args.Cancel = false;
+            };
+        }
+
+        private void PopulateMenu(ThemedMenu menu)
+        {
+            menu.ResetItems(_palette, _s);
+            if (HasQuota) menu.ActionItem("刷新订阅额度", "\uE72C", () => _service.Refresh());
+            menu.ActionItem("打开日历面板", "\uE787", RequestCalendarOpen);
+            if (HasCompanion) menu.ActionItem("桌面伙伴设置…", "\uE713", () => Raise(CompanionSettingsRequested));
+            if (HasQuota) menu.ActionItem("订阅额度设置…", "\uE713", () => Raise(QuotaSettingsRequested));
+            menu.Divider();
+            if (HasCompanion) menu.ActionItem("关闭桌面伙伴", "\uE711", () => Raise(DisableCompanionRequested), close: true);
+            if (HasQuota) menu.ActionItem("关闭订阅额度", "\uE711", () => Raise(DisableQuotaRequested), close: true);
         }
 
         private void RequestCalendarOpen()

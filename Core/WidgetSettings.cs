@@ -43,6 +43,7 @@ namespace ChinaClock
         internal readonly Point?[] Locations = new Point?[3];
         internal readonly string[] Devices = new string[3];
         internal readonly Point[] Offsets = new Point[3];
+        internal readonly Size[] SavedWork = new Size[3];
         internal readonly WidgetStyle[] Styles = { new WidgetStyle(), new WidgetStyle(), new WidgetStyle() };
         // 磁吸形成一列，顺序按组件索引记录，未加入的组件独立移动。
         internal string Column = "";
@@ -117,6 +118,8 @@ namespace ChinaClock
                 if (key == prefix + "Dimensions" && TryPoint(value, out pos) &&
                     pos.X > 0 && pos.Y > 0 && pos.X <= 32768 && pos.Y <= 32768)
                     Styles[i].ManualSize = new Size(pos.X, pos.Y);
+                if (key == prefix + "WorkArea" && TryPoint(value, out pos) && pos.X > 0 && pos.Y > 0)
+                    SavedWork[i] = new Size(pos.X, pos.Y);
                 if (key == prefix + "Display")
                 {
                     int bar = value.IndexOf('|');
@@ -136,6 +139,8 @@ namespace ChinaClock
                 if (p.HasValue) lines.Add(prefix + "Position=" + p.Value.X + "," + p.Value.Y);
                 if (p.HasValue && !string.IsNullOrEmpty(Devices[i]))
                     lines.Add(prefix + "Display=" + Devices[i] + "|" + Offsets[i].X + "," + Offsets[i].Y);
+                if (p.HasValue && !SavedWork[i].IsEmpty)
+                    lines.Add(prefix + "WorkArea=" + SavedWork[i].Width + "," + SavedWork[i].Height);
                 lines.Add(prefix + "Style=" + Styles[i].Encode());
                 Size size = Styles[i].ManualSize;
                 if (!size.IsEmpty) lines.Add(prefix + "Dimensions=" + size.Width + "," + size.Height);

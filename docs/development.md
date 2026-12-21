@@ -52,6 +52,7 @@ powershell -File update-deploy.ps1
 | `caldav-subscription.txt`、`caldav-protected.txt` | 只读订阅和双向日历中保留为只读的远端实例 |
 | `ics-*.dat` | 每个 ICS 订阅的加密链接、名称、颜色与缓存，配置导出不包含此文件 |
 | `*.reminder-times`、`reminder-log.txt` | 远端提醒时刻和本地提醒历史 |
+| `reminders.tsv` | 近期提醒发生日、规则摘要与延后期限（UTC ticks），用于重启去重和延后恢复。仅保存在本机 |
 
 ```text
 2026-12-18|15:00 产品评审

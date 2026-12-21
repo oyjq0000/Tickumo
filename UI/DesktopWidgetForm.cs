@@ -111,12 +111,36 @@ namespace ChinaClock
                 {
                     var saved = Screen.AllScreens.FirstOrDefault(s => s.DeviceName == w.Devices[Index]);
                     if (saved != null)
-                        return new Point(saved.WorkingArea.X + w.Offsets[Index].X, saved.WorkingArea.Y + w.Offsets[Index].Y);
+                        return RestoreHome(saved.WorkingArea, w.SavedWork[Index], w.Offsets[Index], Size);
                     // 显示器离线时临时放回主屏，不覆盖原位置。
                     pos = null;
                 }
                 return pos ?? new Point(screen.WorkingArea.Right - Width - 2 * Gap, screen.WorkingArea.Top + 2 * Gap);
             }
+        }
+
+        // WinForms 使用系统 DPI 坐标。按屏幕可用空间变化平移锚点，不二次缩放 Windows 已换算的窗口。
+        internal static Point RestoreHome(Rectangle work, Size previous, Point offset, Size card)
+        {
+            if (!previous.IsEmpty && previous != work.Size)
+            {
+                offset.X = RestoreAxis(offset.X, previous.Width, work.Width, card.Width);
+                offset.Y = RestoreAxis(offset.Y, previous.Height, work.Height, card.Height);
+            }
+            return Clamp(new Point(work.Left + offset.X, work.Top + offset.Y), card, work);
+        }
+
+        private static int RestoreAxis(int distance, int before, int after, int length)
+        {
+            if (distance <= 0 || before <= length || after <= length) return 0;
+            return (int)Math.Round(Math.Min(distance, before - length) * (double)(after - length) / (before - length));
+        }
+
+        internal void FitWorkArea(Rectangle work)
+        {
+            if (work == _work || _dragging || WindowState == FormWindowState.Minimized) return;
+            ClientSize = MeasureCard(work);
+            ClearPreview();
         }
 
         internal void RememberPosition()
@@ -125,6 +149,7 @@ namespace ChinaClock
             Screen screen = Screen.FromRectangle(Bounds);
             w.Locations[Index] = Location;
             w.Devices[Index] = screen.DeviceName;
+            w.SavedWork[Index] = screen.WorkingArea.Size;
             w.Offsets[Index] = new Point(Left - screen.WorkingArea.X, Top - screen.WorkingArea.Y);
         }
 
@@ -141,7 +166,9 @@ namespace ChinaClock
 
         private void Reposition(Point pos)
         {
-            _work = Screen.FromPoint(pos).WorkingArea;
+            Rectangle work = Screen.FromPoint(pos).WorkingArea;
+            FitWorkArea(work);
+            _work = work;
             Location = Clamp(pos, Size, _work);
             _edge = 0;
             if (_style.AutoHide)

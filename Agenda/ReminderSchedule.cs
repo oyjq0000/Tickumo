@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 
 namespace ChinaClock
 {
@@ -9,9 +10,9 @@ namespace ChinaClock
     {
         private readonly Func<DateTime, List<AgendaItem>> _occurrences;
         private readonly Func<DateTime, List<AgendaItem>> _advanceByDay;
-        private readonly Action<string, string> _notify;
+        private readonly Action<List<ReminderNotice>> _notify;
+        internal readonly ReminderJournal Journal;
         private readonly Dictionary<DateTime, List<Occurrence>> _days = new Dictionary<DateTime, List<Occurrence>>();
-        private readonly Dictionary<DateTime, HashSet<string>> _notified = new Dictionary<DateTime, HashSet<string>>();
         private List<AgendaItem> _advance;
         private DateTime _cachedDate = DateTime.MinValue;
         private CalendarData.DayInfo _holidayStamp;
@@ -34,7 +35,28 @@ namespace ChinaClock
         {
             _occurrences = occurrences;
             _advanceByDay = advanceByDay;
+            Journal = new ReminderJournal(null);
+            _notify = batch =>
+            {
+                var all = batch.Where(i => i.AllDay).ToList();
+                foreach (var item in batch)
+                    if (!item.AllDay) notify(item.Title, item.Text);
+                    else if (item == all[0]) notify("今日日程 " + all.Count + " 项", Summary(all));
+            };
+        }
+
+        internal ReminderSchedule(ReminderJournal journal, Action<List<ReminderNotice>> notify)
+        {
+            _occurrences = AgendaStore.ReadReminderOccurrences;
+            _advanceByDay = AgendaStore.AdvanceDue;
+            Journal = journal;
             _notify = notify;
+        }
+
+        internal static string Summary(List<ReminderNotice> rows)
+        {
+            string body = string.Join("\n", rows.Take(rows.Count > 4 ? 2 : 4).Select(i => i.Text));
+            return Limit(body + (rows.Count > 4 ? "\n… 共 " + rows.Count + " 项" : ""), 200);
         }
 
         internal void Check(DateTime utcNow, TimeZoneInfo zone, int leadMinutes)
@@ -59,10 +81,8 @@ namespace ChinaClock
                 _lead = lead;
                 _revision = revision;
                 _binding = binding;
-                foreach (DateTime date in new List<DateTime>(_notified.Keys))
-                    if (date < yesterday || date > today.AddDays(2)) _notified.Remove(date);
             }
-            if (!refresh && _advance != null && _lastCheckUtc.HasValue && utcNow >= _lastCheckUtc.Value
+            if (!refresh && !Journal.Due(utcNow) && _advance != null && _lastCheckUtc.HasValue && utcNow >= _lastCheckUtc.Value
                 && utcNow.Ticks / TimeSpan.TicksPerMinute == _lastCheckUtc.Value.Ticks / TimeSpan.TicksPerMinute
                 && (!_nextDueUtc.HasValue || utcNow < _nextDueUtc.Value))
                 return;
@@ -70,9 +90,12 @@ namespace ChinaClock
             // 唤醒跨午夜时补查昨天本应触发的提醒，避免长时间休眠后补发陈旧日程。
             bool catchUp = _lastCheckUtc.HasValue && utcNow > _lastCheckUtc.Value
                 && TimeZoneInfo.ConvertTimeFromUtc(_lastCheckUtc.Value, zone).Date < today;
-            DateTime from = catchUp ? yesterday : today;
+            bool recentMidnight = !_lastCheckUtc.HasValue && TimeZoneInfo.ConvertTimeFromUtc(utcNow.AddHours(-1), zone).Date < today;
+            bool yesterdayPending = Journal.HasPending(yesterday);
+            DateTime from = catchUp || recentMidnight || yesterdayPending ? yesterday : today;
             DateTime through = TimeZoneInfo.ConvertTimeFromUtc(utcNow.AddMinutes(Math.Max(lead, 60)), zone).Date;
             if (through < today) through = today;
+            if (through == today && Journal.HasPending(today.AddDays(1))) through = today.AddDays(1);
             for (DateTime date = from; date <= through; date = date.AddDays(1))
             {
                 if (_days.ContainsKey(date)) continue;
@@ -101,66 +124,63 @@ namespace ChinaClock
                     }
                     occurrences.Add(new Occurrence
                     {
-                        Item = item, StartUtc = start, Key = key
+                        Item = item, StartUtc = start, Key = ReminderJournal.Identity(date, key)
                     });
                 }
                 _days.Add(date, occurrences);
             }
 
             if (_advance == null) _advance = _advanceByDay(today);
+            var earlier = yesterdayPending ? _advanceByDay(yesterday) : null;
+            if (yesterdayPending && earlier == null) return;
             // A worker can publish between loading two cached dates. Retry the whole set
             // next time rather than delivering a notice from a mixed revision.
             if (_advance == null || AgendaStore.Revision != revision || AgendaReminderSource.CurrentKey() != binding) return;
 
             _nextDueUtc = null;
-            var allDay = new List<string>();
+            var batch = new List<ReminderNotice>();
+            Journal.Begin(today);
             for (DateTime date = from; date <= through; date = date.AddDays(1))
             {
                 foreach (Occurrence occurrence in _days[date])
                 {
                     AgendaItem item = occurrence.Item;
-                    if (!occurrence.StartUtc.HasValue)
+                    bool delayed, timed = occurrence.StartUtc.HasValue;
+                    DateTime start = occurrence.StartUtc.GetValueOrDefault();
+                    bool ready = date == today;
+                    if (timed)
                     {
-                        if (date == today && Mark(date, occurrence.Key)) allDay.Add(item.Text);
-                        continue;
+                        DateTime due = start.AddMinutes(-(item.LeadMinutes >= 0 ? item.LeadMinutes : lead));
+                        if (due > utcNow && (!_nextDueUtc.HasValue || due < _nextDueUtc.Value)) _nextDueUtc = due;
+                        ready = due <= utcNow && (date >= today ||
+                            (catchUp && due > _lastCheckUtc.Value) || (recentMidnight && due > utcNow.AddHours(-1)));
                     }
-                    DateTime start = occurrence.StartUtc.Value;
-                    DateTime due = start.AddMinutes(-(item.LeadMinutes >= 0 ? item.LeadMinutes : lead));
-                    if (due > utcNow)
-                    {
-                        if (!_nextDueUtc.HasValue || due < _nextDueUtc.Value) _nextDueUtc = due;
-                        continue;
-                    }
-                    if ((date < today && due <= _lastCheckUtc.Value)
-                        || !Mark(date, occurrence.Key)) continue;
-                    bool early = utcNow < start;
-                    string text = (early ? item.Time + " " : "") + item.Text;
-                    _notify(early ? "即将开始 " + item.Time : "日程提醒", Limit(text, 180));
+                    if (!Journal.Take(date, occurrence.Key, utcNow, ready, out delayed)) continue;
+                    bool early = timed && utcNow < start && !delayed;
+                    batch.Add(new ReminderNotice {
+                        Day = date, Id = occurrence.Key, Time = item.Time, AllDay = !timed && !delayed,
+                        Title = delayed ? "稍后提醒" : !timed ? "今日日程" : early ? "即将开始 " + item.Time : "日程提醒",
+                        Text = Limit((early ? item.Time + " " : "") + item.Text, 180)
+                    });
                 }
             }
-
-            if (allDay.Count > 0)
-            {
-                string text = allDay.Count <= 4 ? string.Join("\n", allDay.ToArray())
-                    : allDay[0] + "\n" + allDay[1] + "\n… 共 " + allDay.Count + " 项";
-                _notify("今日日程 " + allDay.Count + " 项", Limit(text, 200));
-            }
-
-            foreach (AgendaItem item in _advance)
-                if (Mark(today, "advance|" + Key(item)))
-                    _notify("提前提醒", "（" + item.AdvanceDays + " 天后）" + item.Text);
+            if (earlier != null) AddAdvance(batch, earlier, yesterday, utcNow, false);
+            AddAdvance(batch, _advance, today, utcNow, true);
+            Journal.Complete();
             _lastCheckUtc = utcNow;
+            if (batch.Count > 0) _notify(batch);
         }
 
-        private bool Mark(DateTime date, string key)
+        private void AddAdvance(List<ReminderNotice> batch, List<AgendaItem> items, DateTime day, DateTime utc, bool ready)
         {
-            HashSet<string> entries;
-            if (!_notified.TryGetValue(date, out entries))
+            foreach (AgendaItem item in items)
             {
-                entries = new HashSet<string>(StringComparer.Ordinal);
-                _notified.Add(date, entries);
+                string id = ReminderJournal.Identity(day, "advance|" + Key(item));
+                bool delayed;
+                if (Journal.Take(day, id, utc, ready, out delayed))
+                    batch.Add(new ReminderNotice { Id = id, Day = item.Date,
+                        Title = delayed ? "稍后提醒" : "提前提醒", Text = "（" + item.AdvanceDays + " 天后）" + item.Text });
             }
-            return entries.Add(key);
         }
 
         private static string Key(AgendaItem item)

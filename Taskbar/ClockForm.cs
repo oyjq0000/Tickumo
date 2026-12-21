@@ -73,13 +73,9 @@ namespace ChinaClock
         private SettingsForm _settings;                 // C2：设置窗（非模态，单例）
         private DateTime _lastFetchDay = DateTime.MinValue; // B1：每日一次自动更新
         private NotifyIcon _icon;                       // N1：托盘图标（提醒气泡 + 备用菜单入口）
-        // 稍后提醒队列（审查 T09）：每条入队独立管理到期时间，后到的通知不会覆盖
-        // 先前的待提醒；单一 timer 只负责扫队，不再按气泡标题字符串判定类型
-        private sealed class SnoozeEntry { public string Text; public DateTime DueAt; }
-        private readonly List<SnoozeEntry> _snoozeQueue = new List<SnoozeEntry>();
-        private string _lastSnoozeText = "";            // 最近一条可稍后的提醒内容（点击气泡时入队）
-        private bool _lastSnoozable;                    // 最近气泡是否为日程提醒（区别于同步状态等）
-        private System.Windows.Forms.Timer _snoozeTimer; // 稍后提醒扫描 timer（10s 一拍，到期逐条重弹）
+        private readonly List<ReminderNotice> _recentNotices = new List<ReminderNotice>();
+        private DateTime _lastNoticeUtc;
+        private bool _lastSnoozable, _choosingReminder, _journalWarning;
         private const int HotkeyId = 0xB00C;            // 全局热键 Ctrl+Alt+C
         private const int WM_HOTKEY = 0x0312;
         private const int WM_TIMECHANGE = 0x001E;       // Z2：系统时间/时区被改的广播
@@ -126,8 +122,7 @@ namespace ChinaClock
             Icon = AppIcon.Shared;          // Alt-Tab 处显示品牌图标
 
             Settings.Load(); // 全局设置（settings.ini）
-            _reminders = new ReminderSchedule(AgendaStore.ReadReminderOccurrences, AgendaStore.AdvanceDue,
-                delegate(string title, string text) { ShowReminder(title, text, true); });
+            _reminders = new ReminderSchedule(new ReminderJournal(Path.Combine(AgendaStore.DataDir, "reminders.tsv")), ShowNotices);
             CalDavSync.Initialize();
             CalDavSync.ApplyUi = RefreshSubscriptions;
             // 飞书同步（B10）UI 钩子：气泡走 ShowReminder（自动记录通知日志），
@@ -590,26 +585,48 @@ namespace ChinaClock
             catch { }
         }
 
-        // 稍后提醒：点击日程提醒气泡后 5 分钟重弹同一条内容。
-        // 独立队列（审查 T09）：相邻定时提醒分别推迟互不串内容；扫描 timer 10s 一拍
+        // NotifyIcon 的点击事件不携带原通知标识。短时间内有多条时让用户明确勾选。
+        private void ShowNotices(List<ReminderNotice> batch)
+        {
+            DateTime now = DateTime.UtcNow;
+            if (now - _lastNoticeUtc > TimeSpan.FromMinutes(5)) _recentNotices.Clear();
+            _lastNoticeUtc = now;
+            foreach (var notice in batch)
+            {
+                _recentNotices.RemoveAll(i => i.Id == notice.Id);
+                _recentNotices.Add(notice);
+            }
+            string title = batch.Count == 1 ? batch[0].Title : "日程提醒 " + batch.Count + " 项";
+            if (batch.TrueForAll(n => n.AllDay)) title = "今日日程 " + batch.Count + " 项";
+            if (_recentNotices.Count > 1) title += " · 点击选择稍后提醒";
+            if (_reminders.Journal.SaveFailed) title += " · 未保存提醒状态";
+            ShowReminder(title, ReminderSchedule.Summary(batch), true);
+        }
+
         private void SnoozeReminder()
         {
-            if (_lastSnoozeText.Length == 0) return;
-            _snoozeQueue.Add(new SnoozeEntry { Text = _lastSnoozeText, DueAt = DateTime.Now.AddMinutes(5) });
-            if (_snoozeTimer == null)
+            if (_choosingReminder || _recentNotices.Count == 0) return;
+            var choices = new List<ReminderNotice>(_recentNotices);
+            if (choices.Count > 1)
             {
-                _snoozeTimer = new System.Windows.Forms.Timer();
-                _snoozeTimer.Tick += delegate
+                _choosingReminder = true;
+                try
                 {
-                    DateTime due = DateTime.Now;
-                    List<SnoozeEntry> fired = _snoozeQueue.FindAll(delegate(SnoozeEntry e) { return e.DueAt <= due; });
-                    if (fired.Count == 0) return;   // 队列非空但还没到期，继续等下一拍
-                    _snoozeQueue.RemoveAll(delegate(SnoozeEntry e) { return e.DueAt <= due; });
-                    foreach (SnoozeEntry e in fired) ShowReminder("稍后提醒", e.Text, true);
-                    if (_snoozeQueue.Count == 0) _snoozeTimer.Stop();
-                };
+                    using (var dialog = new ReminderChoiceDialog(choices))
+                    {
+                        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                        choices = dialog.Choices;
+                    }
+                }
+                finally { _choosingReminder = false; }
             }
-            if (!_snoozeTimer.Enabled) { _snoozeTimer.Interval = 10000; _snoozeTimer.Start(); }
+            _reminders.Journal.Snooze(choices, DateTime.UtcNow);
+            foreach (var item in choices) _recentNotices.Remove(item);
+            if (_reminders.Journal.SaveFailed && !_journalWarning)
+            {
+                _journalWarning = true;
+                ShowReminder("稍后提醒仅在本次运行生效", "无法保存提醒状态，请检查数据目录权限。");
+            }
         }
 
         private void ShowReminder(string title, string text)
@@ -620,7 +637,6 @@ namespace ChinaClock
         // snoozable=true 的气泡（日程提醒类）点击后可"稍后"；同步状态等通知不进入该语义
         private void ShowReminder(string title, string text, bool snoozable)
         {
-            _lastSnoozeText = snoozable ? text : "";
             _lastSnoozable = snoozable;
             // 提醒历史（勿扰模式下横幅不弹，但通知中心/此日志可查）
             try
@@ -1912,7 +1928,6 @@ namespace ChinaClock
             _fitTimer.Dispose();
             _bgTimer.Dispose();
             try { UnregisterHotKey(Handle, HotkeyId); } catch { }
-            if (_snoozeTimer != null) { _snoozeTimer.Stop(); _snoozeTimer.Dispose(); _snoozeTimer = null; }
             if (_hookFore != IntPtr.Zero) UnhookWinEvent(_hookFore);
             if (_hookReorder != IntPtr.Zero) UnhookWinEvent(_hookReorder);
             _hookProc = null;

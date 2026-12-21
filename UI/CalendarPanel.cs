@@ -401,15 +401,64 @@ namespace ChinaClock
         }
 
         private bool _pinMenuOpen;
-        private void ShowPinMenu(Point point)
+        private AgendaItem _contextItem, _locatedItem;
+
+        private static bool SameRow(AgendaItem a, AgendaItem b)
+        {
+            return a != null && b != null && a.Date == b.Date && a.Time == b.Time &&
+                a.SourceLine == b.SourceLine && a.Text == b.Text && a.SubscriptionColor == b.SubscriptionColor;
+        }
+
+        private ThemedMenu ShowPinMenu(Point point)
         {
             var hit = _pinRows.FirstOrDefault(pair => pair.Key.Contains(point)).Value;
-            if (hit == null || hit.SourceLine == null) return;
-            var menu = new ContextMenuStrip { ShowImageMargin = false };
-            menu.Items.Add(ClockForm.PinLabel(hit), null, delegate { ClockForm.PinAgenda(hit); });
+            if (hit == null || _editOpen || _pinMenuOpen) return null;
+            var menu = new ThemedMenu(this);
+            menu.ResetItems(P, Math.Max(_dpiScale, Math.Min(_s, 1.1f * _dpiScale)));
+            AgendaActions.Populate(menu, hit, delegate { EditItem(hit); });
             _pinMenuOpen = true;
-            menu.Closed += delegate { _pinMenuOpen = false; if (IsHandleCreated) BeginInvoke((Action)menu.Dispose); else menu.Dispose(); };
+            _contextItem = hit;
+            ClearDayTip();
+            Invalidate();
+            menu.Closed += delegate
+            {
+                _pinMenuOpen = false;
+                _contextItem = null;
+                Invalidate();
+                if (IsHandleCreated) BeginInvoke((Action)menu.Dispose);
+                else menu.Dispose();
+            };
             menu.Show(this, point);
+            return menu;
+        }
+
+        private void EditItem(AgendaItem item)
+        {
+            if (_editOpen || item.SourceLine == null || _fontPreview) return;
+            var original = AgendaStore.ParseLine(item.SourceLine);
+            if (original == null) return;
+            _editOpen = true;
+            bool wasTopMost = TopMost;
+            try
+            {
+                TopMost = false;
+                var edit = AgendaActions.Prompt(this, original, item.SourceLine);
+                if (edit == null) return;
+                var edits = new List<AgendaStore.ManagerEdit> { edit };
+                string error = AgendaStore.SaveManagerEdits(edits, true);
+                if (error != null) MessageBox.Show(this, error, "编辑日程");
+                else AgendaManagerForm.NotifySaved(edits);
+            }
+            finally
+            {
+                _editOpen = false;
+                if (!IsDisposed && !Disposing)
+                {
+                    TopMost = wasTopMost;
+                    RefreshAgenda();
+                    if (HostClock != null && !HostClock.IsDisposed) HostClock.UpdateWidgetData();
+                }
+            }
         }
 
         protected override void OnMouseClick(MouseEventArgs e)
@@ -649,8 +698,19 @@ namespace ChinaClock
         // 打开/刷新某天的详情卡片（--day-detail 视觉入口也会调用）。
         // 观感是月历旁弹出一张独立卡片（透明缝隙分隔）；仍是同一窗口，卡片开合
         // 只切换透明分区，月历位置纹丝不动，焦点/失焦/Esc 行为不变。
+        internal void LocateItem(AgendaItem item)
+        {
+            _showAlmanac = false;
+            OpenCard(item.Date);
+            _locatedItem = item;
+            _layoutDay = item.Date;
+            _cardScroll = Math.Max(0, AgendaView.Day(item.Date).FindIndex(i => SameRow(i, item)) - 1);
+            Invalidate();
+        }
+
         public void OpenCard(DateTime d)
         {
+            _locatedItem = null;
             _cardDay = d;
             _selected = d;
             if (_cardOpen) { Invalidate(); return; }
@@ -662,6 +722,7 @@ namespace ChinaClock
         {
             if (!_cardOpen) return;
             _cardOpen = false;
+            _locatedItem = null;
             _showAlmanac = false;
             _cardScroll = -1;
             _cardHot = 0;
@@ -1248,8 +1309,8 @@ namespace ChinaClock
                 AgendaItem it = _listItems[i];
                 Rectangle rr = new Rectangle(a.X + Scale(6), y, a.Width - Scale(12), rowH);
                 _pinRows[rr] = it;
-                if (_hot == 200 + i)
-                    using (SolidBrush b = new SolidBrush(_cHover))
+                if (_contextItem == null ? _hot == 200 + i : SameRow(it, _contextItem))
+                    using (SolidBrush b = new SolidBrush(_contextItem == null ? _cHover : _cSelBg))
                         FillRounded(g, b, rr, Scale(4));
                 bool today = it.Date == now.Date;
                 string chip = i == next ? "下一项" : today ? "今天" : it.Date == now.Date.AddDays(1) ? "明天"

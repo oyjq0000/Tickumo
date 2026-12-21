@@ -702,7 +702,7 @@ namespace ChinaClock
         // 返回错误文本（null=成功）。
         // 冲突确认在取锁之前完成（审查 R01：持锁弹窗等用户点击，会饿死其他写入口的
         // 2s 超时）；取锁后重读最新内容再合并——等待期间文件再变也按最新状态处理
-        internal static string SaveManagerEdits(List<ManagerEdit> edits)
+        internal static string SaveManagerEdits(List<ManagerEdit> edits, bool requireOriginal = false)
         {
             if (edits != null)
                 foreach (ManagerEdit edit in edits)
@@ -719,6 +719,8 @@ namespace ChinaClock
             catch (Exception ex) { return "读取日程文件失败，未保存：" + ex.Message; }
             List<string> earlyConflicts;
             MergeManagerEdits(peek, edits, out earlyConflicts);
+            const string changed = "日程已被其他程序修改或删除，请刷新后重新编辑。";
+            if (requireOriginal && earlyConflicts.Count > 0) return changed;
             if (earlyConflicts.Count > 0 && (_confirmManagerConflict == null || !_confirmManagerConflict(earlyConflicts)))
                 return "已取消保存。";
 
@@ -735,6 +737,7 @@ namespace ChinaClock
                 // 用户已确认过冲突（或无冲突）：二次合并遇到新冲突按追加处理，不再弹窗
                 List<string> conflicts;
                 List<string> next = MergeManagerEdits(raw, edits, out conflicts);
+                if (requireOriginal && conflicts.Count > 0) return changed;
                 var changedRows = ChangedManagerRows(raw, edits);
                 if (changedRows.Count == 0 && next.SequenceEqual(raw)) return null;
                 replacements = AgendaEditEvidence.FindManagerReplacements(raw, next, edits);

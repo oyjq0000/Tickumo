@@ -47,6 +47,7 @@ namespace ChinaClock
             int steps = _cardWheel / WheelDeltaPerDetent;
             _cardWheel %= WheelDeltaPerDetent;
             if (steps == 0) return;
+            _locatedItem = null;
             _cardScroll = Math.Max(0, Math.Min(_cardScrollMax, _cardFirst - steps));
             Invalidate(_cardRect);
         }
@@ -63,6 +64,7 @@ namespace ChinaClock
                 if (_layoutDay != day)
                 {
                     _layoutDay = day;
+                    _locatedItem = null;
                     _cardScroll = -1;
                     _cardWheel = 0;
                 }
@@ -114,6 +116,8 @@ namespace ChinaClock
             int capacity = Math.Max(1, Math.Min(6, (body.Bottom - rowTop - Scale(154)) / rowH));
             int count = Math.Min(items.Count, capacity);
             _cardScrollMax = items.Count - count;
+            int located = _locatedItem == null ? -1 : items.FindIndex(i => SameRow(i, _locatedItem));
+            if (located >= 0) _cardScroll = Math.Max(0, located - (capacity > 1 ? 1 : 0));
             int autoFirst = next < capacity ? 0 : next - (capacity > 1 ? 1 : 0);
             _cardFirst = Math.Min(_cardScrollMax, _cardScroll < 0 ? autoFirst : _cardScroll);
             string counter = _cardScrollMax > 0 ? (_cardFirst + 1) + (count > 1 ? "–" + (_cardFirst + count) : "") + " / " + items.Count
@@ -157,7 +161,14 @@ namespace ChinaClock
         {
             _pinRows[row] = item;
             Color ink = next ? AccentInk : AgendaInk(item, now, false);
-            if (next)
+            if (SameRow(_contextItem ?? _locatedItem, item))
+            {
+                var highlight = Rectangle.Inflate(row, Scale(6), -Scale(1));
+                using (var b = new SolidBrush(_cSelBg)) FillRounded(g, b, highlight, Scale(7));
+                using (var pen = new Pen(AccentInk, Math.Max(2, Scale(2))))
+                    g.DrawLine(pen, highlight.Left, row.Top + Scale(6), highlight.Left, row.Bottom - Scale(6));
+            }
+            else if (next)
             {
                 var bg = Rectangle.Inflate(row, Scale(6), -Scale(1));
                 using (var b = new SolidBrush(_cSelBg)) FillRounded(g, b, bg, Scale(7));

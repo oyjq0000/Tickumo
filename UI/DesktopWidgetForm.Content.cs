@@ -27,7 +27,10 @@ namespace ChinaClock
         private int _view;
         private bool LunarGrid { get; set; }
         private int CellHeight { get { return LunarGrid ? 48 : 35; } }
-        private int PeriodRow { get { return _view == 3 ? 64 : 39; } }
+        private int _extraLines;
+        private int PeriodBase { get { return _view == 3 ? 64 : 39; } }
+        private int PeriodRow { get { return PeriodBase + 26 * _extraLines; } }
+        private int TodayVisible { get { return Math.Min(_coming.Count, 3 + _extraLines); } }
         private int _logicalHeight;
 
         private void SetHeight(int h)
@@ -62,12 +65,12 @@ namespace ChinaClock
                 if (_expanded || _next == null)
                 {
                     if (_expanded) _coming.AddRange(AgendaView.Day(_today).Where(i => AgendaView.Minute(i) >=
-                        now.Hour * 60 + now.Minute).Take(3));
-                    if (_coming.Count < 3)
+                        now.Hour * 60 + now.Minute).Take(64));
+                    if (_coming.Count < 64)
                         _coming.AddRange(AgendaView.Day(_today.AddDays(1)).Where(i => AgendaView.Minute(i) >= 0 &&
-                            (_expanded || AgendaView.Minute(i) < 720)).Take(_expanded ? 3 - _coming.Count : 1));
+                            (_expanded || AgendaView.Minute(i) < 720)).Take(_expanded ? 64 - _coming.Count : 1));
                 }
-                SetHeight(_expanded ? 114 + Math.Max(1, _coming.Count) * 33 : _next != null || _coming.Count > 0 ? 150 : 106);
+                SetHeight(_expanded ? 114 + Math.Max(1, Math.Min(3, _coming.Count)) * 33 : _next != null || _coming.Count > 0 ? 150 : 106);
             }
             else if (_kind == WidgetKind.Countdown)
             {
@@ -92,7 +95,7 @@ namespace ChinaClock
             if (_view > 0)
             {
                 for (int i = 0; i < _view; i++) _schedule.Add(AgendaView.Day(_period.AddDays(i)));
-                SetHeight(58 + PeriodRow * _view);
+                SetHeight(58 + PeriodBase * _view);
                 return;
             }
             int days = DateTime.DaysInMonth(_month.Year, _month.Month);
@@ -103,6 +106,38 @@ namespace ChinaClock
                 DateTime date = _month.AddDays(i - 1);
                 _marked[i] = AgendaStore.Has(date) || CalDavSubscription.Has(date) || IcsSubscriptions.Marks(date).Any();
             }
+        }
+
+        private int _wheelDays;
+        private void ScrollDays(int delta)
+        {
+            if (_kind != WidgetKind.Month || _view == 0 || _folded || _dragging || MenuVisible) return;
+            _wheelDays += delta;
+            int days = _wheelDays / 120;
+            _wheelDays %= 120;
+            if (days == 0) return;
+            DateTime first = _period.AddDays(days);
+            if (first.Year < 1901 || first.AddDays(_view - 1).Year > 2100) return;
+            _period = first;
+            RefreshMonth();
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (_kind == WidgetKind.Month && _view != 0) ScrollDays(-e.Delta);
+            else base.OnMouseWheel(e);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_MOUSEHWHEEL = 0x020E;
+            if (m.Msg == WM_MOUSEHWHEEL && _kind == WidgetKind.Month && _view != 0)
+            {
+                ScrollDays(unchecked((short)(m.WParam.ToInt64() >> 16)));
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
         }
 
         private void ChangeMonth(int offset)
@@ -160,7 +195,7 @@ namespace ChinaClock
                 for (int i = 0; i < _important.Count; i++)
                     if (Box(12, 40 + i * 42, 264, 42).Contains(point)) return _important[i].Day;
             if (_kind == WidgetKind.Today && _expanded)
-                for (int i = 0; i < _coming.Count; i++)
+                for (int i = 0; i < TodayVisible; i++)
                     if (Box(12, 66 + i * 33, 264, 33).Contains(point)) return _coming[i].Date;
             return DateTime.MinValue;
         }
@@ -168,6 +203,13 @@ namespace ChinaClock
         private void HandleClick(Point point)
         {
             ClearPreview();
+            if (_kind == WidgetKind.Today && _expanded)
+                for (int i = 0; i < TodayVisible; i++)
+                    if (Box(12, 66 + i * 33, 264, 33).Contains(point))
+                    {
+                        _clock.WidgetItem(_coming[i]);
+                        return;
+                    }
             DateTime hit = HitDay(point);
             if (hit.Year >= 1901 && hit.Year <= 2100) { _clock.WidgetDay(hit); return; }
             if (_kind == WidgetKind.Today)
@@ -262,7 +304,7 @@ namespace ChinaClock
             if (_expanded)
             {
                 if (_coming.Count == 0) LabelText(g, "今明两天暂无定时安排", Box(16, 65, 256, 32), 13, P.Sub);
-                for (int i = 0; i < _coming.Count; i++)
+                for (int i = 0; i < TodayVisible; i++)
                 {
                     var item = _coming[i];
                     int top = 66 + i * 33;
@@ -319,7 +361,7 @@ namespace ChinaClock
                 if (current || _hoverDay == day) Fill(g, Box(11, top, 266, PeriodRow - 2), 9, current ? P.SelBg : P.Hover);
                 string title = current ? "今天" : "周" + Week[MondayIndex(day)] + " " + day.Day;
                 LabelText(g, title, Box(15, top, 67, PeriodRow - 1), 13, current ? Ink : P.Text, true);
-                int limit = _view == 3 ? 2 : 1, count = Math.Min(limit, rows.Count);
+                int limit = (_view == 3 ? 2 : 1) + _extraLines, count = Math.Min(limit, rows.Count);
                 if (count == 0) LabelText(g, "暂无安排", Box(87, top, 174, PeriodRow - 1), 12, P.Sub);
                 for (int j = 0; j < count; j++)
                 {
