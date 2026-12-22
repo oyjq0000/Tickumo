@@ -165,7 +165,7 @@ namespace ChinaClock
             P = PanelPalette.Load();
             BackColor = P.Back;
             MakeFonts();
-            Region = UiDraw.WindowRegion(ClientRectangle, Scale(10));
+            UiDraw.EnableCorners(this, () => Scale(10), () => P);
 
             // 设置窗弹出在时钟所在的屏幕（副屏任务栏 → 副屏设置窗）
             Screen scr = _clock != null && !_clock.IsDisposed && !_clock.Bounds.IsEmpty
@@ -1478,7 +1478,7 @@ namespace ChinaClock
                 g.FillRectangle(border, _navW, _headH, ClientSize.Width - _navW - 1, 1);
             }
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            UiDraw.DrawWindowBorder(g, ClientRectangle, Scale(10), P);
+            if (Region != null) UiDraw.DrawWindowBorder(g, ClientRectangle, Scale(10), P);
             TextRenderer.DrawText(g, Brand.DisplayName + " · 设置", _fHeader,
                 new Rectangle(Scale(20), 0, _navW - Scale(40), _headH), P.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);

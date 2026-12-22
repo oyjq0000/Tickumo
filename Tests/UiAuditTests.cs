@@ -708,12 +708,22 @@ namespace ChinaClock
             return left < right ? Rectangle.FromLTRB(left, top, right, bottom) : Rectangle.Empty;
         }
 
-        // 同时检查绘制结果与圆角裁剪。仅检查位图会漏掉被窗口 Region 裁掉的右边和底边。
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+        private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
+
+        // DWM 的合成外框不出现在 DrawToBitmap，检查实际窗口属性。自绘窗口仍检查四边。
         private static bool HasWindowBorder(Form form, Bitmap frame, Rectangle bounds, Color color)
         {
             int left = bounds.Left, right = bounds.Right - 1, top = bounds.Top, bottom = bounds.Bottom - 1;
             int inset = Math.Min(bounds.Width, bounds.Height) / 8;
-            Func<int, int, bool> visible = (x, y) => form.Region.IsVisible(x, y)
+            if (form is SettingsForm && form.Region == null)
+            {
+                // DWMWA_BORDER_COLOR 只可设置；若设置失败 EnableCorners 会回退到 Region。
+                int round;
+                return DwmGetWindowAttribute(form.Handle, 33, out round, 4) == 0 && round == 2 &&
+                    Read<Panel>(form, "_content").Right < bounds.Right && Read<Panel>(form, "_nav").Left > 0;
+            }
+            Func<int, int, bool> visible = (x, y) => (form.Region == null || form.Region.IsVisible(x, y))
                 && frame.GetPixel(x, y).ToArgb() == color.ToArgb();
             for (int x = left + inset; x <= right - inset; x++)
                 if (!visible(x, top) || !visible(x, bottom)) return false;

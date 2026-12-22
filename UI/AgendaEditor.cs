@@ -58,7 +58,7 @@ namespace ChinaClock
             AutoScaleMode = AutoScaleMode.None;
             List<string> recur = owner == null ? new List<string>() : AgendaStore.ForRecurring(_day);
             ClientSize = new Size(S(408), S(owner == null ? 410 : recur.Count > 0 ? 386 : 362));
-            Region = UiDraw.WindowRegion(ClientRectangle, S(10));
+            UiDraw.EnableCorners(this, () => S(10), () => P);
 
             // 深浅两套补充色（kimi 规范值）
             Color boxBg = P.Dark ? Color.FromArgb(40, 40, 40) : Color.FromArgb(250, 250, 250);
@@ -213,7 +213,7 @@ namespace ChinaClock
             base.OnPaint(e);
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            UiDraw.DrawWindowBorder(g, ClientRectangle, S(10), P);
+            if (Region != null) UiDraw.DrawWindowBorder(g, ClientRectangle, S(10), P);
             // 标题（48px 标题栏，左 16 垂直居中）
             TextRenderer.DrawText(g, _owner == null ? "快速记日程   ·   " + _day.ToString("yyyy 年 M 月 d 日") : _day.ToString("M月d日") + " 日程备忘", _fTitle,
                 new Rectangle(S(16), 0, S(300), S(48)), P.Text,

@@ -32,7 +32,7 @@ namespace ChinaClock
             Items.Add(new ToolStripSeparator { AutoSize = false, Size = new Size(Width, S(9)) });
             AddCommand("退出" + Brand.DisplayName, "\uE7E8", exit).AccessibleDescription = "退出后恢复系统时钟";
             Height = Padding.Vertical + 4 * S(34) + S(9);
-            Region = UiDraw.WindowRegion(ClientRectangle, S(9));
+            UiDraw.EnableCorners(this, () => S(9), () => _colors ?? PanelPalette.Load());
         }
 
         private int S(int value) { return (int)Math.Round(value * _scale); }
@@ -77,6 +77,7 @@ namespace ChinaClock
 
             protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
             {
+                if (_menu.Region == null) return;
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 UiDraw.DrawWindowBorder(e.Graphics, _menu.ClientRectangle, _menu.S(9), _menu._colors);
             }

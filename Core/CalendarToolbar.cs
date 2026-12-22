@@ -6,7 +6,9 @@ namespace ChinaClock
 {
     internal static class CalendarToolbar
     {
-        internal const string Default = "recent,add,widgets,more,today";
+        internal const string Default = "recent,more";
+        internal const string PreviousDefault = "recent,add,more";
+        internal const string LegacyDefault = "recent,add,widgets,more,today";
         internal static readonly string[] Keys = "recent,add,widgets,more,today,manager,sync,settings,birthday,countdown,quick".Split(',');
         private static readonly string[] Labels = { "近期日程", "新建", "组件", "更多", "回到今天",
             "日程管理", "订阅同步", "设置", "生日", "倒数日", "快速记" };

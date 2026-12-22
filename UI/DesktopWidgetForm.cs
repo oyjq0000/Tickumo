@@ -22,6 +22,7 @@ namespace ChinaClock
         private readonly ThemedMenu _menu;
         private DateTime? _contextDay;
         private PanelPalette P;
+        private readonly RoundedSurface _surface = new RoundedSurface();
         private Point _dragStart, _dragOrigin;
         private IntPtr _previousWindow;
         private bool _dragging, _moved, _peek, _folded;
@@ -184,7 +185,8 @@ namespace ChinaClock
         {
             _folded = folded;
             if (folded) ClearPreview();
-            Region = folded ? new Region(EdgeTab()) : UiDraw.WindowRegion(ClientRectangle, S(_style.Radius));
+            if (_surface.Fallback)
+                Region = folded ? new Region(EdgeTab()) : UiDraw.WindowRegion(ClientRectangle, S(_style.Radius));
             Invalidate();
         }
 
@@ -213,7 +215,9 @@ namespace ChinaClock
             int style = GetStyle(Handle, ExStyle);
             int target = options.ClickThrough && !value ? style | Transparent : style & ~Transparent;
             if (target != style) SetStyle(Handle, ExStyle, target);
-            SetLayeredWindowAttributes(Handle, 0, (byte)(value ? 255 : (255 * options.Opacity + 50) / 100), 2);
+            _surface.Opacity = (byte)(value ? 255 : (255 * options.Opacity + 50) / 100);
+            if (_surface.Fallback) SetLayeredWindowAttributes(Handle, 0, _surface.Opacity, 2);
+            Invalidate();
             // 撤销临时置顶时恢复原来层级，避免继续盖在前台应用上或沉到桌面后。
             if (restore && _previousWindow != IntPtr.Zero && IsWindow(_previousWindow) &&
                 (GetStyle(_previousWindow, ExStyle) & 8) == 0)
@@ -322,6 +326,7 @@ namespace ChinaClock
         {
             if (disposing)
             {
+                _surface.Dispose();
                 _hoverDelay.Dispose();
                 _preview.Dispose();
                 if (_menu != null) _menu.Dispose();

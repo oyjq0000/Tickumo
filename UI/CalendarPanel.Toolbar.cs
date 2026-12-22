@@ -20,7 +20,8 @@ namespace ChinaClock
         {
             if (key == "add") return "新建日程、生日或倒数日  ·  " + _selected.ToString("M月d日");
             if (key == "widgets") return "管理桌面组件";
-            if (key == "more") return "更多操作与工具栏设置";
+            if (key == "more") return _tools.Contains("add") || _tools.Contains("quick")
+                ? "更多操作与工具栏设置" : "新建日程、生日与倒数日等";
             if (key == "recent" && _pickMode == 3) return "返回月历";
             return CalendarToolbar.Label(key);
         }
@@ -28,15 +29,17 @@ namespace ChinaClock
         private void DrawToolbar(Graphics g, int y)
         {
             int room = _calW - 2 * _pad;
-            _tools = CalendarToolbar.Visible(Settings.ToolbarOrder, room, Scale);
             _toolBounds.Clear();
             int width = _tools.Sum(k => Scale(CalendarToolbar.Width(k)));
             int x = _calX + _pad;
+            bool compact = _tools.Count == 3 && _tools[0] == "recent" && _tools[1] == "add" && _tools[2] == "more";
             for (int i = 0; i < _tools.Count; i++)
             {
                 string key = _tools[i];
                 int w = Scale(CalendarToolbar.Width(key));
                 int gap = _tools.Count == 1 ? (room - width) / 2 : (room - width) * i / (_tools.Count - 1);
+                // 勾回「新建」时仍与「更多」靠右成组，保留原有的命中高度。
+                if (compact && i == 1) gap = room - width - Scale(8);
                 var r = new Rectangle(x + gap, y, w, Scale(28));
                 _toolBounds.Add(r);
                 x += w;
@@ -55,9 +58,8 @@ namespace ChinaClock
         private void DrawToolIcon(Graphics g, Rectangle r, string key, bool hot)
         {
             bool add = key == "add";
-            Color fg = add ? Color.White : _cText;
-            Color bg = add ? (hot ? ControlPaint.Dark(_cAccent, .1f) : _cAccent) : (hot ? _cBtnHot : _cBtnBg);
-            using (var brush = new SolidBrush(bg)) FillRounded(g, brush, r, Scale(6));
+            Color fg = _cText;
+            if (hot) FillHover(g, r);
             int cx = r.Left + Scale(20), cy = r.Top + r.Height / 2;
             if (key == "more")
             {
@@ -69,7 +71,7 @@ namespace ChinaClock
             }
             if (add)
             {
-                using (var pen = new Pen(fg, Scale(2)))
+                using (var pen = new Pen(fg, Math.Max(1f, 1.4f * _s)))
                 {
                     g.DrawLine(pen, cx - Scale(6), cy, cx + Scale(6), cy);
                     g.DrawLine(pen, cx, cy - Scale(6), cx, cy + Scale(6));
@@ -121,7 +123,7 @@ namespace ChinaClock
             _tipPanel.SetToolTip(this, "");
             if (key == "recent") { ToggleList(); return; }
             if (key == "today") { GoToday(); return; }
-            if (key == "add" || key == "widgets" || key == "more")
+            if (key == "add" || key == "occasions" || key == "widgets" || key == "more")
             {
                 ShowToolMenu(key, anchor);
                 return;
@@ -179,41 +181,70 @@ namespace ChinaClock
             }
         }
 
+        private void AddQuickCommand(ThemedMenu menu, Rectangle anchor)
+        {
+            string date = _selected.ToString(_selected.Year == Now().Year ? "M月d日" : "yyyy年M月d日");
+            menu.ActionItem("新建日程", "\uE710", () => RunTool("quick", anchor), date,
+                hint: "Ctrl+N", newEntry: true);
+        }
+
+        private void AddLunarBirthday(ThemedMenu menu, Rectangle anchor)
+        {
+            string lunar = CalendarData.Get(_selected).LunarFullText;
+            menu.ActionItem("农历生日", "\uE708", () => RunTool("lunar", anchor),
+                lunar.Length == 0 ? "超出农历范围" : "每年 " + lunar.TrimStart('闰'),
+                hint: lunar.StartsWith("闰", StringComparison.Ordinal) ? "生日按同名的非闰月记录" : "").Enabled = lunar.Length != 0;
+        }
+
+        private void AddCreationCommands(ThemedMenu menu, Rectangle anchor, bool full)
+        {
+            if (full)
+            {
+                AddQuickCommand(menu, anchor);
+                menu.Divider();
+            }
+            if (full || !_tools.Contains("birthday"))
+                menu.ActionItem("公历生日", "\uE787", () => RunTool("birthday", anchor), "每年 " + _selected.ToString("M月d日"));
+            AddLunarBirthday(menu, anchor);
+            if (full || !_tools.Contains("countdown"))
+                menu.ActionItem("倒数日", "\uE916", () => RunTool("countdown", anchor),
+                    new WidgetCountdown { Day = _selected }.Distance(Now().Date));
+        }
+
+        private void AddMoreCommands(ThemedMenu menu, Rectangle anchor)
+        {
+            // 以屏幕上实际放得下的按钮为准。即使自定义入口溢出，也不重复列出整组与子项。
+            if (!_tools.Contains("add"))
+            {
+                if (!_tools.Contains("quick")) AddQuickCommand(menu, anchor);
+                bool solar = !_tools.Contains("birthday"), countdown = !_tools.Contains("countdown");
+                if (!solar && !countdown) AddLunarBirthday(menu, anchor);
+                else
+                {
+                    string label = (solar ? "生日" : "农历生日") + (countdown ? "与倒数日" : "");
+                    menu.ActionItem(label, "\uE787", () => RunTool("occasions", anchor), "›");
+                }
+                menu.Divider();
+            }
+            foreach (string k in CalendarToolbar.Keys)
+            {
+                if (k == "add" || k == "quick" || k == "birthday" || k == "countdown") continue;
+                if (_tools.Contains(k) || (k == "today" && !NeedsTodayInMenu())) continue;
+                string label = k == "sync" ? "日历订阅与同步" : k == "widgets" ? "桌面组件" :
+                    k == "recent" && _pickMode == 3 ? "返回月历" : CalendarToolbar.Label(k);
+                menu.ActionItem(label, ToolGlyph(k), () => RunTool(k, anchor), k == "widgets" ? "›" : "");
+            }
+            if (menu.Items.Count > 0) menu.Divider();
+            menu.ActionItem("自定义工具栏…", "\uE70F", () => RunTool("custom", anchor));
+        }
+
         private ThemedMenu BuildToolMenu(string key, Rectangle anchor)
         {
             var menu = new ThemedMenu(this);
             menu.ResetItems(P, Math.Max(_dpiScale, Math.Min(_s, 1.10f * _dpiScale)));
-            if (key == "add")
-            {
-                string date = _selected.ToString("M月d日");
-                string weekday = "周" + WeekNames[((int)_selected.DayOfWeek + 6) % 7];
-                menu.ActionItem("快速记日程", "\uE710", () => RunTool("quick", anchor), date + " " + weekday,
-                    hint: "Ctrl+N", newEntry: true);
-                menu.Divider();
-                menu.ActionItem("公历生日", "\uE787", () => RunTool("birthday", anchor), "每年 " + date);
-                string lunar = CalendarData.Get(_selected).LunarFullText;
-                bool leap = lunar.StartsWith("闰", StringComparison.Ordinal);
-                menu.ActionItem("农历生日", "\uE708", () => RunTool("lunar", anchor),
-                    lunar.Length == 0 ? "超出农历范围" : "每年 " + lunar.TrimStart('闰'),
-                    hint: leap ? "生日按同名的非闰月记录" : "").Enabled = lunar.Length != 0;
-                menu.ActionItem("倒数日", "\uE916", () => RunTool("countdown", anchor),
-                    new WidgetCountdown { Day = _selected }.Distance(Now().Date));
-            }
+            if (key == "add" || key == "occasions") AddCreationCommands(menu, anchor, key == "add");
             else if (key == "widgets") AddWidgetCommands(menu, anchor);
-            else
-            {
-                foreach (string k in CalendarToolbar.Keys)
-                {
-                    if (_tools.Contains(k)) continue;
-                    if (_tools.Contains("add") && (k == "birthday" || k == "countdown" || k == "quick")) continue;
-                    string label = k == "sync" ? "日历订阅与同步" : k == "quick" ? "快速记日程" :
-                        k == "recent" && _pickMode == 3 ? "返回月历" : CalendarToolbar.Label(k);
-                    string note = k == "quick" ? "Ctrl+N" : k == "add" || k == "widgets" ? "›" : "";
-                    menu.ActionItem(label, ToolGlyph(k), () => RunTool(k, anchor), note);
-                }
-                if (menu.Items.Count > 0) menu.Divider();
-                menu.ActionItem("自定义工具栏…", "\uE70F", () => RunTool("custom", anchor));
-            }
+            else AddMoreCommands(menu, anchor);
             menu.MeasureMenu();
             return menu;
         }
@@ -222,11 +253,9 @@ namespace ChinaClock
         {
             switch (key)
             {
-                case "add": case "quick": return "\uE710";
                 case "widgets": return "\uECA5";
                 case "recent": return "\uE8FD";
                 case "today": return "\uE823";
-                case "countdown": return "\uE916";
                 case "manager": return "\uE9D5";
                 case "sync": return "\uE895";
                 case "settings": return "\uE713";

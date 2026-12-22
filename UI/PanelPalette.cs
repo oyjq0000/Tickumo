@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
 namespace ChinaClock
@@ -109,6 +110,36 @@ namespace ChinaClock
     // 公共自绘小工具：圆角路径（原 CalendarPanel / AgendaEditor / RoundButton 三处重复实现，收敛到一处）
     internal static class UiDraw
     {
+        private const int DwmCornerPreference = 33, DwmBorderColor = 34;
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+        // 保留原生子控件、输入法和菜单焦点。Win11 由桌面合成器裁剪并绘制外框。
+        // 旧系统或合成不可用时，仍按实际尺寸更新原来的 Region。
+        internal static void EnableCorners(Control window, Func<int> radius, Func<PanelPalette> colors)
+        {
+            Action apply = delegate
+            {
+                int round = 2, border = ColorTranslator.ToWin32(colors().WindowBorder);
+                if (DwmSetWindowAttribute(window.Handle, DwmCornerPreference, ref round, 4) == 0 &&
+                    DwmSetWindowAttribute(window.Handle, DwmBorderColor, ref border, 4) == 0)
+                {
+                    if (window.Region != null) window.Region = null;
+                }
+                else window.Region = WindowRegion(window.ClientRectangle, radius());
+            };
+            window.HandleCreated += delegate { apply(); };
+            window.BackColorChanged += delegate
+            {
+                if (window.IsHandleCreated && !window.Disposing) apply();
+            };
+            window.SizeChanged += delegate
+            {
+                if (window.Region != null) window.Region = WindowRegion(window.ClientRectangle, radius());
+            };
+            if (window.IsHandleCreated) apply();
+        }
+
         // RoundedPath 的右、下直线位于 Right-1 和 Bottom-1，正好用于单像素描边。
         // 窗口 Region 不含右端点和下端点，裁剪范围须额外包含最后一列和一行。
         public static Region WindowRegion(Rectangle bounds, int radius)

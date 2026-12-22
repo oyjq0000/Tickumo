@@ -57,6 +57,7 @@ namespace ChinaClock
         private int _listScroll;             // 列表滚过的行数
         private bool _hasLocal;              // 头部本机时间（F2，本机时区≠主时区才有，画在大时间右侧）
         private int _calW;                   // 月历区宽度（卡片开合前的面板宽）
+        private readonly RoundedSurface _surface = new RoundedSurface();
         private int _calX;                   // 月历区在窗内的 x 偏移（详情卡片开在另一侧时 > 0）
         private bool _cardOpen;              // 日期详情卡片（F1，优效日历式侧弹卡）
         private DateTime _cardDay;
@@ -76,7 +77,7 @@ namespace ChinaClock
         // 配色由 PanelPalette 按主题/强调色生成（C1/C3）
         private PanelPalette P;
         private Color _cText, _cSub, _cRed, _cBlue, _cGood, _cAccent, _cDim,
-            _cDimSub, _cSubLunar, _cSelBg, _cHover, _cBtnBg, _cBtnHot,
+            _cDimSub, _cSubLunar, _cSelBg, _cHover,
             _cBorder, _cRestBg, _cRestFg, _cWorkBg, _cWorkFg, _cDot;
 
         public CalendarPanel() : this(null) { }
@@ -102,7 +103,7 @@ namespace ChinaClock
             BackColor = P.Back;
             _cText = P.Text; _cSub = P.Sub; _cRed = P.Red; _cBlue = P.Blue; _cGood = P.Good; _cAccent = P.Accent; _cDim = P.Dim;
             _cDimSub = P.DimSub; _cSubLunar = P.SubLunar; _cSelBg = P.SelBg; _cHover = P.Hover;
-            _cBtnBg = P.BtnBg; _cBtnHot = P.BtnHot; _cBorder = P.Border; _cDot = P.Dot;
+            _cBorder = P.Border; _cDot = P.Dot;
             _cRestBg = P.RestBg; _cRestFg = P.RestFg; _cWorkBg = P.WorkBg; _cWorkFg = P.WorkFg;
 
             _hasLocal = LocalClock.Enabled; // F2：本机时间画在头部大时间右侧（时区不同才显示）
@@ -155,9 +156,9 @@ namespace ChinaClock
             Size = new Size(fullW, h);
 
             // F1：窗口自创建起常驻全尺寸，月历固定占窗内一侧、卡片预留另一侧。
-            // 开合只切换透明分区（Region），不改窗口位置/大小——反复 resize/移动
+            // 开合只更新透明分区，不改窗口位置/大小——反复 resize/移动
             // 正是此前"单击日期闪烁"的根源（卡片区域反复露底/覆盖）。
-            // 关闭时卡片区不在 Region 内：不可见、鼠标点击穿透。
+            // 关闭时卡片区完全透明：不可见、鼠标点击穿透。
             _cardSide = dock == DockEdge.Left ? 1 : -1; // 卡片朝屏幕中央：左停靠→右侧，其余→左侧
             if (cardOverlay)
             {
@@ -237,7 +238,7 @@ namespace ChinaClock
                 _monthLabelH = Scale(32);
                 _cellH = Scale(60);
                 _cellW = Math.Max(Scale(58), TextRenderer.MeasureText("闰十一月", _fSmall).Width);
-                _footerH = Scale(71);
+                _footerH = Scale(54);
                 _wkCol = Settings.ShowWeekNumbers ? Scale(30) : 0;
                 _calW = _pad * 2 + _wkCol + _cellW * 7;
 
@@ -337,7 +338,7 @@ namespace ChinaClock
                 var cp = base.CreateParams;
                 cp.ExStyle |= 0x80;  // WS_EX_TOOLWINDOW
                 if (_fontPreview) cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
-                cp.ClassStyle |= 0x20000;
+                if (_surface != null && !_surface.Fallback) cp.ExStyle |= 0x80000; // WS_EX_LAYERED
                 return cp;
             }
         }
@@ -361,6 +362,7 @@ namespace ChinaClock
                 else Close();
                 return;
             }
+            if (e.KeyCode == Keys.T) { GoToday(); e.Handled = true; return; }
             if (_pickMode == 3) return; // 列表视图无导航
 
             // 键盘导航（与主流日历一致）：方向键移日、PgUp/PgDn 翻页、T 回今天、Enter 开卡片
@@ -373,7 +375,6 @@ namespace ChinaClock
                 case Keys.Down: dy = 1; break;
                 case Keys.PageUp: StepMonth(-1); return;
                 case Keys.PageDown: StepMonth(1); return;
-                case Keys.T: GoToday(); return;
                 case Keys.Enter:
                     if (_pickMode == 0 && !_cardOpen) OpenCard(_selected);
                     return;
@@ -506,6 +507,7 @@ namespace ChinaClock
                 Invalidate();
                 return;
             }
+            if (TodayButtonAt(p)) { GoToday(); return; }
             if (_pickMode != 0) { PickClick(p); return; }
 
             // 月块卡片流：先查块月标题（下钻），再查块内日格
@@ -744,15 +746,18 @@ namespace ChinaClock
             ApplyCardLayout();
         }
 
-        // 卡片开合：只切换透明分区（Region）。窗口位置/大小自创建起永不变
+        // 卡片开合：只切换透明分区。窗口位置/大小自创建起永不变
         // （构造器已常驻预留卡片区），反复 resize/移动造成的露底闪烁随之根除。
-        // 关闭时卡片区不在 Region 内：不可见、点击穿透。
+        // 关闭时卡片区完全透明：不可见、点击穿透。
         private void ApplyCardLayout()
         {
-            Region visible = UiDraw.WindowRegion(new Rectangle(_calX, 0, _calW, ClientSize.Height), Scale(10));
-            if (_cardOpen && _cardRect.X != _calX)
-                using (Region card = UiDraw.WindowRegion(_cardRect, Scale(10))) visible.Union(card);
-            Region = visible;
+            if (_surface.Fallback)
+            {
+                Region visible = UiDraw.WindowRegion(new Rectangle(_calX, 0, _calW, ClientSize.Height), Scale(10));
+                if (_cardOpen && _cardRect.X != _calX)
+                    using (Region card = UiDraw.WindowRegion(_cardRect, Scale(10))) visible.Union(card);
+                Region = visible;
+            }
             Invalidate();
         }
 
@@ -834,6 +839,7 @@ namespace ChinaClock
         {
             int tool = ToolAt(p);
             if (tool >= 0) return 40 + tool;
+            if (TodayButtonAt(p)) return 9;
             if (_pickMode == 3)
             {
                 Rectangle a = PickArea();
@@ -1204,6 +1210,19 @@ namespace ChinaClock
             Invalidate();
         }
 
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x000F && _surface != null && !_surface.Fallback && !_closingPanel && P != null && _calW > 0)
+            {
+                bool separate = _cardOpen && _cardRect.X != _calX;
+                _surface.Paint(this, OnPaint, P, Scale(10), new Rectangle(_calX, 0, _calW, ClientSize.Height),
+                    separate ? _cardRect : Rectangle.Empty, _cardOpen && !separate ? Rectangle.Empty : ClockBounds(),
+                    delegate { UpdateStyles(); ApplyCardLayout(); });
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             // DestroyHandle 清理队列时可能嵌套分派 WM_PAINT。此时不再进入绘制路径。
@@ -1218,16 +1237,20 @@ namespace ChinaClock
                 DrawTime(g, now);
                 return;
             }
+            _tools = CalendarToolbar.Visible(Settings.ToolbarOrder, _calW - 2 * _pad, Scale);
             _pinRows.Clear();
             g.SmoothingMode = SmoothingMode.AntiAlias;
             int w = _calW; // 月历区宽度（详情卡片开着时窗体更宽，月历坐标整体平移 _calX）
 
-            // F1：月历与卡片各自画圆角边框，中间是透明缝隙（Region 已抠空）。
+            // F1：月历与卡片各自画圆角边框，中间是透明缝隙。
             // 注意：TextRenderer(GDI) 不吃 GDI+ 世界变换，所以月历内容一律用
             // "构造矩形时直接 + _calX" 的窗内坐标，不用 TranslateTransform。
-            UiDraw.DrawWindowBorder(g, new Rectangle(_calX, 0, w, ClientSize.Height), Scale(10), P);
-            if (_cardOpen && _cardRect.X != _calX)
-                UiDraw.DrawWindowBorder(g, _cardRect, Scale(10), P);
+            if (!_surface.Painting)
+            {
+                UiDraw.DrawWindowBorder(g, new Rectangle(_calX, 0, w, ClientSize.Height), Scale(10), P);
+                if (_cardOpen && _cardRect.X != _calX)
+                    UiDraw.DrawWindowBorder(g, _cardRect, Scale(10), P);
+            }
 
             if (_cardOpen && _cardRect.X == _calX)
             {
@@ -1277,7 +1300,7 @@ namespace ChinaClock
             }
 
             // 底部操作区
-            int fy = _viewport.Bottom + Scale(20);
+            int fy = _viewport.Bottom + (_footerH - Scale(28)) / 2;
             DrawRule(g, _calX + _pad, _viewport.Bottom + Scale(2), _calW - _pad * 2);
             DrawToolbar(g, fy);
 
@@ -1486,12 +1509,49 @@ namespace ChinaClock
             return MonthArrow(title, -1).Contains(p) ? -1 : MonthArrow(title, 1).Contains(p) ? 1 : 0;
         }
 
+        private bool ShowTodayButton()
+        {
+            if (_pickMode == 3 || _tools.Contains("today")) return false;
+            DateTime now = Now().Date;
+            return _pickMode != 0 || _selected.Date != now || _viewMonth.Month != now.Month ||
+                _viewMonth.Year != now.Year || _scrollOffset != 0;
+        }
+
+        private Rectangle TodayButton(Rectangle title)
+        {
+            return new Rectangle(title.Right - Scale(118), title.Top, Scale(48), title.Height);
+        }
+
+        private bool TodayButtonAt(Point p)
+        {
+            if (!ShowTodayButton()) return false;
+            if (_pickMode != 0) return TodayButton(PickerTitle()).Contains(p);
+            MonthBlock block;
+            return TryHitMonthBlock(p, out block) && _viewport.Contains(block.Title) && TodayButton(block.Title).Contains(p);
+        }
+
+        // 连续滚动可能停在两个月中间，标题完全移出视口时仍能用菜单回到今天。
+        private bool NeedsTodayInMenu()
+        {
+            if (!ShowTodayButton() || _pickMode != 0) return false;
+            MonthBlock block;
+            for (int k = MonthOffsetAt(_viewport.Top); k <= MonthOffsetAt(_viewport.Bottom - 1); k++)
+                if (TryVisibleMonthBlock(k, out block) && _viewport.Contains(block.Title)) return false;
+            return true;
+        }
+
         private void DrawMonthTitle(Graphics g, Rectangle title, string label, string detail)
         {
             DrawGlyphButton(g, MonthArrow(title, -1), "‹", _hot == 6);
             DrawGlyphButton(g, MonthArrow(title, 1), "›", _hot == 8);
+            if (ShowTodayButton())
+            {
+                Rectangle today = TodayButton(title);
+                if (_hot == 9) FillHover(g, today);
+                DrawLabel(g, "今天", _fWeek, today, AccentInk, TextFormatFlags.HorizontalCenter);
+            }
             title.X += Scale(6);
-            title.Width -= Scale(78);
+            title.Width -= Scale(128);
             DrawLabel(g, label, _fHeading, title, _cText);
             if (string.IsNullOrEmpty(detail)) return;
             int offset = TextRenderer.MeasureText(g, label, _fHeading).Width + Scale(5);
@@ -1606,8 +1666,7 @@ namespace ChinaClock
 
         private void DrawMiniButton(Graphics g, Rectangle r, string text, bool hot)
         {
-            using (SolidBrush b = new SolidBrush(hot ? _cBtnHot : _cBtnBg))
-                FillRounded(g, b, r, Scale(6));
+            if (hot) FillHover(g, r);
             TextRenderer.DrawText(g, text, _fFoot, r, _cText,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
@@ -1639,6 +1698,7 @@ namespace ChinaClock
             }
             finally
             {
+                _surface.Dispose();
                 _timer.Dispose();
                 _wheelHint.Dispose();
                 _anim.Dispose();

@@ -117,6 +117,21 @@ internal static class ClockResumeTest
             "ShowDateLine=False\nShowSecondClock=False\nShowWeekNumbers=False\nClockFontSize=2\nCalendarFontSize=4\n" +
             "CustomTimeFormat=\nAccent=#D97941\nThemeMode=1\n");
         var type = app.GetType("ChinaClock.ClockForm");
+        var settings = app.GetType("ChinaClock.Settings");
+        var load = settings.GetMethod("LoadLines", shared);
+        var orderField = settings.GetField("ToolbarOrder", shared);
+        const string five = "recent,add,widgets,more,today";
+        load.Invoke(null, new object[] { new[] { "ToolbarOrder=" + five } });
+        if ((string)orderField.GetValue(null) != "recent,more") throw new Exception("Old toolbar not migrated.");
+        const string three = "recent,add,more";
+        load.Invoke(null, new object[] { new[] { "ToolbarOrderVersion=2", "ToolbarOrder=" + three } });
+        if ((string)orderField.GetValue(null) != "recent,more") throw new Exception("Previous default not migrated.");
+        load.Invoke(null, new object[] { new[] { "ToolbarOrder=" + three, "ToolbarOrderVersion=3" } });
+        if ((string)orderField.GetValue(null) != three) throw new Exception("Restored New shortcut lost.");
+        load.Invoke(null, new object[] { new[] { "ToolbarOrder=today,more,quick" } });
+        if ((string)orderField.GetValue(null) != "today,more,quick") throw new Exception("Custom toolbar lost.");
+        load.Invoke(null, new object[] { new[] { "ToolbarOrder=" + five, "ToolbarOrderVersion=2" } });
+        if ((string)orderField.GetValue(null) != five) throw new Exception("Explicit five-button toolbar lost.");
         var model = app.GetType("ChinaClock.CalendarToolbar");
         string order = (string)model.GetMethod("Normalize", shared).Invoke(null, new object[] { "today,quick,today,invalid" });
         if (order != "today,quick,more") throw new Exception("Unusable toolbar order.");
@@ -132,15 +147,24 @@ internal static class ClockResumeTest
             panel.Refresh();
             var buttons = (System.Collections.Generic.List<Rectangle>)p.GetField("_toolBounds", fields).GetValue(panel);
             var tools = (System.Collections.Generic.List<string>)p.GetField("_tools", fields).GetValue(panel);
-            if (string.Join(",", tools) != "recent,add,widgets,more,today") throw new Exception("Wrong default toolbar.");
+            if (string.Join(",", tools) != "recent,more" || buttons.Count != 2) throw new Exception("Wrong default toolbar.");
             for (int i = 0; i < buttons.Count; i++)
             {
                 Point center = new Point(buttons[i].Left + buttons[i].Width / 2, buttons[i].Top + buttons[i].Height / 2);
                 if ((int)p.GetMethod("ToolAt", fields).Invoke(panel, new object[] { center }) != i ||
                     (i > 0 && buttons[i].IntersectsWith(buttons[i - 1]))) throw new Exception("Incorrect hit target.");
             }
+            var calendar = (Rectangle)p.GetProperty("CalendarScreenBounds", fields).GetValue(panel, null);
+            CheckAlpha(LayerFrame(panel, 255), panel.RectangleToClient(calendar));
             SnapshotCalendar(panel, "calendar-toolbar");
+            CheckCalendarEdgesAndToday(panel);
             var showMenu = p.GetMethod("ShowToolMenu", fields);
+            orderField.SetValue(null, three);
+            var restored = LayerFrame(panel);
+            if (buttons.Count != 3 || buttons[2].Left - buttons[1].Right > buttons[1].Height / 2 ||
+                restored.GetPixel(buttons[1].Left + 10, buttons[1].Top + buttons[1].Height / 2).ToArgb() != panel.BackColor.ToArgb())
+                throw new Exception("Restored New button should have no solid background.");
+            SnapshotCalendar(panel, "toolbar-restored");
             using (var add = (ContextMenuStrip)showMenu.Invoke(panel, new object[] { "add", buttons[1] }))
             {
                 Application.DoEvents();
@@ -150,21 +174,14 @@ internal static class ClockResumeTest
                 add.Close(ToolStripDropDownCloseReason.Keyboard);
                 Application.DoEvents();
             }
-            using (var menu = (ContextMenuStrip)showMenu.Invoke(panel, new object[] { "more", buttons[3] }))
+            using (var more = (ContextMenuStrip)p.GetMethod("BuildToolMenu", fields).Invoke(panel, new object[] { "more", buttons[2] }))
+                if (more.Items.Count != 5 || more.Items[0].Text != "桌面组件") throw new Exception("Duplicated pinned add.");
+            orderField.SetValue(null, "recent,more");
+            panel.Refresh();
+            using (var widgets = OpenMoreGroup(panel, buttons[1], "桌面组件"))
             {
                 Application.DoEvents();
-                if (!menu.Visible || !panel.Visible) throw new Exception("Opening More closed the calendar.");
-                CheckToolPopup(panel, menu, buttons[3], "toolbar-more");
-                if (menu.Items.Count != 4 || menu.Items[1].Text != "日历订阅与同步" || menu.Items[3].Text != "自定义工具栏…")
-                    throw new Exception("Wrong More menu.");
-                menu.Close(ToolStripDropDownCloseReason.Keyboard);
-                Application.DoEvents();
-                if (!panel.Visible) throw new Exception("Dismissing More closed the calendar.");
-            }
-            using (var widgets = (ContextMenuStrip)showMenu.Invoke(panel, new object[] { "widgets", buttons[2] }))
-            {
-                Application.DoEvents();
-                CheckToolPopup(panel, widgets, buttons[2], "toolbar-widgets-off");
+                CheckToolPopup(panel, widgets, buttons[1], "toolbar-widgets-off");
                 if (widgets.Items.Count != 6 || widgets.Items[3].Enabled || widgets.Items[4].Enabled)
                     throw new Exception("Empty widget menu mismatch.");
                 var cards = (Form[])type.GetField("_widgets", fields).GetValue(clock);
@@ -183,13 +200,13 @@ internal static class ClockResumeTest
                 if (!widgets.Visible) throw new Exception("Unexpected widget dismissal on toggle " + lastClose);
                 if (!widgets.Items[4].Enabled || !panel.Visible)
                     throw new Exception("Cannot use the same menu for multiple widget changes.");
-                CheckToolPopup(panel, widgets, buttons[2], "toolbar-widgets");
+                CheckToolPopup(panel, widgets, buttons[1], "toolbar-widgets");
                 widgets.Close(ToolStripDropDownCloseReason.Keyboard);
                 Application.DoEvents();
                 if (cards[0] == null || cards[1] == null || cards[2] == null)
                     throw new Exception("Widget changes were not applied on close.");
             }
-            using (var widgets = (ContextMenuStrip)showMenu.Invoke(panel, new object[] { "widgets", buttons[2] }))
+            using (var widgets = (ContextMenuStrip)showMenu.Invoke(panel, new object[] { "widgets", buttons[1] }))
             {
                 Application.DoEvents();
                 var cards = (Form[])type.GetField("_widgets", fields).GetValue(clock);
@@ -233,11 +250,20 @@ internal static class ClockResumeTest
                 if (!panel.Visible || !File.ReadAllText(agendaFile).Contains("倒数 2028-02-29|工具栏倒数测试"))
                     throw new Exception("Countdown action failed to append the selected date.");
             }
-            using (var create = (ContextMenuStrip)showMenu.Invoke(panel, new object[] { "add", buttons[1] }))
+            using (var special = OpenMoreGroup(panel, buttons[1], "生日与倒数日"))
+            {
+                CheckToolPopup(panel, special, buttons[1], "toolbar-occasions");
+                if (special.Items.Count != 3 || !special.Items[0].AccessibleName.Contains("每年 2月29日") ||
+                    special.Items[1].Text != "农历生日" || special.Items[2].Text != "倒数日")
+                    throw new Exception("Birthday or countdown menu mismatch.");
+                special.Close(ToolStripDropDownCloseReason.Keyboard);
+                Application.DoEvents();
+            }
+            using (var create = (ContextMenuStrip)showMenu.Invoke(panel, new object[] { "more", buttons[1] }))
             {
                 Application.DoEvents();
                 if (!create.Visible || !create.Items[0].AccessibleName.Contains("2月29日") ||
-                    !create.Items[1].AccessibleName.Contains("每年 2月29日")) throw new Exception("Quick entry date missing.");
+                    create.Items[0].Text != "新建日程") throw new Exception("Quick entry date missing.");
                 CheckToolPopup(panel, create, buttons[1], "toolbar-leap");
                 create.Items[0].PerformClick();
                 if (create.Visible) create.Close(ToolStripDropDownCloseReason.ItemClicked);
@@ -254,12 +280,16 @@ internal static class ClockResumeTest
                 Application.DoEvents();
                 Snapshot(form, "toolbar-settings");
                 var list = (CheckedListBox)custom.GetField("_list", fields).GetValue(form);
+                if (list.GetItemChecked(1) || list.Items[1].ToString() != "新建" || !list.GetItemChecked(2))
+                    throw new Exception("New must be optional before More.");
+                list.SetItemChecked(1, true);
                 list.SelectedIndex = 1;
                 custom.GetMethod("MoveRow", fields).Invoke(form, new object[] { -1 });
                 list.SetItemChecked(1, false);
-                list.SetItemChecked(3, false);
+                list.SetItemChecked(2, false);
+                list.SetItemChecked(3, true);
                 custom.GetMethod("ApplyOrder", fields).Invoke(form, null);
-                if (!File.ReadAllText(path).Contains("ToolbarOrder=add,widgets,more,today"))
+                if (!File.ReadAllText(path).Contains("ToolbarOrder=add,more,widgets"))
                     throw new Exception("Order or visibility failed to persist.");
                 form.Close();
             }
@@ -315,8 +345,8 @@ internal static class ClockResumeTest
             {
                 Application.DoEvents();
                 CheckToolPopup(panel, menu, anchor, "toolbar-dark-" + key);
-                if (key == "more" && (menu.Items.Count != 11 || menu.Items[1].Text != "新建" ||
-                    menu.Items[2].Text != "组件" || menu.Items[10].Text != "自定义工具栏…"))
+                if (key == "more" && (menu.Items.Count != 8 || menu.Items[0].Text != "新建日程" ||
+                    menu.Items[2].Text != "近期日程" || menu.Items[3].Text != "桌面组件" || menu.Items[7].Text != "自定义工具栏…"))
                     throw new Exception("Missing overflow items.");
                 if (key == "widgets" && (!((ToolStripMenuItem)menu.Items[0]).Checked ||
                     ((ToolStripMenuItem)menu.Items[1]).Checked || !menu.Items[4].Enabled ||
@@ -325,14 +355,59 @@ internal static class ClockResumeTest
                 menu.Close(ToolStripDropDownCloseReason.Keyboard);
                 Application.DoEvents();
             }
+            orderField.SetValue(null, "quick,birthday,countdown,more");
+            panel.Refresh();
+            using (var menu = (ContextMenuStrip)p.GetMethod("BuildToolMenu", fields).Invoke(panel, new object[] { "more", anchor }))
+            {
+                if (menu.Items[0].Text != "农历生日") throw new Exception("Lunar birthday is unreachable with pinned shortcuts.");
+                foreach (ToolStripItem item in menu.Items)
+                    if (item.Text == "新建日程" || item.Text == "生日与倒数日" || item.Text == "倒数日")
+                        throw new Exception("Duplicated pinned shortcut.");
+            }
+            orderField.SetValue(null, "recent,more");
+            DateTime selected = new DateTime(2027, 2, 6);
+            p.GetMethod("SelectDate", fields).Invoke(panel, new object[] { selected });
+            panel.Refresh();
+            var shortcut = new object[] { new Message(), Keys.Control | Keys.N };
+            if (!(bool)p.GetMethod("ProcessCmdKey", fields).Invoke(panel, shortcut))
+                throw new Exception("Ctrl+N not handled.");
+            Application.DoEvents();
+            var editor = (Form)type.GetField("_quickEntry", fields).GetValue(clock);
+            if (editor == null || (DateTime)editor.GetType().GetField("_day", fields).GetValue(editor) != selected)
+                throw new Exception("Ctrl+N ignored selected date.");
+            editor.Close();
             clock.Close();
         }
-        Console.WriteLine("PASS calendar toolbar, themed menus, overflow, widget toggles, quick entry, selected date, persistence and compact clock.");
+        Console.WriteLine("PASS calendar toolbar, themed menus, overflow, widget toggles, Ctrl+N, selected date, persistence and compact clock.");
+    }
+
+    private static ContextMenuStrip OpenMoreGroup(Form panel, Rectangle anchor, string label)
+    {
+        var show = panel.GetType().GetMethod("ShowToolMenu", BindingFlags.NonPublic | BindingFlags.Instance);
+        using (var menu = (ContextMenuStrip)show.Invoke(panel, new object[] { "more", anchor }))
+        {
+            Application.DoEvents();
+            CheckToolPopup(panel, menu, anchor, "toolbar-more");
+            string[] expected = { "新建日程", "生日与倒数日", "桌面组件", "日程管理", "日历订阅与同步", "设置", "自定义工具栏…" };
+            if (menu.Items.Count != expected.Length) throw new Exception("Duplicate or missing More entries.");
+            for (int i = 0; i < expected.Length; i++)
+                if (menu.Items[i].Text != expected[i]) throw new Exception("More menu order mismatch: " + menu.Items[i].Text);
+            menu.Items[Array.IndexOf(expected, label)].PerformClick();
+            if (menu.Visible) menu.Close(ToolStripDropDownCloseReason.ItemClicked);
+            Application.DoEvents();
+            if (!panel.Visible) throw new Exception("Dismissing More closed the calendar.");
+            for (IntPtr w = GetWindow(panel.Handle, 0); w != IntPtr.Zero; w = GetWindow(w, 2))
+            {
+                var popup = Control.FromHandle(w) as ContextMenuStrip;
+                if (popup != null && popup.Visible && popup != menu) return popup;
+            }
+            throw new Exception("More did not open " + label);
+        }
     }
 
     private static void CheckToolPopup(Form panel, ContextMenuStrip menu, Rectangle anchor, string name)
     {
-        if (!menu.Visible || !panel.Visible || menu.Region == null ||
+        if (!menu.Visible || !panel.Visible || !HasCorners(menu) ||
             !Screen.FromControl(panel).WorkingArea.Contains(menu.Bounds) ||
             menu.Bounds.IntersectsWith(panel.RectangleToScreen(anchor)))
             throw new Exception(name + " not visible, clipped or covering anchor: " + menu.Bounds);
@@ -371,8 +446,10 @@ internal static class ClockResumeTest
         var bounds = (Rectangle)type.GetProperty("CalendarScreenBounds", fields).GetValue(panel, null);
         var tools = (System.Collections.Generic.List<string>)type.GetField("_tools", fields).GetValue(panel);
         var buttons = (System.Collections.Generic.List<Rectangle>)type.GetField("_toolBounds", fields).GetValue(panel);
-        var anchor = buttons[tools.IndexOf(menuKey)];
-        using (var menu = (ContextMenuStrip)type.GetMethod("ShowToolMenu", fields).Invoke(panel, new object[] { menuKey, anchor }))
+        bool occasions = menuKey == "occasions";
+        var anchor = buttons[tools.IndexOf(occasions ? "more" : menuKey)];
+        using (var menu = occasions ? OpenMoreGroup(panel, anchor, "生日与倒数日") :
+            (ContextMenuStrip)type.GetMethod("ShowToolMenu", fields).Invoke(panel, new object[] { menuKey, anchor }))
         using (var inspect = new System.Windows.Forms.Timer { Interval = 80 })
         {
             Application.DoEvents();
@@ -388,7 +465,7 @@ internal static class ClockResumeTest
                     int y = Math.Max(work.Top, Math.Min(work.Bottom - modal.Height, bounds.Top + (bounds.Height - modal.Height) / 2));
                     bool above = IsAbove(modal, panel);
                     bool ownerDisabled = (GetStyle(panel.Handle, -16) & 0x08000000) != 0; // WS_DISABLED during ShowDialog
-                    if (modal.GetType().Name == expected && modal.Owner == panel && modal.Enabled && ownerDisabled &&
+                    if (modal.GetType().Name == expected && HasCorners(modal) && modal.Owner == panel && modal.Enabled && ownerDisabled &&
                         above && !modal.TopMost && !panel.TopMost && modal.Location == new Point(x, y))
                     {
                         failure = null;
@@ -607,13 +684,13 @@ internal static class ClockResumeTest
                 panel.Refresh();
                 if (i == 0)
                 {
-                    CheckPanelDialog(panel, "more", 3, "ToolbarDialog");
-                    CheckPanelDialog(panel, "more", 0, "AgendaManagerForm");
-                    CheckPanelDialog(panel, "add", 1, "AgendaEditForm");
-                    CheckPanelDialog(panel, "add", 2, "AgendaEditForm");
-                    CheckPanelDialog(panel, "add", 3, "AgendaEditForm");
+                    CheckPanelDialog(panel, "more", 6, "ToolbarDialog");
+                    CheckPanelDialog(panel, "more", 3, "AgendaManagerForm");
+                    CheckPanelDialog(panel, "occasions", 0, "AgendaEditForm");
+                    CheckPanelDialog(panel, "occasions", 1, "AgendaEditForm");
+                    CheckPanelDialog(panel, "occasions", 2, "AgendaEditForm");
                     panel.GetType().GetMethod("OpenCard").Invoke(panel, new object[] { DateTime.Today });
-                    CheckPanelDialog(panel, "more", 3, "ToolbarDialog");
+                    CheckPanelDialog(panel, "more", 6, "ToolbarDialog");
                     Console.WriteLine("PASS calendar dialogs positioned correctly, toolbar X closes with focused list, including expanded day card.");
                 }
                 bool destroyed = false;
@@ -763,8 +840,97 @@ internal static class ClockResumeTest
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
     private static extern int GetStyle(IntPtr hwnd, int index);
-    [DllImport("user32.dll")]
-    private static extern bool GetLayeredWindowAttributes(IntPtr hwnd, out uint key, out byte alpha, out uint flags);
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
+
+    private static bool HasCorners(Control control)
+    {
+        int round;
+        if (control.Region != null) return !control.Region.IsVisible(0, 0);
+        return DwmGetWindowAttribute(control.Handle, 33, out round, 4) == 0 && round == 2;
+    }
+
+    private static Bitmap LayerFrame(Form form, int opacity = -1)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        form.Refresh();
+        object surface = form.GetType().GetField("_surface", fields).GetValue(form);
+        Bitmap image = (Bitmap)surface.GetType().GetField("_frame", fields).GetValue(surface);
+        int actual = (byte)surface.GetType().GetField("Opacity", fields).GetValue(surface);
+        if (image == null || image.Size != form.ClientSize || (opacity >= 0 && actual != opacity))
+            throw new Exception("Missing layered frame, size or opacity mismatch: " + form.Text + " alpha=" + actual + " frame=" + (image != null));
+        return image;
+    }
+
+    private static void CheckCalendarEdgesAndToday(Form panel)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = panel.GetType();
+        var month = type.GetField("_viewMonth", fields);
+        var selected = type.GetField("_selected", fields);
+        var mode = type.GetField("_pickMode", fields);
+        var show = type.GetMethod("ShowTodayButton", fields);
+        DateTime today = (DateTime)selected.GetValue(panel);
+        DateTime current = (DateTime)month.GetValue(panel);
+        if ((bool)show.Invoke(panel, null)) throw new Exception("Today duplicated on the current date.");
+        month.SetValue(panel, current.AddMonths(1));
+        panel.Refresh();
+        var title = (Rectangle)type.GetMethod("PickerTitle", fields).Invoke(panel, null);
+        var button = (Rectangle)type.GetMethod("TodayButton", fields).Invoke(panel, new object[] { title });
+        var center = new Point(button.Left + button.Width / 2, button.Top + button.Height / 2);
+        if (!(bool)type.GetMethod("TodayButtonAt", fields).Invoke(panel, new object[] { center }))
+            throw new Exception("Today missing after browsing without changing the selected day.");
+        type.GetMethod("OnMouseClick", fields).Invoke(panel, new object[] {
+            new MouseEventArgs(MouseButtons.Left, 1, center.X, center.Y, 0) });
+        if ((DateTime)month.GetValue(panel) != current || (int)mode.GetValue(panel) != 0)
+            throw new Exception("Today hit target drills into the picker instead of returning to this month.");
+        selected.SetValue(panel, today.Day == 1 ? today.AddDays(1) : today.AddDays(-1));
+        if (!(bool)show.Invoke(panel, null)) throw new Exception("Today missing within the same month.");
+        type.GetMethod("ToggleList").Invoke(panel, null);
+        panel.Refresh();
+        if ((bool)show.Invoke(panel, null)) throw new Exception("Today shown in list.");
+        type.GetMethod("OnKeyDown", fields).Invoke(panel, new object[] { new KeyEventArgs(Keys.T) });
+        if ((DateTime)selected.GetValue(panel) != today || (int)mode.GetValue(panel) != 0)
+            throw new Exception("T failed to return from upcoming events.");
+        var card = (Rectangle)type.GetField("_cardRect", fields).GetValue(panel);
+        var cal = panel.RectangleToClient((Rectangle)type.GetProperty("CalendarScreenBounds", fields).GetValue(panel, null));
+        if (card.IntersectsWith(cal)) return; // Small screens use a single shared panel.
+        int middle = card.Left + card.Width / 2;
+        int gap = card.Left < cal.Left ? (card.Right + cal.Left) / 2 : (cal.Right + card.Left) / 2;
+        if (LayerFrame(panel).GetPixel(middle, 40).A != 0) throw new Exception("Hidden card captures input.");
+        type.GetMethod("OpenCard").Invoke(panel, new object[] { new DateTime(2027, 2, 6) });
+        month.SetValue(panel, new DateTime(2027, 2, 1));
+        var image = LayerFrame(panel);
+        CheckAlpha(image, card);
+        CheckAlpha(image, cal);
+        if (image.GetPixel(gap, 40).A != 0) throw new Exception("Gap failed to stay transparent.");
+        SnapshotCalendar(panel, "calendar-card");
+        type.GetMethod("CloseCard", fields).Invoke(panel, null);
+        type.GetMethod("SelectDate", fields).Invoke(panel, new object[] { today });
+        if (LayerFrame(panel).GetPixel(middle, 40).A != 0) throw new Exception("Card remained visible after closing.");
+        Console.WriteLine("PASS conditional Today, month navigation, T from list, alpha edges and transparent detail card gap.");
+    }
+
+    private static void CheckAlpha(Bitmap frame, Rectangle bounds)
+    {
+        for (int corner = 0; corner < 4; corner++)
+        {
+            int partial = 0;
+            for (int y = 0; y < 32; y++)
+                for (int x = 0; x < 32; x++)
+                {
+                    int px = (corner & 1) == 0 ? bounds.Left + x : bounds.Right - 1 - x;
+                    int py = (corner & 2) == 0 ? bounds.Top + y : bounds.Bottom - 1 - y;
+                    byte a = frame.GetPixel(px, py).A;
+                    if (x + y == 0 && a != 0) throw new Exception("Corner must be transparent.");
+                    if (a > 0 && a < 255) partial++;
+                }
+            if (partial < 3) throw new Exception("Missing antialiased corner " + corner);
+        }
+        for (int y = bounds.Top + 12; y < bounds.Bottom - 12; y += 3)
+            for (int x = bounds.Left + 12; x < bounds.Right - 12; x += 3)
+                if (frame.GetPixel(x, y).A != 255) throw new Exception("Text or interior has holes.");
+    }
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetWindow(IntPtr hwnd, int command);
@@ -786,6 +952,8 @@ internal static class ClockResumeTest
         if (string.IsNullOrEmpty(path)) return;
         var bounds = (Rectangle)panel.GetType().GetProperty("CalendarScreenBounds", BindingFlags.Instance | BindingFlags.NonPublic)
             .GetValue(panel, null);
+        if (dialog == null)
+            LayerFrame(panel).Save(Path.Combine(path, name + "-alpha.png"), System.Drawing.Imaging.ImageFormat.Png);
         using (var image = new Bitmap(panel.Width, panel.Height))
         {
             panel.DrawToBitmap(image, panel.ClientRectangle);
@@ -799,6 +967,8 @@ internal static class ClockResumeTest
     {
         string path = Environment.GetEnvironmentVariable("TICKUMO_TEST_SHOTS");
         if (string.IsNullOrEmpty(path)) return;
+        if (form is Form && form.GetType().GetField("_surface", BindingFlags.Instance | BindingFlags.NonPublic) != null)
+            LayerFrame((Form)form).Save(Path.Combine(path, name + "-alpha.png"), System.Drawing.Imaging.ImageFormat.Png);
         using (var image = new Bitmap(form.Width, form.Height))
         {
             form.DrawToBitmap(image, form.ClientRectangle);
@@ -829,10 +999,8 @@ internal static class ClockResumeTest
                 throw new Exception("Widgets started unrelated services.");
             foreach (Form widget in widgets)
             {
-                uint key, flags;
-                byte alpha;
-                if (!widget.Visible || (GetStyle(widget.Handle, -20) & 0x80020) != 0x80020 ||
-                    !GetLayeredWindowAttributes(widget.Handle, out key, out alpha, out flags) || alpha != 217)
+                CheckAlpha(LayerFrame(widget, 217), widget.ClientRectangle);
+                if (!widget.Visible || (GetStyle(widget.Handle, -20) & 0x80020) != 0x80020 || widget.Region != null)
                     throw new Exception("Incorrect widget visibility, hit testing or opacity: " + widget.Text);
                 Snapshot(widget, "widget-" + Array.IndexOf(widgets, widget));
             }
@@ -889,9 +1057,9 @@ internal static class ClockResumeTest
             widgetType.GetMethod("Reposition", fields).Invoke(month, new object[] { work.Location });
             var check = widgetType.GetMethod("CheckVisibility", fields);
             check.Invoke(month, new object[] { false, new Point(work.Right - 1, work.Bottom - 1) });
-            if (month.Region.IsVisible(30, 30)) throw new Exception("Edge hide failed.");
+            if (LayerFrame(month).GetPixel(30, 30).A != 0) throw new Exception("Edge hide failed.");
             check.Invoke(month, new object[] { false, new Point(month.Left + 1, month.Top + month.Height / 2) });
-            if (!month.Region.IsVisible(30, 30)) throw new Exception("Edge reveal failed.");
+            if (LayerFrame(month).GetPixel(30, 30).A != 255) throw new Exception("Edge reveal failed.");
             check.Invoke(month, new object[] { true, Point.Empty });
             if (month.Visible) throw new Exception("Fullscreen did not hide widget.");
             check.Invoke(month, new object[] { false, Point.Empty });
@@ -1049,7 +1217,7 @@ internal static class ClockResumeTest
                 var work = Screen.FromControl(card).WorkingArea;
                 menu.Show(card, card.PointToClient(new Point(work.Right - 1, work.Bottom - 1)));
                 Application.DoEvents();
-                if (!menu.Visible || !work.Contains(menu.Bounds))
+                if (!menu.Visible || !HasCorners(menu) || !work.Contains(menu.Bounds))
                     throw new Exception("Widget menu is offscreen. " + menu.Bounds + " " + work);
                 for (int i = 0; i < menu.Items.Count; i++)
                 {

@@ -130,6 +130,17 @@ namespace ChinaClock
 
         protected override void WndProc(ref Message m)
         {
+            // 仅接管屏幕刷新。WM_PRINTCLIENT / DrawToBitmap 仍走普通控件绘制。
+            if (m.Msg == 0x000F && _surface != null && !_surface.Fallback && _style != null && P != null)
+            {
+                _surface.Paint(this, OnPaint, P, _folded ? -1 : S(_style.Radius),
+                    _folded ? EdgeTab() : ClientRectangle, Rectangle.Empty, Rectangle.Empty, delegate
+                    {
+                        SetLayeredWindowAttributes(Handle, 0, _surface.Opacity, 2);
+                        Fold(_folded);
+                    });
+                return;
+            }
             const int WM_MOUSEHWHEEL = 0x020E;
             if (m.Msg == WM_MOUSEHWHEEL && _kind == WidgetKind.Month && _view != 0)
             {
@@ -273,7 +284,7 @@ namespace ChinaClock
             else if (_kind == WidgetKind.Countdown && _important != null) DrawImportant(g);
             else if (_kind == WidgetKind.Today) DrawToday(g);
             else DrawCountdown(g);
-            UiDraw.DrawWindowBorder(g, ClientRectangle, S(_style.Radius), P);
+            if (!_surface.Painting) UiDraw.DrawWindowBorder(g, ClientRectangle, S(_style.Radius), P);
             DrawResizeHint(g);
             if (_snapGuide)
                 using (var pen = new Pen(P.Accent, Math.Max(2, S(2))))

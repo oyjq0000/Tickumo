@@ -38,7 +38,7 @@ namespace ChinaClock
             protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
             {
                 var menu = (ThemedMenu)e.ToolStrip;
-                if (menu._colors == null) return;
+                if (menu._colors == null || menu.Region == null) return;
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 UiDraw.DrawWindowBorder(e.Graphics, menu.ClientRectangle, menu.S(12), menu._colors);
             }
@@ -64,6 +64,7 @@ namespace ChinaClock
             DropShadowEnabled = true;
             ShowItemToolTips = true;
             Padding = Padding.Empty;
+            UiDraw.EnableCorners(this, () => S(12), () => _colors ?? PanelPalette.Load());
         }
 
         private int S(int n) { return (int)Math.Round(n * _scale); }
@@ -130,9 +131,7 @@ namespace ChinaClock
         internal void MeasureMenu()
         {
             Size size = new Size(S(248), Arrange());
-            if (Size == size && Region != null) return;
-            Size = size;
-            Region = UiDraw.WindowRegion(ClientRectangle, S(12));
+            if (Size != size) Size = size;
         }
 
         protected override void OnOpening(CancelEventArgs e)

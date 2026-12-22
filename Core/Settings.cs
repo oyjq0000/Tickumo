@@ -139,14 +139,20 @@ namespace ChinaClock
             ResetFeishu();
             CalendarSyncPausedAfterRestore = false;
             var calDav = new Dictionary<string, string>(StringComparer.Ordinal);
+            string toolbarVersion = null;
             foreach (string raw in lines)
             {
                 int i = raw.IndexOf('=');
                 if (i <= 0) continue;
                 string key = raw.Substring(0, i).Trim(), value = raw.Substring(i + 1).Trim();
-                if (key.StartsWith("CalDav", StringComparison.Ordinal)) calDav[key] = value;
+                if (key == "ToolbarOrderVersion") toolbarVersion = value;
+                else if (key.StartsWith("CalDav", StringComparison.Ordinal)) calDav[key] = value;
                 else ApplyLine(key, value);
             }
+            // 只迁移对应版本的默认布局，不覆盖用户自行固定或重排的入口。
+            if ((toolbarVersion == null && ToolbarOrder == CalendarToolbar.LegacyDefault) ||
+                (toolbarVersion == "2" && ToolbarOrder == CalendarToolbar.PreviousDefault))
+                ToolbarOrder = CalendarToolbar.Default;
             CalDavProfile loaded = CalDavProfile.Load(calDav);
             if (!CalDav.SameAs(loaded)) CalDav = loaded;
             if (FeishuAppId != oldAppId || FeishuSecretEnc != oldSecret) FeishuApi.InvalidateToken();
@@ -306,6 +312,7 @@ namespace ChinaClock
                 lines.Add("ShowWeekday=" + ShowWeekday);
                 lines.Add("ShowDateLine=" + ShowDateLine);
                 lines.Add("ClockFontSize=" + ClockFontSize);
+                lines.Add("ToolbarOrderVersion=3");
                 lines.Add("ToolbarOrder=" + ToolbarOrder);
                 lines.Add("CompactClock=" + CompactClock);
                 lines.Add("CompactTime=" + CompactTime);

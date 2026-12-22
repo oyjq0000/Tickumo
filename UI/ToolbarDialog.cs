@@ -33,7 +33,7 @@ namespace ChinaClock
                 if (i >= 0) _list.SetItemChecked(i, !_list.GetItemChecked(i));
             });
             _hint = new Label { Font = _fSub, ForeColor = P.Sub, Size = new Size(Scale(360), Scale(24)),
-                Location = new Point(Scale(20), Scale(337)), Text = "未勾选或放不下的入口仍可从菜单打开。" };
+                Location = new Point(Scale(20), Scale(337)), Text = "「回到今天」未固定时，翻月后会出现在月份旁。" };
             Controls.Add(_hint);
             ButtonAt("恢复默认", 22, 377, 94, false, delegate { LoadOrder(CalendarToolbar.Default); });
             ButtonAt("取消", 211, 377, 76, false, delegate { Close(); });
@@ -64,7 +64,10 @@ namespace ChinaClock
             _list.Items.Clear();
             _keys.Clear();
             var active = CalendarToolbar.Normalize(order).Split(',');
-            _keys.AddRange(active.Concat(CalendarToolbar.Keys.Except(active)));
+            // 两项默认布局里勾回「新建」时，直接放在「更多」之前。
+            _keys.AddRange(order == CalendarToolbar.Default
+                ? CalendarToolbar.PreviousDefault.Split(',') : active);
+            _keys.AddRange(CalendarToolbar.Keys.Except(_keys).ToArray());
             foreach (var key in _keys) _list.Items.Add(CalendarToolbar.Label(key), active.Contains(key));
             _list.SelectedIndex = 0;
         }
