@@ -80,9 +80,17 @@ namespace ChinaClock
                 DrawGlyphButton(g, _btnCardClose, "×", _cardHot == 3);
 
                 string title = today ? "今天" : day.ToString("M月d日");
-                string subtitle = (today ? "" : WeekFull[(int)day.DayOfWeek] + "  ·  ") + "农历 " + di.LunarFullText;
-                string phase = "  ·  " + CalendarData.MoonPhase(day);
-                if (TextRenderer.MeasureText(g, subtitle + phase, _fInfo).Width <= width) subtitle += phase;
+                string subtitle = di.LunarDateText;
+                if (!today)
+                {
+                    string weekday = WeekFull[(int)day.DayOfWeek];
+                    string dated = weekday + " · " + subtitle;
+                    subtitle = subtitle.Length == 0 ? weekday : TextRenderer.MeasureText(g, dated, _fInfo).Width <= width
+                        ? dated : "周" + WeekNames[((int)day.DayOfWeek + 6) % 7] + " · " + subtitle;
+                }
+                string phase = di.Festival == "春节" ? "春节" : CalendarData.MoonPhase(day);
+                if (subtitle.Length > 0 && TextRenderer.MeasureText(g, subtitle + " · " + phase, _fInfo).Width <= width)
+                    subtitle += " · " + phase;
                 DrawLabel(g, title, _fCardDate, new Rectangle(x, Scale(17), _btnCardPrev.Left - x, Scale(34)), _cText);
                 DrawLabel(g, subtitle, _fInfo, new Rectangle(x, _offDate, width, Scale(27)), _cSub);
                 DrawRule(g, x, _headerH, width);
@@ -193,7 +201,7 @@ namespace ChinaClock
         private static string Occasion(DateTime day, CalendarData.DayInfo di)
         {
             string reason = CalendarData.BadgeReason(day, di.Badge, di.Festival);
-            var parts = new[] { di.Festival, di.TermName, reason == "周末" ? null : reason }
+            var parts = new[] { di.Festival, di.OtherFestival, di.TermName, reason == "周末" ? null : reason }
                 .Where(t => !string.IsNullOrWhiteSpace(t)).Distinct().ToArray();
             return parts.Length == 0 ? null : string.Join(" · ", parts);
         }
@@ -259,7 +267,7 @@ namespace ChinaClock
             string officer = Almanac.Officer(di.GanZhiDay, di.GanZhiMonth);
             bool yellow;
             string zs = Almanac.ZhiShen(di.GanZhiDay, di.GanZhiMonth, out yellow);
-            string pillars = di.GanZhiYear + di.Animal + "年 · " + di.GanZhiMonth + "月 · " + di.GanZhiDay + "日";
+            string pillars = di.LunarYearText + " · " + di.GanZhiMonth + "月 · " + di.GanZhiDay + "日";
             if (day == now.Date) pillars += " · " + Almanac.HourPillar(di.GanZhiDay, now.Hour) + "时";
             var lines = new List<string>();
             Action<string> append = delegate(string value)
@@ -289,7 +297,7 @@ namespace ChinaClock
             append("百忌 " + Almanac.PengZu(di.GanZhiDay));
             append(CalendarData.SanFu(day) ?? CalendarData.ShuJiu(day));
             append("物候 " + CalendarData.Hou(day) + " · " + CalendarData.MoonPhase(day));
-            append(HolidayLine(day));
+            append(HolidayLine(day, HolidayFeed.Data));
             foreach (string line in VerseLines(day)) append(line);
             y += h + Scale(9);
             int capacity = Math.Max(1, (body.Bottom - y - Scale(8)) / h);

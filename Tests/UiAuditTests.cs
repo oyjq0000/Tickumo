@@ -13,6 +13,7 @@ namespace ChinaClock
             Reminders(check);
             ClockFontSizing(check);
             ScrolledCalendar(check);
+            LunarYears(check);
             CalendarWheelPaging(check);
             CalendarFontSizing(check);
             CalendarRendering(check);
@@ -316,6 +317,85 @@ namespace ChinaClock
                 Click(panel, monthX, viewport.Y + shift + heading / 2);
                 check("B05 向前滚动停驻后可点击移动后的标题",
                     Read<int>(panel, "_pickMode") == 1 && Read<int>(panel, "_pickYear") == 2026, "");
+            }
+        }
+
+        private static void LunarYears(Action<string, bool, string> check)
+        {
+            var spring = new DateTime(2027, 2, 6);
+            var eve = spring.AddDays(-1);
+            check("元旦、立春、除夕仍按农历显示马年",
+                CalendarData.Get(new DateTime(2027, 1, 1)).LunarYearText == "丙午马年" &&
+                CalendarData.Get(spring.AddDays(-2)).LunarYearText == "丙午马年" &&
+                CalendarData.Get(eve).LunarDateText == "丙午马年 腊月廿九", "");
+            check("正月初一进入羊年，常驻月历悬停也能查到",
+                CalendarData.Get(spring).LunarDateText == "丁未羊年 正月初一" &&
+                DesktopWidgetForm.PreviewText(spring, false).Contains("丁未羊年 正月初一"), "");
+            var overlap = CalendarData.Get(new DateTime(2037, 2, 14));
+            check("情人节遇上除夕或春节，日期格优先显示换年节点并保留两个节日",
+                overlap.Festival == "除夕" && overlap.OtherFestival == "情人节" &&
+                CalendarData.Get(new DateTime(2048, 2, 14)).Festival == "春节" &&
+                DesktopWidgetForm.PreviewText(new DateTime(2048, 2, 14), false).Contains("春节 · 情人节"), "");
+            check("春节月标题标注切换日，覆盖一月春节和月初春节",
+                CalendarData.MonthYearText(eve, false) == "2月6日起为丁未羊年" &&
+                CalendarData.MonthYearText(spring, true) == "2月6日起为羊年" &&
+                CalendarData.MonthYearText(new DateTime(2028, 1, 1), false) == "1月26日起为戊申猴年" &&
+                CalendarData.MonthYearText(new DateTime(2022, 2, 1), false) == "壬寅虎年", "");
+            check("农历范围外不显示虚假生肖，支持首尾年份",
+                CalendarData.MonthYearText(new DateTime(1901, 1, 1), false) == "" &&
+                CalendarData.CnyDate(1901) == new DateTime(1901, 2, 19) &&
+                CalendarData.MonthYearText(new DateTime(2100, 12, 1), false) == "庚申猴年", "");
+            check("节日倒计时保留元旦，临近春节提示下一个生肖",
+                CalendarPanel.HolidayLine(new DateTime(2026, 12, 22), null) == "距元旦 10 天" &&
+                CalendarPanel.HolidayLine(eve, null) == "距春节 1 天 · 迎羊年" &&
+                CalendarPanel.HolidayLine(spring, null) == "春节 · 新春快乐" &&
+                WidgetCountdown.Resolve(eve, "festival").Title == "春节 · 羊年", "");
+            var holidays = new Dictionary<DateTime, string> { { eve, "休" }, { spring, "休" }, { spring.AddDays(1), "休" } };
+            check("有调休数据时保留假期进度，初一祝福只显示一天",
+                CalendarPanel.HolidayLine(eve, holidays) == "春节假期 1/3 天 · 距羊年 1 天" &&
+                CalendarPanel.HolidayLine(spring, holidays) == "春节假期 2/3 天 · 新春快乐" &&
+                CalendarPanel.HolidayLine(spring.AddDays(1), holidays) == "春节假期 3/3 天", "");
+            using (var panel = new CalendarPanel(new Rectangle(0, 0, 4096, 4096)))
+            {
+                panel.SelectDate(eve);
+                Write(panel, "_lastToday", eve);
+                panel.FollowToday(spring);
+                check("除夕跨午夜跟随今天", Read<DateTime>(panel, "_selected") == spring, "");
+                panel.OpenCard(eve);
+                panel.FollowToday(spring.AddDays(1));
+                check("跨日不改正在查看的除夕卡片", Read<DateTime>(panel, "_cardDay") == eve
+                    && Read<DateTime>(panel, "_selected") == eve, "");
+                panel.GetType().GetMethod("CloseCard", PrivateInstance).Invoke(panel, null);
+                Rectangle title = InvokeRectangle(panel, "PickerTitle");
+                int x = title.Left + title.Height, y = title.Top + title.Height / 2;
+                Click(panel, x, y);
+                Click(panel, x, y);
+                check("从可见月份标题点进年份选择器", Read<int>(panel, "_pickMode") == 2 &&
+                    Read<int>(panel, "_pickYear") == 2027, "");
+                var cell = panel.GetType().GetMethod("PickCell", PrivateInstance);
+                var year = (Rectangle)cell.Invoke(panel, new object[] { 9 });
+                using (var image = new Bitmap(panel.Width, panel.Height))
+                {
+                    panel.DrawToBitmap(image, panel.ClientRectangle);
+                    Rectangle ink = InkBounds(image, year, panel.BackColor.ToArgb());
+                    check("年份格可见生肖与起始日", year.Top >= title.Bottom && ink.Height > title.Height, "");
+                }
+                Click(panel, year.Left + year.Width / 2, year.Top + year.Height / 2);
+                var january = (Rectangle)cell.Invoke(panel, new object[] { 0 });
+                Click(panel, january.Left + january.Width / 2, january.Top + january.Height / 2);
+                check("选年后选月进入目标月，保留原先选中日期", Read<int>(panel, "_pickMode") == 0 &&
+                    Read<DateTime>(panel, "_viewMonth") == new DateTime(2028, 1, 1) &&
+                    Read<DateTime>(panel, "_selected") == eve, "");
+                panel.SelectDate(new DateTime(2100, 12, 1));
+                panel.OpenPickerDemo();
+                Click(panel, x, y);
+                var last = (Rectangle)cell.Invoke(panel, new object[] { 11 });
+                Wheel(panel, 120);
+                bool previous = Read<int>(panel, "_pickYear") == 2080;
+                Wheel(panel, -120);
+                Click(panel, last.Left + last.Width / 2, last.Top + last.Height / 2);
+                check("年份上限和 2090 年代共用一页，翻回末页可点 2100 年",
+                    previous && Read<int>(panel, "_pickMode") == 1 && Read<int>(panel, "_pickYear") == 2100, "");
             }
         }
 

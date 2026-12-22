@@ -22,6 +22,7 @@ namespace ChinaClock
         private readonly Dictionary<Rectangle, AgendaItem> _pinRows = new Dictionary<Rectangle, AgendaItem>();
         private readonly float _dpiScale;
         private DateTime _selected;   // 头部展示的日期
+        private DateTime _lastToday;
         private DateTime _viewMonth;  // 视口顶块对应的月份（吸附完成后与滚动零偏移对齐）
         private readonly Timer _timer = new Timer();
         private long _lastSecond = -1, _lastMinute = -1;
@@ -107,7 +108,7 @@ namespace ChinaClock
             _hasLocal = LocalClock.Enabled; // F2：本机时间画在头部大时间右侧（时区不同才显示）
 
             DateTime now = Now();
-            _selected = now.Date;
+            _lastToday = _selected = now.Date;
             _viewMonth = new DateTime(now.Year, now.Month, 1);
             _timer.Tick += delegate { RefreshTime(); };
 
@@ -295,6 +296,7 @@ namespace ChinaClock
             _timer.Stop();
             if (!Visible) return;
             DateTime now = Now();
+            FollowToday(now.Date);
             long second = now.Ticks / TimeSpan.TicksPerSecond;
             if (_pickMode == 3 && _listFrom != now.Date)
             {
@@ -314,6 +316,16 @@ namespace ChinaClock
             _lastMinute = minute;
             _lastDayInfo = dayInfo;
             ScheduleTick();
+        }
+
+        // 跨午夜或唤醒后只跟随原来停在今天的月历，保留正在查阅的卡片和月份。
+        internal void FollowToday(DateTime today)
+        {
+            if (today == _lastToday) return;
+            bool follow = _selected == _lastToday && !_cardOpen && _pickMode == 0 &&
+                _scrollOffset == 0 && !_anim.Enabled && _viewMonth == new DateTime(_lastToday.Year, _lastToday.Month, 1);
+            _lastToday = today;
+            if (follow) SelectDate(today);
         }
 
         protected override bool ShowWithoutActivation { get { return _fontPreview; } }
@@ -500,7 +512,7 @@ namespace ChinaClock
             MonthBlock block;
             if (TryHitMonthBlock(p, out block) && _viewport.Contains(block.Title) && block.Title.Contains(p))
             {
-                int direction = MonthButtonAt(block, p);
+                int direction = MonthButtonAt(block.Title, p);
                 if (direction != 0) StepMonth(direction);
                 else DrillTitle(block.Month.Year);
                 return;
@@ -643,8 +655,11 @@ namespace ChinaClock
                 return;
             }
             List<string> lines = new List<string>();
-            lines.Add(d.ToString("M月d日 ") + WeekFull[(int)d.DayOfWeek] + "  农历 " + di.LunarFullText);
+            lines.Add(d.ToString("M月d日 ") + WeekFull[(int)d.DayOfWeek] + "  " + di.LunarDateText);
+            if (di.TermName == "立春" || di.Festival == "除夕")
+                lines.Add("生肖按农历正月初一切换");
             if (di.Festival != null && di.Festival != reason) lines.Add(di.Festival);
+            if (di.OtherFestival != null && di.OtherFestival != reason) lines.Add(di.OtherFestival);
             if (di.TermName != null && di.TermName != reason) lines.Add(di.TermName);
             if (reason != null && !di.WeekendOnly) lines.Add(reason + (di.Badge == "班" ? "（补班）" : "（休）"));
             foreach (string t in agenda) lines.Add("· " + t);
@@ -765,9 +780,8 @@ namespace ChinaClock
         }
 
         // 假期行：当天在假期区间内 = "国庆节 第2天/共8天"；否则距下一个法定/传统节日倒计时
-        private string HolidayLine(DateTime d)
+        internal static string HolidayLine(DateTime d, Dictionary<DateTime, string> feed)
         {
-            Dictionary<DateTime, string> feed = HolidayFeed.Data;
             if (feed != null && feed.ContainsKey(d) && feed[d] == "休")
             {
                 DateTime start = d, end = d;
@@ -777,6 +791,17 @@ namespace ChinaClock
                     end = end.AddDays(1);
                 int total = (int)(end - start).TotalDays + 1;
                 int nth = (int)(d - start).TotalDays + 1;
+                if (d.Month <= 2 && d.Year >= 1901 && d.Year <= 2100)
+                {
+                    DateTime spring = CalendarData.CnyDate(d.Year);
+                    if (start <= spring && spring <= end)
+                    {
+                        string progress = "春节假期 " + nth + "/" + total + " 天";
+                        if (d == spring) return progress + " · 新春快乐";
+                        if (d < spring) return progress + " · 距" + CalendarData.Get(spring).Animal + "年 " + (spring - d).Days + " 天";
+                        return progress;
+                    }
+                }
                 CalendarData.DayInfo si = CalendarData.Get(start);
                 string name = CalendarData.BadgeReason(start, "休", si.Festival) ?? "假期";
                 return name + " 第" + nth + "天 / 共" + total + "天";
@@ -785,6 +810,8 @@ namespace ChinaClock
             if (CalendarData.NextFestival(d, out hd, out hn))
             {
                 int cd = (int)(hd - d).TotalDays;
+                if (hn == "春节")
+                    return cd == 0 ? "春节 · 新春快乐" : "距春节 " + cd + " 天 · 迎" + CalendarData.Get(hd).Animal + "年";
                 return cd == 0 ? "今天 " + hn : "距" + hn + " " + cd + " 天";
             }
             return null;
@@ -820,10 +847,12 @@ namespace ChinaClock
             {
                 MonthBlock block;
                 if (!TryHitMonthBlock(p, out block) || !_viewport.Contains(block.Title) || !block.Title.Contains(p)) return -1;
-                return 7 + MonthButtonAt(block, p);
+                return 7 + MonthButtonAt(block.Title, p);
             }
+            Rectangle title = PickerTitle();
+            if (title.Contains(p)) return 7 + MonthButtonAt(title, p);
             for (int i = 0; i < 12; i++)
-                if (PickCell(i).Contains(p)) return 10 + i;
+                if (PickCell(i).Contains(p) && (_pickMode == 1 || PickYear(i) != 0)) return 10 + i;
             return -1;
         }
 
@@ -888,9 +917,14 @@ namespace ChinaClock
             }
             else
             {
-                int y = _pickYear + dir * (_pickMode == 2 ? 10 : 1);
-                if (y < 1901 || y > 2100) return;
-                _pickYear = y;
+                int y = _pickYear + dir;
+                if (_pickMode == 2)
+                {
+                    int next = DecadeStart() + dir * 10;
+                    if (next < 1900 || next > 2090) return;
+                    y = next + _pickYear % 10;
+                }
+                _pickYear = Math.Max(1901, Math.Min(2100, y));
             }
             Invalidate();
         }
@@ -957,6 +991,14 @@ namespace ChinaClock
         // 点击选择器格子以外（头部/底部/缝隙）视为放弃选择，收起回月历
         private void PickClick(Point p)
         {
+            Rectangle title = PickerTitle();
+            if (title.Contains(p))
+            {
+                int direction = MonthButtonAt(title, p);
+                if (direction != 0) StepMonth(direction);
+                else DrillTitle(_pickYear);
+                return;
+            }
             for (int i = 0; i < 12; i++)
             {
                 if (!PickCell(i).Contains(p)) continue;
@@ -969,8 +1011,8 @@ namespace ChinaClock
                 }
                 else
                 {
-                    int y = DecadeStart() - 1 + i;
-                    if (y < 1901 || y > 2100) return; // 农历支持范围外不响应
+                    int y = PickYear(i);
+                    if (y == 0) return;
                     _pickYear = y; _pickMode = 1;
                 }
                 _hot = -1;
@@ -1123,15 +1165,27 @@ namespace ChinaClock
             return new Rectangle(_calX + _pad + _wkCol, _viewport.Y, _cellW * 7, _viewportH);
         }
 
+        private Rectangle PickerTitle()
+        {
+            return new Rectangle(_calX + _pad, _viewport.Top, _calW - 2 * _pad, _monthLabelH);
+        }
+
         // 12 个格子（4 列 × 3 行）：选月视图=1~12月；选年视图=十年区前一年~后一年（两端灰显）
         private Rectangle PickCell(int i)
         {
-            Rectangle a = PickArea();
-            int cw = a.Width / 4, ch = a.Height / 3;
-            return new Rectangle(a.X + cw * (i % 4), a.Y + ch * (i / 4), cw, ch);
+            Rectangle title = PickerTitle();
+            int cw = title.Width / 4, ch = (_viewportH - title.Height) / 3;
+            return new Rectangle(title.Left + cw * (i % 4), title.Bottom + ch * (i / 4), cw, ch);
         }
 
-        private int DecadeStart() { return _pickYear - _pickYear % 10; }
+        // 2100 放在 2090 年代的末格，不再翻出只有一个年份的 2100–2109 页。
+        private int DecadeStart() { return Math.Min(2090, _pickYear - _pickYear % 10); }
+
+        private int PickYear(int i)
+        {
+            int year = DecadeStart() - 1 + i;
+            return year < 1901 || year > 2100 ? 0 : year;
+        }
 
         private void GoToday()
         {
@@ -1246,10 +1300,9 @@ namespace ChinaClock
             int pad = Scale(20), left = _calX + pad, right = _calX + _calW - pad;
             DateTime date = _cardOpen ? now.Date : _selected.Date;
             string line = date.ToString(date.Year == now.Year ? "M月d日  " : "yyyy年M月d日  ") + WeekFull[(int)date.DayOfWeek];
-            if (!_cardOpen) line += "  ·  农历 " + CalendarData.Get(date).LunarFullText;
             int mid = _calX + _calW / 2;
             int h = Scale(27);
-            string holiday = HolidayLine(now.Date);
+            string holiday = HolidayLine(now.Date, HolidayFeed.Data);
             AgendaItem countdown = _cardOpen && _cardDay == now.Date ? AgendaStore.NextCountdown(now.Date) : null;
             string extra = countdown == null ? null : countdown.Date == now.Date ? "今天 " + countdown.Text
                 : "距" + countdown.Text + " " + (countdown.Date - now.Date).Days + " 天";
@@ -1274,6 +1327,17 @@ namespace ChinaClock
                 dateRight -= extraWidth + Scale(6);
                 DrawLabel(g, extra, _fSmall, new Rectangle(right - extraWidth, _offDate, extraWidth, h), _cSub, TextFormatFlags.Right);
             }
+            if (!_cardOpen)
+            {
+                var info = CalendarData.Get(date);
+                if (info.LunarDateText.Length > 0)
+                {
+                    line += "  ·  ";
+                    string full = line + info.LunarDateText;
+                    line = TextRenderer.MeasureText(g, full, _fDate).Width <= dateRight - left
+                        ? full : line + info.Animal + "年 " + info.LunarFullText;
+                }
+            }
             DrawLabel(g, line, _fDate, new Rectangle(left, _offDate, dateRight - left, h), _cSub);
             DrawRule(g, left, _headerH, right - left);
         }
@@ -1281,6 +1345,10 @@ namespace ChinaClock
         private void DrawPicker(Graphics g)
         {
             if (_pickMode == 3) { DrawAgendaList(g); return; } // N2：近期日程列表
+            int start = DecadeStart();
+            string label = _pickMode == 1 ? _pickYear + "年" :
+                Math.Max(1901, start) + " – " + (start == 2090 ? 2100 : start + 9) + "年";
+            DrawMonthTitle(g, PickerTitle(), label, _pickMode == 1 ? "选择年份  ›" : "返回选月  ›");
             for (int i = 0; i < 12; i++) DrawPickCell(g, i);
         }
 
@@ -1347,6 +1415,7 @@ namespace ChinaClock
         private void DrawPickCell(Graphics g, int i)
         {
             Rectangle r = PickCell(i);
+            int year = PickYear(i);
             string text; bool view, now, dim = false;
             if (_pickMode == 1)
             {
@@ -1356,11 +1425,11 @@ namespace ChinaClock
             }
             else
             {
-                int y = DecadeStart() - 1 + i;
-                text = y.ToString();
-                dim = i == 0 || i == 11;
-                view = _viewMonth.Year == y;
-                now = Now().Year == y;
+                if (year == 0) return;
+                text = year.ToString();
+                dim = i == 0 || (i == 11 && year != 2100);
+                view = _pickYear == year;
+                now = Now().Year == year;
             }
             if (view) // 当前查看的月/年：强调色浅底圆角
                 using (SolidBrush b = new SolidBrush(_cSelBg))
@@ -1368,6 +1437,26 @@ namespace ChinaClock
             else if (_hot == 10 + i)
                 FillHover(g, r);
             Color c = dim ? _cDim : now ? _cAccent : _cText;
+            if (_pickMode == 2)
+            {
+                DateTime start = CalendarData.CnyDate(year);
+                var info = CalendarData.Get(start);
+                const TextFormatFlags center = TextFormatFlags.HorizontalCenter;
+                bool compact = r.Height < Scale(68);
+                int h = Scale(compact ? 19 : 23);
+                int top = r.Y + (r.Height - h - Scale(compact ? 18 : 38)) / 2;
+                DrawLabel(g, text, compact ? _fSection : _fHeading, new Rectangle(r.X, top, r.Width, h), c, center);
+                string since = start.ToString("M月d日", CultureInfo.InvariantCulture) + "起";
+                Color sub = dim ? _cDim : _cSub;
+                if (compact)
+                    DrawLabel(g, since + "为" + info.Animal + "年", _fSmall, new Rectangle(r.X, top + h, r.Width, Scale(18)), sub, center);
+                else
+                {
+                    DrawLabel(g, info.LunarYearText, _fInfo, new Rectangle(r.X, top + h, r.Width, Scale(20)), view ? AccentInk : sub, center);
+                    DrawLabel(g, since, _fSmall, new Rectangle(r.X, top + h + Scale(20), r.Width, Scale(18)), sub, center);
+                }
+                return;
+            }
             TextRenderer.DrawText(g, text, _fWeek, r, c,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
@@ -1387,27 +1476,39 @@ namespace ChinaClock
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
 
-        private Rectangle MonthArrow(MonthBlock block, int direction)
+        private Rectangle MonthArrow(Rectangle title, int direction)
         {
-            return new Rectangle(block.Title.Right - Scale(direction < 0 ? 64 : 32), block.Title.Top,
-                Scale(28), block.Title.Height);
+            return new Rectangle(title.Right - Scale(direction < 0 ? 64 : 32), title.Top, Scale(28), title.Height);
         }
 
-        private int MonthButtonAt(MonthBlock block, Point p)
+        private int MonthButtonAt(Rectangle title, Point p)
         {
-            return MonthArrow(block, -1).Contains(p) ? -1 : MonthArrow(block, 1).Contains(p) ? 1 : 0;
+            return MonthArrow(title, -1).Contains(p) ? -1 : MonthArrow(title, 1).Contains(p) ? 1 : 0;
+        }
+
+        private void DrawMonthTitle(Graphics g, Rectangle title, string label, string detail)
+        {
+            DrawGlyphButton(g, MonthArrow(title, -1), "‹", _hot == 6);
+            DrawGlyphButton(g, MonthArrow(title, 1), "›", _hot == 8);
+            title.X += Scale(6);
+            title.Width -= Scale(78);
+            DrawLabel(g, label, _fHeading, title, _cText);
+            if (string.IsNullOrEmpty(detail)) return;
+            int offset = TextRenderer.MeasureText(g, label, _fHeading).Width + Scale(5);
+            title.X += offset;
+            title.Width -= offset;
+            DrawLabel(g, detail, _fInfo, title, _pickMode != 0 ? AccentInk : _cSub);
         }
 
         private void DrawBlock(Graphics g, MonthBlock block)
         {
             if (_viewport.Contains(block.Title))
             {
-                var title = block.Title;
-                title.X += Scale(6);
-                title.Width -= Scale(72);
-                DrawLabel(g, block.Month.ToString("yyyy年M月"), _fHeading, title, _cText);
-                DrawGlyphButton(g, MonthArrow(block, -1), "‹", _hot == 6);
-                DrawGlyphButton(g, MonthArrow(block, 1), "›", _hot == 8);
+                // 翻月并不改变选中日。月份提示只描述可见月，避免与当天的农历年份混淆。
+                string detail = CalendarData.MonthYearText(block.Month, false);
+                if (block.Month.Year == _selected.Year && block.Month.Month == _selected.Month &&
+                    detail == CalendarData.Get(_selected).LunarYearText) detail = "";
+                DrawMonthTitle(g, block.Title, block.Month.ToString("yyyy年M月"), detail);
             }
             if (_viewport.Contains(block.WeekHeader))
             {

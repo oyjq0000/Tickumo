@@ -241,11 +241,14 @@ namespace ChinaClock
         private Color Ink { get { return PanelPalette.Blend(P.Accent, P.Text, P.Dark ? .30f : .26f); } }
 
         private void LabelText(Graphics g, string text, Rectangle r, int size, Color color,
-            bool bold = false, TextFormatFlags align = TextFormatFlags.Left)
+            bool bold = false, TextFormatFlags align = TextFormatFlags.Left, string compact = null)
         {
             using (var f = new Font("Microsoft YaHei UI", Math.Max(8f, size * _scale * _style.Font / 100f), bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
+            {
+                if (compact != null && TextRenderer.MeasureText(g, text, f).Width > r.Width) text = compact;
                 TextRenderer.DrawText(g, text, f, r, color, align | TextFormatFlags.EndEllipsis |
                     TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            }
         }
 
         private void Fill(Graphics g, Rectangle r, int radius, Color color)
@@ -299,8 +302,9 @@ namespace ChinaClock
                 g.DrawLines(pen, new[] { new Point(cx - S(6), cy + S(h * 2)), new Point(cx, cy - S(h * 3)),
                     new Point(cx + S(6), cy + S(h * 2)) });
             string special = _day.Festival ?? _day.TermName;
-            LabelText(g, _day.LunarFullText + (string.IsNullOrEmpty(special) ? "" : "  ·  " + special),
-                Box(16, 37, 254, 22), 13, P.Sub);
+            string suffix = string.IsNullOrEmpty(special) ? "" : " · " + special;
+            LabelText(g, _day.LunarDateText + suffix, Box(16, 37, 254, 22), 13, P.Sub,
+                compact: _day.Animal + "年 " + _day.LunarFullText + suffix);
             if (_expanded)
             {
                 if (_coming.Count == 0) LabelText(g, "今明两天暂无定时安排", Box(16, 65, 256, 32), 13, P.Sub);
@@ -396,7 +400,14 @@ namespace ChinaClock
 
         private void DrawCalendarHeader(Graphics g, string heading)
         {
-            LabelText(g, heading, Box(14, 10, 126, 29), 15, P.Text, true);
+            string caption = _view == 0 ? CalendarData.MonthYearText(_month, false) : "";
+            if (caption.Length > 0)
+            {
+                LabelText(g, heading, Box(14, 5, 122, 23), 15, P.Text, true);
+                LabelText(g, caption, Box(14, 28, 122, 18), 12, P.Sub,
+                    compact: CalendarData.MonthYearText(_month, true));
+            }
+            else LabelText(g, heading, Box(14, 10, 126, 29), 15, P.Text, true);
             var mode = Box(140, 14, 25, 22);
             Fill(g, mode, 6, P.SelBg);
             LabelText(g, _view == 0 ? "月" : _view == 3 ? "3日" : "周", mode, 10, Ink, true, TextFormatFlags.HorizontalCenter);
@@ -408,7 +419,7 @@ namespace ChinaClock
         private void DrawMonth(Graphics g)
         {
             const TextFormatFlags center = TextFormatFlags.HorizontalCenter;
-            DrawCalendarHeader(g, _month.ToString("yyyy 年 M 月", CultureInfo.InvariantCulture));
+            DrawCalendarHeader(g, _month.ToString("yyyy年M月", CultureInfo.InvariantCulture));
             for (int i = 0; i < 7; i++)
                 LabelText(g, Week[i], Box(11 + i * 38, 47, 38, 23), 12, i < 5 ? P.Sub : P.Red, false, center);
             using (var pen = new Pen(P.Border)) g.DrawLine(pen, X(16), Y(73), X(272), Y(73));
@@ -426,9 +437,10 @@ namespace ChinaClock
                 LabelText(g, (i + 1).ToString(), new Rectangle(r.X, textTop + (special ? S(3) : 0), r.Width, S(LunarGrid ? 23 : 31)), 14, ink, current, center);
                 if (LunarGrid)
                 {
-                    string lunar = info.TermName ?? info.LunarText;
+                    bool spring = info.Festival == "春节" || info.Festival == "除夕";
+                    string lunar = spring ? info.Festival : info.TermName ?? info.LunarText;
                     LabelText(g, lunar ?? "", new Rectangle(r.X, textTop + S(21), r.Width, S(19)), 10,
-                        info.TermName != null ? Ink : P.Sub, false, center);
+                        spring ? P.RestFg : info.TermName != null ? Ink : P.Sub, false, center);
                 }
                 if (special) LabelText(g, info.Badge, new Rectangle(r.Right - S(11), r.Top, S(12), S(13)),
                     10, info.Badge == "休" ? P.RestFg : P.WorkFg, true, center);

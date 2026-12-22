@@ -35,8 +35,13 @@ namespace ChinaClock
         internal static string PreviewText(DateTime day, bool titles)
         {
             var rows = AgendaView.Day(day);
-            if (rows.Count == 0) return "";
-            string text = day.ToString("M 月 d 日") + "   ·   " + rows.Count + " 项";
+            var info = CalendarData.Get(day);
+            if (rows.Count == 0 && info.Festival == null && info.TermName == null) return "";
+            string text = day.ToString("M月d日") + " · " + info.LunarDateText;
+            if (info.Festival != null) text += " · " + info.Festival;
+            if (info.OtherFestival != null) text += " · " + info.OtherFestival;
+            if (info.TermName != null) text += " · " + info.TermName;
+            if (rows.Count > 0) text += " · " + rows.Count + " 项";
             foreach (var row in rows.Take(3))
             {
                 string name = row.Text;

@@ -68,8 +68,9 @@ namespace ChinaClock
             {
                 DateTime day;
                 string name;
-                return CalendarData.NextFestival(today.Date, out day, out name)
-                    ? new WidgetCountdown { Day = day, Title = name, Id = target } : null;
+                if (!CalendarData.NextFestival(today.Date, out day, out name)) return null;
+                if (name == "春节") name += " · " + CalendarData.Get(day).Animal + "年";
+                return new WidgetCountdown { Day = day, Title = name, Id = target };
             }
             if (target == "next") return From(AgendaStore.NextCountdown(today), today);
             return From(AgendaStore.AllItems().FirstOrDefault(item => Key(item) == target), today);

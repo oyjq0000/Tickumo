@@ -47,10 +47,13 @@ namespace ChinaClock
             public string LunarFullText;  // 农历日完整格式（面板头部）：九月廿四
             public string TermName;       // 节气名或 null
             public string Festival;       // 节日名或 null
+            public string OtherFestival;  // 公历与农历节日同日时，留给详情和悬停提示
             public bool WeekendOnly;       // 自然周末，不含法定假日、调休或手动指定的休息日
             public bool StatutoryRest;    // 法定假日
             public string Badge;          // "休"/"班"/null（含 holidays.txt 覆盖）
             public string GanZhiYear, GanZhiMonth, GanZhiDay, Animal;
+            public string LunarYearText { get { return string.IsNullOrEmpty(Animal) ? "" : GanZhiYear + Animal + "年"; } }
+            public string LunarDateText { get { return string.IsNullOrEmpty(Animal) ? "" : LunarYearText + " " + LunarFullText; } }
         }
 
         // DayInfo 日期缓存：Get 每次含多次农历换算，月历每帧逐格调用（滚动动画 60fps）必须缓存；
@@ -88,7 +91,11 @@ namespace ChinaClock
             di.LunarText = ld == 1 ? (leap ? "闰" : "") + LunarMonths[lm - 1] : LunarDays[ld - 1];
             di.LunarFullText = (leap ? "闰" : "") + LunarMonths[lm - 1] + LunarDays[ld - 1];
             di.TermName = TermOfDay(d);
-            di.Festival = SolarFestivalName(d) ?? LunarFestivalName(d);
+            string solar = SolarFestivalName(d), lunar = LunarFestivalName(d, ly, lm, leap, ld);
+            // 2 月 14 日可能恰逢除夕或春节，网格优先显示农历换年的节点。
+            bool newYear = lunar == "春节" || lunar == "除夕";
+            di.Festival = newYear ? lunar : solar ?? lunar;
+            if (solar != null && lunar != null) di.OtherFestival = newYear ? solar : lunar;
             di.StatutoryRest = IsStatutoryRest(d);
 
             int gz = Mod((int)(d - new DateTime(1949, 10, 1)).Days, 60); // 1949-10-01 = 甲子日
@@ -146,9 +153,16 @@ namespace ChinaClock
         // lunarYear 年正月初一（春节）公历日期
         public static DateTime CnyDate(int lunarYear)
         {
+            lock (HolidayDataGate) return CnyDateCore(lunarYear);
+        }
+
+        private static DateTime CnyDateCore(int lunarYear)
+        {
             DateTime hit;
             if (_cnyCache.TryGetValue(lunarYear, out hit)) return hit;
             DateTime d = new DateTime(lunarYear, 1, 15);
+            // 1901 年的正月初一也是底层日历的第一天，不能从 1 月 15 日开始换算。
+            if (d < Lunar.MinSupportedDateTime.Date) d = Lunar.MinSupportedDateTime.Date;
             DateTime hi = Lunar.MaxSupportedDateTime.Date;
             while (d <= new DateTime(lunarYear, 3, 10))
             {
@@ -159,6 +173,23 @@ namespace ChinaClock
                 d = d.AddDays(1);
             }
             throw new Exception("未找到春节 " + lunarYear);
+        }
+
+        // 公历月可能横跨两个农历年。春节在当月 1 日时，全月已是新的生肖年。
+        internal static string MonthYearText(DateTime month, bool compact)
+        {
+            if (month.Year < 1901 || month.Year > 2100) return "";
+            DateTime first = new DateTime(month.Year, month.Month, 1);
+            if (first.Month <= 2)
+            {
+                DateTime start = CnyDate(first.Year);
+                if (start.Month == first.Month && start.Day > 1)
+                {
+                    string since = start.ToString("M月d日", CultureInfo.InvariantCulture) + "起为";
+                    return since + (compact ? Get(start).Animal + "年" : Get(start).LunarYearText);
+                }
+            }
+            return Get(first).LunarYearText;
         }
 
         // ---- 节气 ----
@@ -193,7 +224,7 @@ namespace ChinaClock
         // ---- 干支 ----
 
         // 干支月以节气为界（寅月从立春起），月干按“五虎遁”由年干推得；
-        // 干支年以立春为界。参考：2026-11-02（立冬前）= 丙午年 戊戌月。
+        // 仅推算月干时以立春分年，日历的干支年和生肖均按农历正月初一切换。
         public static string GanZhiMonthName(DateTime d)
         {
             // 12 节：小寒、立春、惊蛰、清明、立夏、芒种、小暑、立秋、白露、寒露、立冬、大雪
@@ -245,10 +276,8 @@ namespace ChinaClock
             return null;
         }
 
-        private static string LunarFestivalName(DateTime d)
+        private static string LunarFestivalName(DateTime d, int y, int m, bool leap, int day)
         {
-            int y, m, day; bool leap;
-            ToLunar(d, out y, out m, out leap, out day);
             if (leap) return null;
             if (m == 1 && day == 1) return "春节";
             if (m == 1 && day == 7) return "人日";
@@ -262,7 +291,7 @@ namespace ChinaClock
             if (m == 9 && day == 9) return "重阳";
             if (m == 12 && day == 8) return "腊八";
             if (m == 12 && day == 23) return "小年";
-            try { if (d.Date == CnyDate(y + 1).AddDays(-1)) return "除夕"; } catch { } // y+1 超出底层范围（如 2100 年末）时跳过
+            if (m == 12 && day >= 29 && y < 2100 && d.Date == CnyDate(y + 1).AddDays(-1)) return "除夕";
             return null;
         }
 
