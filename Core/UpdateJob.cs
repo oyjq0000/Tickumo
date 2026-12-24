@@ -15,7 +15,8 @@ namespace ChinaClock
     internal sealed class UpdateJob
     {
         internal const string MainFile = "TaskbarChinaClock.exe", Bridge = "ChinaClockMcpBridge.exe";
-        private const string Sample = "mcp-config-sample.json", Manifest = "SHA256SUMS.txt";
+        internal const string Manifest = "SHA256SUMS.txt";
+        private const string Sample = "mcp-config-sample.json";
         private const string Helper = "Apply.exe", Prefix = ".tickumo-update-";
         private static readonly string[] Payload = { MainFile, Bridge, Sample };
 
@@ -49,14 +50,49 @@ namespace ChinaClock
             if (Path.GetFileName(Application.ExecutablePath) != MainFile) throw new IOException();
             CheckDirectory(Application.StartupPath);
             CheckFile(Application.ExecutablePath);
+            InstalledManifest(Application.StartupPath);
             try { BridgePresent(Application.StartupPath); }
             catch (IOException) { throw new InvalidOperationException("桥接程序被占用或只读，请关闭使用它的客户端再试。"); }
+        }
+
+        private static Dictionary<string, string> ParseManifest(byte[] bytes)
+        {
+            var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var line in Encoding.ASCII.GetString(bytes).TrimEnd('\n').Split('\n'))
+            {
+                var m = Regex.Match(line, @"\A([a-f0-9]{64})  ([a-zA-Z0-9.-]+)\r?\z");
+                if (!m.Success || hashes.ContainsKey(m.Groups[2].Value)) throw new InvalidDataException();
+                hashes.Add(m.Groups[2].Value, m.Groups[1].Value);
+            }
+            if (hashes.Count != Payload.Length) throw new InvalidDataException();
+            foreach (var name in Payload) if (!hashes.ContainsKey(name)) throw new InvalidDataException();
+            return hashes;
+        }
+
+        // A portable copy may share a directory with another project's SHA256SUMS.txt.
+        // Only manage an existing Tickumo distribution manifest, never a custom file.
+        private static byte[] InstalledManifest(string root)
+        {
+            string path = Path.Combine(root, Manifest);
+            if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
+                new FileInfo(path).Length > 1024) return null;
+            using (var input = File.OpenRead(path))
+            using (var mem = new MemoryStream())
+            {
+                AppRelease.CopyLimited(input, mem, 1024);
+                byte[] raw = mem.ToArray();
+                try { ParseManifest(raw); }
+                catch (InvalidDataException) { return null; }
+                CheckFile(path);
+                return raw;
+            }
         }
 
         // Validate before writing any executable. Read the exact same locked ZIP that was hashed.
         internal static Dictionary<string, string> Extract(string zipPath, string digest, string dir)
         {
-            var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
+            Dictionary<string, string> hashes;
+            byte[] manifest;
             using (var file = File.OpenRead(zipPath))
             {
                 if (file.Length > AppRelease.MaxZip || AppRelease.Hash(file) != digest) throw new InvalidDataException();
@@ -68,18 +104,15 @@ namespace ChinaClock
                     using (var input = zip.GetEntry(Manifest).Open())
                     {
                         AppRelease.CopyLimited(input, mem, 1024);
-                        foreach (var line in Encoding.ASCII.GetString(mem.ToArray()).TrimEnd('\n').Split('\n'))
-                        {
-                            var m = Regex.Match(line, @"\A([a-f0-9]{64})  ([a-zA-Z0-9.-]+)\r?\z");
-                            if (!m.Success || hashes.ContainsKey(m.Groups[2].Value)) throw new InvalidDataException();
-                            hashes.Add(m.Groups[2].Value, m.Groups[1].Value);
-                        }
+                        manifest = mem.ToArray();
+                        hashes = ParseManifest(manifest);
+                        mem.Position = 0;
+                        hashes.Add(Manifest, AppRelease.Hash(mem));
                     }
-                    if (hashes.Count != 3) throw new InvalidDataException();
                     foreach (string name in Payload)
                     {
                         var entry = zip.GetEntry(name);
-                        if (entry == null || !hashes.ContainsKey(name)) throw new InvalidDataException();
+                        if (entry == null) throw new InvalidDataException();
                         using (Stream input = entry.Open())
                         using (Stream output = name == Sample ? (Stream)new MemoryStream() :
                             File.Open(Path.Combine(dir, name), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
@@ -92,6 +125,8 @@ namespace ChinaClock
                     }
                 }
             }
+            using (var output = new FileStream(Path.Combine(dir, Manifest), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                output.Write(manifest, 0, manifest.Length);
             return hashes;
         }
 
@@ -130,7 +165,8 @@ namespace ChinaClock
                 using (var prepared = new EventWaitHandle(false, EventResetMode.ManualReset, job.Signal))
                 using (var parent = Process.GetCurrentProcess())
                 using (var proc = Start(job.At(Helper), "--apply-update " + parent.Id + " " + release.Tag
-                    + " " + hashes[MainFile] + " " + (BridgePresent(Application.StartupPath) ? hashes[Bridge] : "-")))
+                    + " " + hashes[MainFile] + " " + (BridgePresent(Application.StartupPath) ? hashes[Bridge] : "-")
+                    + " " + hashes[Manifest]))
                 {
                     if (!prepared.WaitOne(10000) || proc.HasExited) throw new IOException();
                 }
@@ -157,7 +193,7 @@ namespace ChinaClock
         {
             CheckDirectory(stage);
             if (!File.Exists(At("discard"))) return;
-            foreach (string name in new[] { MainFile, Bridge, MainFile + ".bak", Bridge + ".bak",
+            foreach (string name in new[] { MainFile, Bridge, Manifest, MainFile + ".bak", Bridge + ".bak", Manifest + ".bak",
                 "package.zip", "commit", Helper, "discard" }) File.Delete(At(name));
             Directory.Delete(stage, false);
         }
@@ -176,9 +212,19 @@ namespace ChinaClock
         }
 
         // Commit the UI last. Backups survive a power loss or an unsuccessful rollback.
-        internal static void ReplacePair(string root, string stage, bool bridge, Func<bool> activate)
+        internal static void ReplaceInstallation(string root, string stage, bool bridge, string manifestHash, Func<bool> activate)
         {
-            var files = bridge ? new[] { Bridge, MainFile } : new[] { MainFile };
+            var files = new List<string>();
+            if (bridge) files.Add(Bridge);
+            if (InstalledManifest(root) != null)
+            {
+                string staged = Path.Combine(stage, Manifest);
+                CheckFile(staged);
+                using (var input = File.OpenRead(staged))
+                    if (input.Length > 1024 || AppRelease.Hash(input) != manifestHash) throw new InvalidDataException();
+                files.Add(Manifest);
+            }
+            files.Add(MainFile);
             foreach (var name in files)
                 if (File.Exists(Path.Combine(stage, name + ".bak"))) throw new IOException();
             try
@@ -190,7 +236,7 @@ namespace ChinaClock
             catch
             {
                 Exception failed = null;
-                for (int i = files.Length - 1; i >= 0; --i)
+                for (int i = files.Count - 1; i >= 0; --i)
                 {
                     string backup = Path.Combine(stage, files[i] + ".bak"), dest = Path.Combine(root, files[i]);
                     if (!File.Exists(backup)) continue;
@@ -229,14 +275,39 @@ namespace ChinaClock
         {
             if (args.Length != 2 || args[0] != "--updated" || !Regex.IsMatch(args[1], @"\A[0-9a-f]{32}\z")) return;
             try { using (var signal = EventWaitHandle.OpenExisting(@"Local\TickumoBoot-" + args[1])) signal.Set(); }
-            catch (WaitHandleCannotBeOpenedException) { }
+            catch (WaitHandleCannotBeOpenedException) { return; }
+
+            // The first upgrade from v1.14 runs its old helper, which only replaces EXEs.
+            // Never delay the startup handshake or trust a download to replace program files.
+            ThreadPool.QueueUserWorkItem(delegate {
+                try { RepairLegacyManifest(Application.StartupPath, AppRelease.InstalledReleaseManifest); }
+                catch (Exception) { } // Keep the previous receipt if the official manifest is unavailable.
+            });
+        }
+
+        internal static void RepairLegacyManifest(string root, Func<string> fetch)
+        {
+            CheckDirectory(root);
+            byte[] original = InstalledManifest(root);
+            if (original == null) return;
+            string mainHash;
+            using (var main = File.OpenRead(Path.Combine(root, MainFile))) mainHash = AppRelease.Hash(main);
+            if (ParseManifest(original)[MainFile] == mainHash) return;
+            string body = fetch();
+            var hashes = ParseManifest(Encoding.ASCII.GetBytes(body));
+            if (hashes[MainFile] != mainHash) throw new InvalidDataException();
+            string bridge = Path.Combine(root, Bridge);
+            if (File.Exists(bridge))
+                using (var input = File.OpenRead(bridge))
+                    if (AppRelease.Hash(input) != hashes[Bridge]) throw new InvalidDataException();
+            LocalDataFile.Replace(Path.Combine(root, Manifest), body, original);
         }
 
         internal static void RunHelper(string[] args)
         {
             string stage = Application.StartupPath;
             int pid;
-            if (args.Length != 5 || !int.TryParse(args[1], out pid) ||
+            if (args.Length != 6 || !int.TryParse(args[1], out pid) ||
                 Path.GetFileName(Application.ExecutablePath) != Helper ||
                 !Regex.IsMatch(Path.GetFileName(stage), @"\A\.tickumo-update-[0-9a-f]{32}\z")) return;
             var job = new UpdateJob(stage);
@@ -264,12 +335,13 @@ namespace ChinaClock
                 if (BridgePresent(root) != bridge) throw new IOException();
                 VerifyCandidate(job.At(MainFile), args[2], args[3]);
                 if (bridge) VerifyCandidate(job.At(Bridge), args[2], args[4]);
-                ReplacePair(root, stage, bridge, delegate { return Activate(main); });
+                ReplaceInstallation(root, stage, bridge, args[5], delegate { return Activate(main); });
                 job.Discard();
             }
             catch (Exception)
             {
-                if (File.Exists(job.At(MainFile + ".bak")) || File.Exists(job.At(Bridge + ".bak")))
+                if (File.Exists(job.At(MainFile + ".bak")) || File.Exists(job.At(Bridge + ".bak")) ||
+                    File.Exists(job.At(Manifest + ".bak")))
                 {
                     MessageBox.Show("程序文件还原未完成，已保留备份。请先退出刻豆，再从以下目录恢复 .bak 文件。\n" + stage, Brand.DisplayName);
                     return;
@@ -277,7 +349,7 @@ namespace ChinaClock
                 job.Discard();
                 try { using (Start(main, "--settings:8")) { } }
                 catch (Exception) { }
-                MessageBox.Show("更新未完成，旧版程序已保留。请从「关于」打开发布页手动下载。", Brand.DisplayName);
+                MessageBox.Show("更新未完成，旧版程序已保留。请在更新弹窗的「更多」中打开发布页手动下载。", Brand.DisplayName);
             }
         }
     }

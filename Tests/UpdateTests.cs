@@ -100,7 +100,11 @@ namespace ChinaClock
             string digest = Package(zip, false, false);
             check("ZIP 摘要错误时不释放文件", Reject(delegate { UpdateJob.Extract(zip, hash, dir); })
                 && !File.Exists(Path.Combine(dir, UpdateJob.MainFile)), "");
-            check("合法安装包只提取两个应用文件", UpdateJob.Extract(zip, digest, dir).Count == 3 &&
+            var extracted = UpdateJob.Extract(zip, digest, dir);
+            byte[] receipt = File.ReadAllBytes(Path.Combine(dir, UpdateJob.Manifest));
+            check("合法安装包暂存两个程序和原始校验清单，配置示例只做校验",
+                extracted[UpdateJob.Manifest] == Hash(receipt) &&
+                Encoding.ASCII.GetString(receipt) == Receipt(UpdateJob.MainFile, UpdateJob.Bridge) &&
                 File.Exists(Path.Combine(dir, UpdateJob.Bridge)) && !File.Exists(Path.Combine(dir, "mcp-config-sample.json")), "");
             string bad = Directory.CreateDirectory(Path.Combine(dir, "bad")).FullName;
             digest = Package(zip, true, false);
@@ -109,10 +113,15 @@ namespace ChinaClock
             check("拒绝额外路径和目录穿越", Reject(delegate { UpdateJob.Extract(zip, digest, bad); }) &&
                 !File.Exists(Path.Combine(dir, "injected")), "");
             check("MCP 被占用时停止", Locked(dir), "");
-            check("激活成功后保留成对备份", Swap(dir, true, true, false), "");
-            check("主程序替换失败恢复已替换的 MCP", Swap(dir, true, true, true), "");
-            check("启动未就绪时两文件回滚", Swap(dir, true, false, false), "");
+            check("激活前清单同步就位，保留主程序、桥接程序和清单的备份", Swap(dir, true, true, false), "");
+            check("主程序替换失败恢复已替换的 MCP 和清单", Swap(dir, true, true, true), "");
+            check("启动未就绪时程序与校验清单一起回滚", Swap(dir, true, false, false), "");
             check("单程序更新不添加 MCP", Swap(dir, false, true, false), "");
+            check("未安装校验清单的便携版不新增清单", Swap(dir, false, true, false, null), "");
+            check("保留共享目录里不属于刻豆的清单", Swap(dir, true, true, false, "custom"), "");
+            check("暂存清单被改动时不替换任何程序", Swap(dir, true, true, false, "tampered"), "");
+            check("清单被占用时恢复桥接程序且不启动新版", Swap(dir, true, true, false, "locked"), "");
+            CheckLegacyRepair(dir, check);
         }
 
         private static void Write(ZipArchive archive, string name, byte[] data)
@@ -145,7 +154,42 @@ namespace ChinaClock
                 return Reject(delegate { UpdateJob.BridgePresent(path); });
         }
 
-        private static bool Swap(string dir, bool bridge, bool ready, bool failMain)
+        private static string Receipt(string main, string bridge)
+        {
+            const string sample = "mcp-config-sample.json";
+            return Hash(Encoding.ASCII.GetBytes(main)) + "  " + UpdateJob.MainFile + "\n" +
+                Hash(Encoding.ASCII.GetBytes(bridge)) + "  " + UpdateJob.Bridge + "\n" +
+                Hash(Encoding.ASCII.GetBytes(sample)) + "  " + sample + "\n";
+        }
+
+        private static void CheckLegacyRepair(string dir, Action<string, bool, string> check)
+        {
+            string root = Directory.CreateDirectory(Path.Combine(dir, "legacy")).FullName;
+            string manifest = Path.Combine(root, UpdateJob.Manifest);
+            string old = Receipt("old", "old"), next = Receipt("new", "new");
+            File.WriteAllText(Path.Combine(root, UpdateJob.MainFile), "new");
+            File.WriteAllText(Path.Combine(root, UpdateJob.Bridge), "new");
+            File.WriteAllText(manifest, old);
+            check("旧更新器补清单时拒绝不匹配的主程序或桥接摘要",
+                Reject(delegate { UpdateJob.RepairLegacyManifest(root, () => Receipt("bad", "new")); }) &&
+                Reject(delegate { UpdateJob.RepairLegacyManifest(root, () => Receipt("new", "bad")); }) &&
+                File.ReadAllText(manifest) == old, "");
+            check("补清单遇到网络错误时保留旧文件",
+                Reject(delegate { UpdateJob.RepairLegacyManifest(root, delegate { throw new IOException(); }); }) &&
+                File.ReadAllText(manifest) == old, "");
+            int requests = 0;
+            Func<string> fetch = delegate { requests++; return next; };
+            UpdateJob.RepairLegacyManifest(root, fetch);
+            UpdateJob.RepairLegacyManifest(root, fetch);
+            check("从旧更新器升级后补齐正式清单，已同步时不重复联网",
+                requests == 1 && File.ReadAllText(manifest) == next, "");
+            File.WriteAllText(manifest, old);
+            check("补清单期间发生外部修改时不覆盖", Reject(delegate {
+                UpdateJob.RepairLegacyManifest(root, delegate { File.WriteAllText(manifest, "edited"); return next; });
+            }) && File.ReadAllText(manifest) == "edited", "");
+        }
+
+        private static bool Swap(string dir, bool bridge, bool ready, bool failMain, string mode = "installed")
         {
             string root = Directory.CreateDirectory(Path.Combine(dir, Guid.NewGuid().ToString("N"))).FullName;
             string stage = Directory.CreateDirectory(Path.Combine(root, "stage")).FullName;
@@ -155,12 +199,29 @@ namespace ChinaClock
             File.WriteAllText(Path.Combine(stage, UpdateJob.MainFile), "new");
             File.WriteAllText(Path.Combine(stage, UpdateJob.Bridge), "new");
             File.WriteAllText(Path.Combine(root, "agenda.txt"), "untouched");
+            string manifest = Path.Combine(root, UpdateJob.Manifest);
+            string sample = Path.Combine(root, "mcp-config-sample.json");
+            File.WriteAllText(sample, "user settings");
+            string old = mode == "custom" ? "other project's checksums" : Receipt("old", "old");
+            string next = Receipt("new", "new");
+            if (mode != null) File.WriteAllText(manifest, old);
+            File.WriteAllText(Path.Combine(stage, UpdateJob.Manifest), mode == "tampered" ? old : next);
+            string digest = Hash(Encoding.ASCII.GetBytes(next));
+            bool manage = mode != null && mode != "custom";
             bool started = false, failed;
-            using (failMain ? File.OpenRead(main) : null)
-                failed = Reject(delegate { UpdateJob.ReplacePair(root, stage, bridge, delegate { started = true; return ready; }); });
+            using (failMain ? File.OpenRead(main) : mode == "locked" ? File.OpenRead(manifest) : null)
+                failed = Reject(delegate { UpdateJob.ReplaceInstallation(root, stage, bridge, digest, delegate {
+                    started = true;
+                    if (manage && File.ReadAllText(manifest) != next) throw new Exception("Stale manifest during activation");
+                    return ready;
+                }); });
             string expected = failed ? "old" : "new";
-            return failed == (failMain || !ready) && started == !failMain && File.ReadAllText(main) == expected &&
+            bool blocked = failMain || mode == "tampered" || mode == "locked";
+            return failed == (blocked || !ready) && started == !blocked && File.ReadAllText(main) == expected &&
                 (bridge ? File.ReadAllText(mcp) == expected : !File.Exists(mcp)) &&
+                (mode == null ? !File.Exists(manifest) : File.ReadAllText(manifest) == (failed || !manage ? old : next)) &&
+                (failed || !manage || File.ReadAllText(Path.Combine(stage, UpdateJob.Manifest + ".bak")) == old) &&
+                File.ReadAllText(sample) == "user settings" &&
                 (failed || (File.ReadAllText(Path.Combine(stage, UpdateJob.MainFile + ".bak")) == "old" &&
                 (!bridge || File.ReadAllText(Path.Combine(stage, UpdateJob.Bridge + ".bak")) == "old"))) &&
                 File.ReadAllText(Path.Combine(root, "agenda.txt")) == "untouched";

@@ -159,6 +159,11 @@ namespace ChinaClock
 
         internal static AppRelease Latest() { return Parse(FetchText(Feed, 1024 * 1024)); }
 
+        internal static string InstalledReleaseManifest()
+        {
+            return FetchText(Repo + "/releases/download/v" + BuildVersion.Number + "/" + UpdateJob.Manifest, 1024);
+        }
+
         internal static string Hash(Stream input)
         {
             using (var sha = SHA256.Create())
