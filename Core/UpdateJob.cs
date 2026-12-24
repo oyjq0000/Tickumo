@@ -1,0 +1,284 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Security.Principal;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace ChinaClock
+{
+    // Only fixed names, on the same volume. No paths are taken from the feed or command line.
+    internal sealed class UpdateJob
+    {
+        internal const string MainFile = "TaskbarChinaClock.exe", Bridge = "ChinaClockMcpBridge.exe";
+        private const string Sample = "mcp-config-sample.json", Manifest = "SHA256SUMS.txt";
+        private const string Helper = "Apply.exe", Prefix = ".tickumo-update-";
+        private static readonly string[] Payload = { MainFile, Bridge, Sample };
+
+        internal static void CheckDirectory(string dir)
+        {
+            if (dir.StartsWith(@"\\", StringComparison.Ordinal)) throw new IOException();
+            for (var current = new DirectoryInfo(dir); current != null; current = current.Parent)
+                if ((current.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException();
+            if (new DriveInfo(Path.GetPathRoot(dir)).DriveType != DriveType.Fixed) throw new IOException();
+        }
+
+        private static void CheckFile(string path)
+        {
+            if ((File.GetAttributes(path) & (FileAttributes.ReadOnly | FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                throw new IOException();
+        }
+
+        internal static bool BridgePresent(string root)
+        {
+            string path = Path.Combine(root, Bridge);
+            try { CheckFile(path); }
+            catch (FileNotFoundException) { return false; }
+            using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) return true;
+        }
+
+        internal static void Preflight()
+        {
+            using (var user = WindowsIdentity.GetCurrent())
+                if (new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator))
+                    throw new InvalidOperationException("请用普通用户启动刻豆后再更新。");
+            if (Path.GetFileName(Application.ExecutablePath) != MainFile) throw new IOException();
+            CheckDirectory(Application.StartupPath);
+            CheckFile(Application.ExecutablePath);
+            try { BridgePresent(Application.StartupPath); }
+            catch (IOException) { throw new InvalidOperationException("桥接程序被占用或只读，请关闭使用它的客户端再试。"); }
+        }
+
+        // Validate before writing any executable. Read the exact same locked ZIP that was hashed.
+        internal static Dictionary<string, string> Extract(string zipPath, string digest, string dir)
+        {
+            var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
+            using (var file = File.OpenRead(zipPath))
+            {
+                if (file.Length > AppRelease.MaxZip || AppRelease.Hash(file) != digest) throw new InvalidDataException();
+                file.Position = 0;
+                using (var zip = new ZipArchive(file, ZipArchiveMode.Read))
+                {
+                    if (zip.Entries.Count != 4 || zip.GetEntry(Manifest) == null) throw new InvalidDataException();
+                    using (var mem = new MemoryStream())
+                    using (var input = zip.GetEntry(Manifest).Open())
+                    {
+                        AppRelease.CopyLimited(input, mem, 1024);
+                        foreach (var line in Encoding.ASCII.GetString(mem.ToArray()).TrimEnd('\n').Split('\n'))
+                        {
+                            var m = Regex.Match(line, @"\A([a-f0-9]{64})  ([a-zA-Z0-9.-]+)\r?\z");
+                            if (!m.Success || hashes.ContainsKey(m.Groups[2].Value)) throw new InvalidDataException();
+                            hashes.Add(m.Groups[2].Value, m.Groups[1].Value);
+                        }
+                    }
+                    if (hashes.Count != 3) throw new InvalidDataException();
+                    foreach (string name in Payload)
+                    {
+                        var entry = zip.GetEntry(name);
+                        if (entry == null || !hashes.ContainsKey(name)) throw new InvalidDataException();
+                        using (Stream input = entry.Open())
+                        using (Stream output = name == Sample ? (Stream)new MemoryStream() :
+                            File.Open(Path.Combine(dir, name), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+                        {
+                            AppRelease.CopyLimited(input, output, name == Sample ? 65536 : 96 * 1024 * 1024);
+                            if (output.Length == 0 || output.Length != entry.Length) throw new InvalidDataException();
+                            output.Position = 0;
+                            if (AppRelease.Hash(output) != hashes[name]) throw new InvalidDataException();
+                        }
+                    }
+                }
+            }
+            return hashes;
+        }
+
+        internal static void VerifyCandidate(string path, string tag, string digest)
+        {
+            CheckFile(path);
+            using (var file = File.OpenRead(path))
+            {
+                var version = FileVersionInfo.GetVersionInfo(path);
+                if (AppRelease.Hash(file) != digest || version.ProductVersion != tag.Substring(1) ||
+                    version.FileVersion != AppRelease.ParseTag(tag).ToString()) throw new InvalidDataException();
+            }
+        }
+
+        private readonly string stage;
+        private UpdateJob(string stage) { this.stage = stage; }
+        private string At(string name) { return Path.Combine(stage, name); }
+        private string Signal { get { return @"Local\" + Path.GetFileName(stage); } }
+
+        internal static UpdateJob Prepare(AppRelease release)
+        {
+            Preflight();
+            string stage = Path.Combine(Application.StartupPath, Prefix + Guid.NewGuid().ToString("N"));
+            if (Directory.Exists(stage)) throw new IOException();
+            Directory.CreateDirectory(stage);
+            var job = new UpdateJob(stage);
+            try
+            {
+                CheckDirectory(stage);
+                release.Download(job.At("package.zip"));
+                var hashes = Extract(job.At("package.zip"), release.Digest, stage);
+                File.Delete(job.At("package.zip"));
+                foreach (var name in new[] { MainFile, Bridge }) VerifyCandidate(job.At(name), release.Tag, hashes[name]);
+                Preflight();
+                File.Copy(Application.ExecutablePath, job.At(Helper));
+                using (var prepared = new EventWaitHandle(false, EventResetMode.ManualReset, job.Signal))
+                using (var parent = Process.GetCurrentProcess())
+                using (var proc = Start(job.At(Helper), "--apply-update " + parent.Id + " " + release.Tag
+                    + " " + hashes[MainFile] + " " + (BridgePresent(Application.StartupPath) ? hashes[Bridge] : "-")))
+                {
+                    if (!prepared.WaitOne(10000) || proc.HasExited) throw new IOException();
+                }
+                return job;
+            }
+            catch { job.Discard(); throw; }
+        }
+
+        private static Process Start(string path, string args)
+        {
+            return Process.Start(new ProcessStartInfo(path, args) {
+                UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path)
+            });
+        }
+
+        internal void Commit() { File.WriteAllText(At("commit"), "ok"); }
+        internal void Discard()
+        {
+            try { File.WriteAllText(At("discard"), "ok"); Clean(); }
+            catch (Exception) { } // Cleanup can wait until the helper releases its image.
+        }
+
+        private void Clean()
+        {
+            CheckDirectory(stage);
+            if (!File.Exists(At("discard"))) return;
+            foreach (string name in new[] { MainFile, Bridge, MainFile + ".bak", Bridge + ".bak",
+                "package.zip", "commit", Helper, "discard" }) File.Delete(At(name));
+            Directory.Delete(stage, false);
+        }
+
+        internal static void CleanCompleted()
+        {
+            try
+            {
+                foreach (string path in Directory.GetDirectories(Application.StartupPath, Prefix + "*"))
+                {
+                    if (!Regex.IsMatch(Path.GetFileName(path), @"\A\.tickumo-update-[0-9a-f]{32}\z")) continue;
+                    try { new UpdateJob(path).Clean(); } catch (Exception) { }
+                }
+            }
+            catch (Exception) { }
+        }
+
+        // Commit the UI last. Backups survive a power loss or an unsuccessful rollback.
+        internal static void ReplacePair(string root, string stage, bool bridge, Func<bool> activate)
+        {
+            var files = bridge ? new[] { Bridge, MainFile } : new[] { MainFile };
+            foreach (var name in files)
+                if (File.Exists(Path.Combine(stage, name + ".bak"))) throw new IOException();
+            try
+            {
+                foreach (var name in files)
+                    File.Replace(Path.Combine(stage, name), Path.Combine(root, name), Path.Combine(stage, name + ".bak"));
+                if (!activate()) throw new IOException("新版未正常启动");
+            }
+            catch
+            {
+                Exception failed = null;
+                for (int i = files.Length - 1; i >= 0; --i)
+                {
+                    string backup = Path.Combine(stage, files[i] + ".bak"), dest = Path.Combine(root, files[i]);
+                    if (!File.Exists(backup)) continue;
+                    try
+                    {
+                        if (File.Exists(dest)) File.Replace(backup, dest, null);
+                        else File.Move(backup, dest);
+                    }
+                    catch (Exception ex) { failed = ex; }
+                }
+                if (failed != null) throw new InvalidOperationException("无法恢复旧文件", failed);
+                throw;
+            }
+        }
+
+        private static bool Activate(string main)
+        {
+            string nonce = Guid.NewGuid().ToString("N");
+            using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\TickumoBoot-" + nonce))
+            using (var process = Start(main, "--updated " + nonce))
+            {
+                for (int i = 0; i < 300; ++i)
+                {
+                    if (ready.WaitOne(100)) return true;
+                    if (process.HasExited) return false;
+                }
+                // Only the candidate we started, before its startup handshake. Never a bridge or editor.
+                if (ready.WaitOne(0)) return true;
+                if (!process.HasExited) process.Kill();
+                process.WaitForExit(5000);
+                return false;
+            }
+        }
+
+        internal static void Ready(string[] args)
+        {
+            if (args.Length != 2 || args[0] != "--updated" || !Regex.IsMatch(args[1], @"\A[0-9a-f]{32}\z")) return;
+            try { using (var signal = EventWaitHandle.OpenExisting(@"Local\TickumoBoot-" + args[1])) signal.Set(); }
+            catch (WaitHandleCannotBeOpenedException) { }
+        }
+
+        internal static void RunHelper(string[] args)
+        {
+            string stage = Application.StartupPath;
+            int pid;
+            if (args.Length != 5 || !int.TryParse(args[1], out pid) ||
+                Path.GetFileName(Application.ExecutablePath) != Helper ||
+                !Regex.IsMatch(Path.GetFileName(stage), @"\A\.tickumo-update-[0-9a-f]{32}\z")) return;
+            var job = new UpdateJob(stage);
+            string root = Directory.GetParent(stage).FullName;
+            string main = Path.Combine(root, MainFile);
+            bool bridge = args[4] != "-";
+            try
+            {
+                CheckDirectory(stage);
+                if (!new AppRelease(args[2], null).NewerThan(BuildVersion.Label)) return;
+                using (var parent = Process.GetProcessById(pid))
+                {
+                    if (!string.Equals(parent.MainModule.FileName, main, StringComparison.OrdinalIgnoreCase)) return;
+                    using (var ready = EventWaitHandle.OpenExisting(job.Signal)) ready.Set();
+                    while (!parent.WaitForExit(250))
+                        if (File.Exists(job.At("discard"))) return;
+                }
+                if (!File.Exists(job.At("commit")) || File.Exists(job.At("discard"))) return;
+            }
+            catch (Exception) { return; }
+
+            try
+            {
+                CheckFile(main);
+                if (BridgePresent(root) != bridge) throw new IOException();
+                VerifyCandidate(job.At(MainFile), args[2], args[3]);
+                if (bridge) VerifyCandidate(job.At(Bridge), args[2], args[4]);
+                ReplacePair(root, stage, bridge, delegate { return Activate(main); });
+                job.Discard();
+            }
+            catch (Exception)
+            {
+                if (File.Exists(job.At(MainFile + ".bak")) || File.Exists(job.At(Bridge + ".bak")))
+                {
+                    MessageBox.Show("程序文件还原未完成，已保留备份。请先退出刻豆，再从以下目录恢复 .bak 文件。\n" + stage, Brand.DisplayName);
+                    return;
+                }
+                job.Discard();
+                try { using (Start(main, "--settings:8")) { } }
+                catch (Exception) { }
+                MessageBox.Show("更新未完成，旧版程序已保留。请从「关于」打开发布页手动下载。", Brand.DisplayName);
+            }
+        }
+    }
+}

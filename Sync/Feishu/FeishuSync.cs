@@ -53,6 +53,7 @@ namespace ChinaClock
 
         private static DateTime _lastPoll = DateTime.MinValue;
         private static volatile bool _busy;
+        internal static bool InProgress { get { return _busy; } }
         private static DateTime _pushDue = DateTime.MinValue;   // 编辑后尽快推送
         private static DateTime _lastErrNotify = DateTime.MinValue; // 同一错误 30 分钟内只弹一次
         private static string _lastErrText = "";

@@ -1,7 +1,8 @@
 # Compile both standalone executables with the Windows .NET Framework compiler.
 param(
     [string]$OutputDirectory = '',
-    [string]$IconPath = ''
+    [string]$IconPath = '',
+    [string]$ReleaseTag = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,18 +20,47 @@ if (-not (Test-Path -LiteralPath $csc)) {
     throw ('The .NET Framework compiler was not found: ' + $csc)
 }
 
+# Local and branch builds carry a preview suffix. Only a matching release tag
+# produces stable binaries, and both applications compile the same attributes.
+$number = [IO.File]::ReadAllText((Join-Path $repoRoot 'VERSION')).Trim()
+if ($number -cnotmatch '^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})(\.[1-9][0-9]{0,3})?$') { throw 'Invalid VERSION.' }
+if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -clike 'v*') {
+    if ($ReleaseTag -and $ReleaseTag -cne $env:GITHUB_REF_NAME) { throw 'Conflicting release tags.' }
+    $ReleaseTag = $env:GITHUB_REF_NAME
+}
+if ($ReleaseTag -and $ReleaseTag -cne ('v' + $number)) { throw 'Release tag does not match VERSION.' }
+$fileVersion = if ($number.Split('.').Length -eq 2) { "$number.0.0" } else { "$number.0" }
+$label = if ($ReleaseTag) { $number } else { "$number-preview" }
+$commit = 'local'
+if ((Test-Path -LiteralPath (Join-Path $repoRoot '.git')) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+    $sha = git -C $repoRoot rev-parse --short=10 HEAD
+    if ($sha -cmatch '^[0-9a-f]{10,40}$') { $commit = $sha }
+}
+$versionSource = Join-Path $output 'BuildVersion.g.cs'
+[IO.File]::WriteAllText($versionSource, @"
+using System.Reflection;
+[assembly: AssemblyVersion("$fileVersion")]
+[assembly: AssemblyFileVersion("$fileVersion")]
+[assembly: AssemblyInformationalVersion("$label")]
+internal static class BuildVersion {
+    public const string Label = "$label";
+    public const string Number = "$number";
+    public const string Commit = "$commit";
+}
+"@)
+
 $gac = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL'
-$references = @('System.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Xml.Linq.dll')
+$references = @('System.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Xml.Linq.dll', 'System.IO.Compression.dll')
 foreach ($assembly in @('UIAutomationClient', 'UIAutomationTypes', 'WindowsBase')) {
     $references += Join-Path $gac "$assembly\v4.0_4.0.0.0__31bf3856ad364e35\$assembly.dll"
 }
 
-$mainSources = @()
+$mainSources = @($versionSource)
 foreach ($directory in @('Core', 'Calendar', 'Agenda', 'Sync', 'Quota', 'UI', 'Taskbar', 'Interop', 'Tests', 'Shared')) {
     $mainSources += @(Get-ChildItem -LiteralPath (Join-Path $repoRoot $directory) -Filter '*.cs' -Recurse -File |
         Sort-Object FullName | ForEach-Object { $_.FullName })
 }
-$sharedSources = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'Shared') -Filter '*.cs' -File |
+$sharedSources = @($versionSource) + @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'Shared') -Filter '*.cs' -File |
     Sort-Object FullName | ForEach-Object { $_.FullName })
 
 $mainExe = Join-Path $output 'TaskbarChinaClock.exe'

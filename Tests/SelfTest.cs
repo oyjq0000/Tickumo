@@ -1273,6 +1273,7 @@ namespace ChinaClock
             {
                 Check(lines, ref fails, name, passed, detail);
             };
+            UpdateTests.Run(report);
             FileAuditTests.Run(report);
             IcsTests.Run(report);
             UiAuditTests.Run(report);

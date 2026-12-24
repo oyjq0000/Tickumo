@@ -37,6 +37,7 @@ namespace ChinaClock
         private static void Main(string[] args)
         {
             string[] a = args ?? new string[0];
+            if (a.Length > 0 && a[0] == "--apply-update") { UpdateJob.RunHelper(a); return; }
             if (Array.IndexOf(a, "--selftest") >= 0)
             {
                 RunSelfTest();
@@ -122,13 +123,13 @@ namespace ChinaClock
             }
             bool openPanel = Array.IndexOf(a, "--show-panel") >= 0;
             bool quotaDemo = Array.IndexOf(a, "--quota-demo") >= 0;
-            int openSettings = Array.IndexOf(a, "--settings") >= 0 ? 0 : -1; // Z5：--settings 或 --settings:N 直开设置窗（-1=不开；N=页号 0..7）
+            int openSettings = Array.IndexOf(a, "--settings") >= 0 ? 0 : -1; // Z5：--settings 或 --settings:N 直开设置窗（-1=不开；N=页号 0..7，8 打开更新弹窗）
             foreach (string x in a)
                 if (x.StartsWith("--settings:", StringComparison.OrdinalIgnoreCase))
                 {
                     int pg;
                     if (int.TryParse(x.Substring("--settings:".Length).Trim(), out pg)
-                        && pg >= 0 && pg <= 7) openSettings = pg; // 7 桌面组件
+                        && pg >= 0 && pg <= SettingsForm.UpdateShortcut) openSettings = pg;
                 }
             bool agendaDemo = Array.IndexOf(a, "--agenda-demo") >= 0;
             bool listDemo = Array.IndexOf(a, "--list-demo") >= 0;
@@ -172,7 +173,12 @@ namespace ChinaClock
                         if (welcome.EnableAutoStart) ClockForm.SetAutoStart(true);
                     }
                 }
-                Application.Run(new ClockForm(openPanel, openSettings, agendaDemo, listDemo, pickerDemo, dayDemo, feishuDemo, feishuDemoMore, quotaDemo)); // Z5：openSettings 现为页号（-1=不开）
+                var clock = new ClockForm(openPanel, openSettings, agendaDemo, listDemo, pickerDemo, dayDemo, feishuDemo, feishuDemoMore, quotaDemo);
+                clock.CheckForUpdates = !quotaDemo && !agendaDemo && !listDemo && !pickerDemo && !dayDemo &&
+                    !feishuDemo && !feishuDemoMore && !TaskbarLayout.PretendDock.HasValue;
+                if (clock.CheckForUpdates) System.Threading.ThreadPool.QueueUserWorkItem(delegate { UpdateJob.CleanCompleted(); });
+                clock.Shown += delegate { clock.BeginInvoke((MethodInvoker)delegate { UpdateJob.Ready(a); }); };
+                Application.Run(clock);
             }
         }
 

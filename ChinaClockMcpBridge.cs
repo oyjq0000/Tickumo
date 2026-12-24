@@ -26,7 +26,7 @@ using System.Text.RegularExpressions;
 internal static class Program
 {
     private const string ServerName = "china-clock-agenda";
-    private const string ServerVersion = "0.1.0";
+    private const string ServerVersion = BuildVersion.Label;
     // 支持的协议版本：客户端请求已知版本则原样回，否则用最新已知（官方兼容规则）
     private static readonly string[] KnownProtocolVersions = { "2024-11-05", "2025-03-26", "2025-06-18" };
     private static readonly string LatestProtocolVersion = "2025-06-18";

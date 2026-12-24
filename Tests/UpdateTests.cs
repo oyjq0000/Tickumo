@@ -1,0 +1,169 @@
+using System;
+using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+using System.Text;
+
+namespace ChinaClock
+{
+    internal static class UpdateTests
+    {
+        private static bool Reject(Action action)
+        {
+            try { action(); return false; }
+            catch (InvalidDataException) { return true; }
+            catch (IOException) { return true; }
+            catch (UnauthorizedAccessException) { return true; }
+        }
+
+        private static string Hash(byte[] bytes)
+        {
+            using (var s = new MemoryStream(bytes)) return AppRelease.Hash(s);
+        }
+
+        internal static void Run(Action<string, bool, string> check)
+        {
+            var v = new AppRelease("v1.14", null);
+            check("版本按数字比较，正式版可替换同号预览版", v.NewerThan("1.9") && v.NewerThan("1.14-preview")
+                && !v.NewerThan("1.14") && !v.NewerThan("1.14.1") && !v.NewerThan("2.0-preview")
+                && new AppRelease("v1.14.1", null).NewerThan("1.14"), "");
+            var patch = new AppRelease("v1.14.1", null);
+            check("修复版可替换同号预览版，不覆盖更新的修复版或功能版", patch.NewerThan("1.14.1-preview") &&
+                !patch.NewerThan("1.14.1") && !patch.NewerThan("1.14.2") && !patch.NewerThan("1.15-preview") &&
+                !v.NewerThan("1.14.1-preview"), "");
+            check("第三位按数字排序，跨功能版本时从两段版本号开始",
+                new AppRelease("v1.14.10", null).NewerThan("1.14.9") &&
+                !new AppRelease("v1.14.9", null).NewerThan("1.14.10") &&
+                new AppRelease("v1.15", null).NewerThan("1.14.10") &&
+                AppRelease.ParseTag("v1.14.10") == new Version(1, 14, 10, 0), "");
+            check("省略零修复位，拒绝重复版本写法及四段发布号", AppRelease.ParseTag("v1.14.0") == null &&
+                AppRelease.ParseTag("v1.14.01") == null && AppRelease.ParseTag("v1.14.1.0") == null, "");
+            check("拒绝带路径、预发布或异常版本号", AppRelease.ParseTag("v01.2") == null &&
+                AppRelease.ParseTag("v1.5-beta") == null && AppRelease.ParseTag("v1.1/../x") == null &&
+                AppRelease.ParseTag("v1.2\n") == null && AppRelease.ParseTag("v99999.3") == null, "");
+            check("两个版本属性可核对", Assembly.GetExecutingAssembly().GetName().Version ==
+                AppRelease.ParseTag("v" + BuildVersion.Number) &&
+                System.Diagnostics.FileVersionInfo.GetVersionInfo(Assembly.GetExecutingAssembly().Location).ProductVersion == BuildVersion.Label, "");
+            string hash = new string('a', 64);
+            string feed = "{\"tag_name\":\"v1.14\",\"draft\":false,\"prerelease\":false,\"html_url\":\"" + v.Notes +
+                "\",\"assets\":[{\"name\":\"" + v.FileName + "\",\"digest\":\"sha256:" + hash +
+                "\",\"browser_download_url\":\"" + v.Package + "\"},{\"name\":\"" + v.FileName +
+                ".sha256\",\"browser_download_url\":\"" + v.Package + ".sha256\"}]}";
+            var release = AppRelease.Parse(feed);
+            string log = "## 刻豆 · Tickumo v1.14\n\n### 改进\n- **更流畅**，支持 [快捷键](https://example.org/)\n" +
+                "### 升级\n手动解压\n### 修复\n- 修复闪烁\n**Full Changelog**: https://example.org/compare";
+            string withNotes = feed.Insert(1, "\"body\":" + Json.Encode(log) + ",");
+            var notes = AppRelease.Parse(withNotes);
+            check("弹窗直接显示纯文本更新日志，略去重复标题和手动步骤", notes.Digest == hash &&
+                notes.ChangeLog == "改进\r\n\r\n•  更流畅，支持 快捷键\r\n\r\n修复\r\n\r\n•  修复闪烁" &&
+                AppRelease.Parse(withNotes.Replace(hash, "1234")).ChangeLog == notes.ChangeLog, "");
+            check("无日志时仍可检查，超长日志有边界", release.ChangeLog == "" &&
+                AppRelease.Parse(feed.Insert(1, "\"body\":null,")).ChangeLog == "" &&
+                AppRelease.Parse(feed.Insert(1, "\"body\":\"" + new string('a', 20000) + "\",")).ChangeLog.Length < 16100, "");
+            check("固定发布资产及摘要", release.Digest == hash && AppRelease.Parse(feed.Replace(hash, "1234")).Digest == null &&
+                AppRelease.Parse(feed.Replace(v.Package, "https://example.org/pkg")).Digest == null &&
+                AppRelease.Parse(feed.Replace(".sha256", ".txt")).Digest == null, "");
+            check("排除草稿、预发布及其他仓库", Reject(delegate { AppRelease.Parse(feed.Replace("false", "true")); }) &&
+                Reject(delegate { AppRelease.Parse(feed.Replace("oyjq0000", "other")); }) &&
+                Reject(delegate { AppRelease.Parse("{}"); }), "");
+            check("不跨域下载或降级到 HTTP", AppRelease.AllowedAssetRedirect(new Uri("https://release-assets.githubusercontent.com/asset")) &&
+                !AppRelease.AllowedAssetRedirect(new Uri("http://release-assets.githubusercontent.com/asset")) &&
+                !AppRelease.AllowedAssetRedirect(new Uri("https://release-assets.githubusercontent.com.example.org/asset")) &&
+                !AppRelease.AllowedAssetRedirect(new Uri("https://example.org@objects.githubusercontent.com/asset")), "");
+            release.CheckSidecar(hash + "  " + release.FileName + "\n");
+            check("拒绝同名错误哈希及错误文件名", Reject(delegate { release.CheckSidecar(hash + "  wrong.zip"); }) &&
+                Reject(delegate { release.CheckSidecar(new string('b', 64) + "  " + release.FileName); }), "");
+            check("限制响应大小", Reject(delegate { AppRelease.CopyLimited(new MemoryStream(new byte[20]), Stream.Null, 10); }), "");
+
+            string dir = Path.Combine(AgendaStore.DataDir, "update-tests");
+            Directory.CreateDirectory(dir);
+            string path = Path.Combine(dir, "preferences.json");
+            var state = new UpdateState(path);
+            long now = DateTime.UtcNow.Ticks;
+            check("首次允许检查", state.Due(now), "");
+            state.CheckedAt = now;
+            state.Known = "v99.1";
+            state.Later = state.Known;
+            state.RemindAt = now + TimeSpan.TicksPerDay;
+            check("跨进程记录检查时间", state.Save(), "");
+            state = new UpdateState(path);
+            check("静默检查和稍后提醒均等待一天", !state.Due(now + 1) && state.Due(state.RemindAt)
+                && !state.Notify(now) && state.Notify(state.RemindAt), "");
+            state.Automatic = false;
+            state.Skipped = "v99.1";
+            state.Save();
+            state = new UpdateState(path);
+            bool skip = !state.Notify(state.RemindAt);
+            state.Known = "v99.2";
+            check("关闭自动检查，跳过只针对指定版本", skip && !state.Due(state.RemindAt) && state.Notify(now), "");
+            string zip = Path.Combine(dir, "payload.zip");
+            string digest = Package(zip, false, false);
+            check("ZIP 摘要错误时不释放文件", Reject(delegate { UpdateJob.Extract(zip, hash, dir); })
+                && !File.Exists(Path.Combine(dir, UpdateJob.MainFile)), "");
+            check("合法安装包只提取两个应用文件", UpdateJob.Extract(zip, digest, dir).Count == 3 &&
+                File.Exists(Path.Combine(dir, UpdateJob.Bridge)) && !File.Exists(Path.Combine(dir, "mcp-config-sample.json")), "");
+            string bad = Directory.CreateDirectory(Path.Combine(dir, "bad")).FullName;
+            digest = Package(zip, true, false);
+            check("压缩包完整但内部清单错误时拒绝", Reject(delegate { UpdateJob.Extract(zip, digest, bad); }), "");
+            digest = Package(zip, false, true);
+            check("拒绝额外路径和目录穿越", Reject(delegate { UpdateJob.Extract(zip, digest, bad); }) &&
+                !File.Exists(Path.Combine(dir, "injected")), "");
+            check("MCP 被占用时停止", Locked(dir), "");
+            check("激活成功后保留成对备份", Swap(dir, true, true, false), "");
+            check("主程序替换失败恢复已替换的 MCP", Swap(dir, true, true, true), "");
+            check("启动未就绪时两文件回滚", Swap(dir, true, false, false), "");
+            check("单程序更新不添加 MCP", Swap(dir, false, true, false), "");
+        }
+
+        private static void Write(ZipArchive archive, string name, byte[] data)
+        {
+            using (var sink = archive.CreateEntry(name).Open()) sink.Write(data, 0, data.Length);
+        }
+
+        private static string Package(string path, bool changed, bool extra)
+        {
+            using (var file = File.Create(path))
+            using (var zip = new ZipArchive(file, ZipArchiveMode.Create))
+            {
+                string manifest = "";
+                foreach (string name in new[] { UpdateJob.MainFile, UpdateJob.Bridge, "mcp-config-sample.json" })
+                {
+                    byte[] payload = Encoding.ASCII.GetBytes(name);
+                    manifest += Hash(payload) + "  " + name + "\n";
+                    if (changed && name == UpdateJob.MainFile) payload[0]++;
+                    Write(zip, name, payload);
+                }
+                Write(zip, "SHA256SUMS.txt", Encoding.ASCII.GetBytes(manifest));
+                if (extra) Write(zip, "../injected", new byte[1]);
+            }
+            return Hash(File.ReadAllBytes(path));
+        }
+
+        private static bool Locked(string path)
+        {
+            using (File.OpenRead(Path.Combine(path, UpdateJob.Bridge)))
+                return Reject(delegate { UpdateJob.BridgePresent(path); });
+        }
+
+        private static bool Swap(string dir, bool bridge, bool ready, bool failMain)
+        {
+            string root = Directory.CreateDirectory(Path.Combine(dir, Guid.NewGuid().ToString("N"))).FullName;
+            string stage = Directory.CreateDirectory(Path.Combine(root, "stage")).FullName;
+            string main = Path.Combine(root, UpdateJob.MainFile), mcp = Path.Combine(root, UpdateJob.Bridge);
+            File.WriteAllText(main, "old");
+            if (bridge) File.WriteAllText(mcp, "old");
+            File.WriteAllText(Path.Combine(stage, UpdateJob.MainFile), "new");
+            File.WriteAllText(Path.Combine(stage, UpdateJob.Bridge), "new");
+            File.WriteAllText(Path.Combine(root, "agenda.txt"), "untouched");
+            bool started = false, failed;
+            using (failMain ? File.OpenRead(main) : null)
+                failed = Reject(delegate { UpdateJob.ReplacePair(root, stage, bridge, delegate { started = true; return ready; }); });
+            string expected = failed ? "old" : "new";
+            return failed == (failMain || !ready) && started == !failMain && File.ReadAllText(main) == expected &&
+                (bridge ? File.ReadAllText(mcp) == expected : !File.Exists(mcp)) &&
+                (failed || (File.ReadAllText(Path.Combine(stage, UpdateJob.MainFile + ".bak")) == "old" &&
+                (!bridge || File.ReadAllText(Path.Combine(stage, UpdateJob.Bridge + ".bak")) == "old"))) &&
+                File.ReadAllText(Path.Combine(root, "agenda.txt")) == "untouched";
+        }
+    }
+}

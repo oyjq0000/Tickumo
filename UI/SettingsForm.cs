@@ -145,6 +145,7 @@ namespace ChinaClock
         public SettingsForm(ClockForm clock, int startPage)
         {
             _clock = clock;
+            _updates = clock == null ? new AppUpdates(null) : clock.Updates;
             if (startPage >= 0 && startPage < NavItems.Length) _page = startPage; // Z5：--settings:N 直开指定页（默认 0 外观）
             _accent = Settings.Accent;
             Text = Brand.DisplayName + " · 设置";
@@ -212,12 +213,14 @@ namespace ChinaClock
 
             // 右侧内容区由 BuildPage() 按当前页整块创建（每次切页重建，无滚动残留）
 
+            AddUpdateButton(startPage);
             _calendarFontCommit.Tick += delegate { CommitCalendarFont(); };
             Deactivate += delegate { CloseCalendarPreview(); };
             ResizeEnd += delegate { if (_calendarPreview != null) ShowCalendarPreview(); };
             Disposed += delegate
             {
                 CloseCalendarPreview();
+                _updates.Changed -= RefreshUpdateButton;
                 _calendarFontCommit.Dispose();
                 if (_quotaStatusTimer != null) { _quotaStatusTimer.Stop(); _quotaStatusTimer.Dispose(); }
             };
@@ -248,7 +251,8 @@ namespace ChinaClock
 
         private Rectangle NavRect(int i)
         {
-            return new Rectangle(Scale(12), Scale(12) + i * Scale(44), _nav.Width - Scale(24), Scale(36));
+            int top = Scale(12) + i * Scale(44);
+            return new Rectangle(Scale(12), top, _nav.Width - Scale(24), Scale(36));
         }
 
         private int NavHit(Point p)

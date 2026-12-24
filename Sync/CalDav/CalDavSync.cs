@@ -18,6 +18,7 @@ namespace ChinaClock
     internal static class CalDavSync
     {
         private static int _running;
+        internal static bool InProgress { get { return Volatile.Read(ref _running) != 0; } }
         private static int _due;
         private static long _lastPoll;
         private static volatile string _status = "";

@@ -70,6 +70,9 @@ namespace ChinaClock
         private DateTime _lastToggle = DateTime.MinValue;
         private DateTime _panelClosedAt = DateTime.MinValue;
         private CalendarPanel _panel;
+        internal readonly AppUpdates Updates;
+        internal bool CheckForUpdates;
+
         private SettingsForm _settings;                 // C2：设置窗（非模态，单例）
         private DateTime _lastFetchDay = DateTime.MinValue; // B1：每日一次自动更新
         private NotifyIcon _icon;                       // N1：托盘图标（提醒气泡 + 备用菜单入口）
@@ -121,6 +124,7 @@ namespace ChinaClock
             DoubleBuffered = true;
             Icon = AppIcon.Shared;          // Alt-Tab 处显示品牌图标
 
+            Updates = new AppUpdates(this);
             Settings.Load(); // 全局设置（settings.ini）
             _reminders = new ReminderSchedule(new ReminderJournal(Path.Combine(AgendaStore.DataDir, "reminders.tsv")), ShowNotices);
             CalDavSync.Initialize();
@@ -157,6 +161,7 @@ namespace ChinaClock
                 MaybeDailyFetch();
                 CheckAgenda();
                 CalendarSync.MaybePoll(this);
+                if (CheckForUpdates) Updates.Check(false);
             };
         }
 

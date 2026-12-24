@@ -21,6 +21,12 @@ foreach ($f in @($mainExe, $bridgeExe)) {
     if (-not (Test-Path -LiteralPath $f)) { throw ('Missing binary: ' + $f) }
 }
 
+$mainVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($mainExe).ProductVersion
+$bridgeVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($bridgeExe).ProductVersion
+if (!$mainVersion -or $mainVersion -cne $bridgeVersion -or ($Tag -and $Tag -cne ('v' + $mainVersion))) {
+    throw 'Package tag and both product versions must match.'
+}
+
 # MCP config sample. Default install: no env override, so bridge and the GUI both
 # resolve the shared %APPDATA%\ChinaClock data directory (re-audit R08: a data-dir
 # env in the sample split AI and GUI onto two separate agenda sets). Portable users

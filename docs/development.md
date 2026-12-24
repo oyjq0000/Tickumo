@@ -23,7 +23,21 @@ powershell -File scripts/verify.ps1
 
 完整验证结束后，可在 `artifacts/windows/` 目录单独运行 `.\ClockResumeTest.exe .\TaskbarChinaClock.exe --resize`，在隔离桌面上检查四边四角缩放、日期命中、尺寸恢复和吸附排列。将环境变量 `TICKUMO_TEST_SHOTS` 指向已有目录可输出测试截图。
 
-主程序支持 `--show-panel`、`--settings`、`--settings:0` 至 `--settings:7`、`--agenda-demo`、`--list-demo`、`--picker-demo`、`--day-detail`、`--feishu-demo`、`--quota-demo` 等界面测试入口。可用 `--pretend-dock:left`、`--pretend-dock:top` 或 `--pretend-dock:right` 模拟任务栏停靠位置。
+主程序支持 `--show-panel`、`--settings`、`--settings:0` 至 `--settings:7`、`--settings:8`（直接打开更新弹窗）、`--agenda-demo`、`--list-demo`、`--picker-demo`、`--day-detail`、`--feishu-demo`、`--quota-demo` 等界面测试入口。可用 `--pretend-dock:left`、`--pretend-dock:top` 或 `--pretend-dock:right` 模拟任务栏停靠位置。
+
+## 版本与程序更新
+
+每批改动共用一个本地预览版本。确定目标版本时写入仓库根目录的 `VERSION`，常规构建自动添加 `-preview`。在本机反复试用、修复和回归期间保持版本号不变，按需用构建产物的 SHA-256 区分同号构建。
+
+- 功能版使用两段版本号，如 `v1.14`。预览期的修复继续合入 `1.14-preview`。
+- 正式版发布后，若只修复问题，合并同批修复再递增第三位，如 `v1.14.1`、`v1.14.2`。下一个功能版使用 `v1.15`，省略末尾的零。
+- 本机试用稳定、相关问题复测和完整验证通过后，再集中提交和发布。仅更新本机时不推送、不打发布标签。发布前用最终代码复核两个程序的版本和安装包校验值。
+
+标签构建要求 `v` 后的版本与 `VERSION` 完全一致。主程序和 MCP 桥接程序共用编译时生成的版本属性，打包时再核对两个文件的产品版本与标签。可用 `scripts/build.ps1 -ReleaseTag v1.14 -OutputDirectory artifacts/local-tag` 在隔离目录演练对应版本的构建。
+
+程序只接受固定仓库的 GitHub 正式版。更新需要匹配的 API 摘要、独立 ZIP 校验文件以及包内清单。SHA-256 校验文件完整性，来源依赖官方仓库的 HTTPS 连接，当前没有独立发布者签名。缺少摘要时保留手动下载。不得把不可逆数据迁移加入新版启动路径，更新器仅回滚程序文件。
+
+更新器将文件暂存到程序旁的 `.tickumo-update-*` 目录，先更新已安装的桥接程序，最后替换时钟。启动握手失败会尝试恢复备份。如果断电或文件锁导致自动还原失败，请退出相关程序，核实该目录中的 `.bak` 文件和原版本后再恢复，勿直接删除备份。
 
 ## 更新本地部署
 
@@ -42,6 +56,7 @@ powershell -File update-deploy.ps1
 
 | 文件 | 内容 |
 | --- | --- |
+| `updates.json` | 软件自动检查开关、检查时间、最近正式版、跳过与稍后提醒记录 |
 | `settings.ini` | 时钟、时区、主题、交互、提醒及桌面组件设置 |
 | `holidays.txt` | 手动标记的休班日期，如 `休 2026-10-01 2026-10-08`、`班 2026-09-27` |
 | `agenda.txt` | 本地日程，每行一条。示例见下方。 |
