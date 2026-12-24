@@ -103,6 +103,39 @@ internal static class ClockResumeTest
             }
             if (restored == (string)face.GetValue(clock))
                 throw new Exception("The restored clock did not advance.");
+            // When Windows removes its clock, a notification icon can take the old slot.
+            // Model both settings transitions without changing the user's registry.
+            Rectangle screen = Screen.PrimaryScreen.Bounds;
+            Rectangle taskbar = new Rectangle(screen.Left, screen.Bottom - 48, screen.Width, 48);
+            Rectangle slot = new Rectangle(taskbar.Right - 96, taskbar.Top, 88, 48);
+            Rectangle icon = new Rectangle(taskbar.Right - 50, taskbar.Top + 4, 32, 40);
+            using (var tray = new Form { FormBorderStyle = FormBorderStyle.None,
+                StartPosition = FormStartPosition.Manual, Bounds = taskbar })
+            {
+                tray.Show();
+                type.GetField("_trayHwnd", fields).SetValue(clock, tray.Handle);
+                type.GetField("_trayRect", fields).SetValue(clock, taskbar);
+                var fit = type.GetMethod("FitClockRect", fields);
+                Action<Rectangle, bool> place = (rect, hidden) =>
+                    fit.Invoke(clock, new object[] { rect, hidden });
+                place(slot, false);
+                if (!IsWindowVisible(clock.Handle) || !clock.Bounds.IntersectsWith(icon))
+                    throw new Exception("Missing initial clock above the simulated slot.");
+                place(Rectangle.Empty, true);
+                sync();
+                // A probe started before hiding the native clock can complete late.
+                place(slot, true);
+                if (IsWindowVisible(clock.Handle) || timer.Enabled ||
+                    !((Rectangle)type.GetField("_nativeRect", fields).GetValue(clock)).IsEmpty ||
+                    !((NotifyIcon)type.GetField("_icon", fields).GetValue(clock)).Visible)
+                    throw new Exception("Hidden Windows clock must release its slot and keep the tray icon.");
+                place(slot, false);
+                if (!IsWindowVisible(clock.Handle) || !timer.Enabled || !clock.Bounds.IntersectsWith(slot))
+                    throw new Exception("Restoring the Windows clock did not restore the overlay.");
+                type.GetField("_trayHwnd", fields).SetValue(clock, IntPtr.Zero);
+                type.GetField("_anchorTray", fields).SetValue(clock, Rectangle.Empty);
+                Console.WriteLine("PASS hidden native clock releases tray slot and resumes after restore.");
+            }
             CheckClockMenu(app, clock);
         }
     }

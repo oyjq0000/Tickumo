@@ -59,6 +59,24 @@ namespace ChinaClock
             }
         }
 
+        // A failed UIA probe alone is not evidence that Windows removed the clock.
+        internal static bool NativeClockHidden()
+        {
+            const string root = @"Software\Microsoft\Windows\CurrentVersion\";
+            try
+            {
+                using (RegistryKey policy = Registry.CurrentUser.OpenSubKey(root + @"Policies\Explorer"))
+                    if (policy != null && Equals(policy.GetValue("HideClock"), 1)) return true;
+                if (!Win10StyleTaskbar)
+                    using (RegistryKey tray = Registry.CurrentUser.OpenSubKey(root + @"Explorer\Advanced"))
+                        return tray != null && Equals(tray.GetValue("ShowSystrayDateTimeValueName"), 0);
+            }
+            catch (System.Security.SecurityException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (System.IO.IOException) { }
+            return false;
+        }
+
         private static bool DetectWin10StyleTaskbar()
         {
             return WindowsBuild < 22000;

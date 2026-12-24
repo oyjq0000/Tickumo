@@ -45,6 +45,7 @@ namespace ChinaClock
         private IntPtr _keepTopHwnd;
         private int _topmostRepairPending;
 
+        private volatile bool _nativeClockHidden; // Windows 已关闭时钟，原位置可能已被托盘图标占用
         private Rectangle _nativeRect;   // 系统时钟区域（物理像素）
         private Rectangle _trayRect;     // 任务栏区域
         private Rectangle _notifyRect;   // 托盘通知区（TrayNotifyWnd）区域：Win11 水平停靠时用作覆盖窗右缘锚点（取不到=空，走旧逻辑）
@@ -263,6 +264,9 @@ namespace ChinaClock
             else if (m.Msg == WM_TIMECHANGE || m.Msg == WM_SETTINGCHANGE)
             {
                 PollSystemZoneFromUi(); // Z2
+                if (m.Msg == WM_SETTINGCHANGE && _keepTopRunning && _trayHwnd != IntPtr.Zero &&
+                    !TaskbarLayout.PretendDock.HasValue && TaskbarLayout.NativeClockHidden() != _nativeClockHidden)
+                    Recalibrate();
                 if (m.Msg == WM_TIMECHANGE && _keepTopRunning && Visible)
                 {
                     _lastStamp = _lastTipMinute = -1;
@@ -391,7 +395,7 @@ namespace ChinaClock
                     if (unchecked(Environment.TickCount - lastCheck) < 100) continue;
                     lastCheck = Environment.TickCount;
                     bool visible = IsWindowVisible(hwnd);
-                    bool hide = _trayHidden || IsFullscreenOnWindowScreen(hwnd, GetForegroundWindow());
+                    bool hide = _nativeClockHidden || _trayHidden || IsFullscreenOnWindowScreen(hwnd, GetForegroundWindow());
                     if (hide ? !visible : visible && IsWindowEnabled(hwnd) && !NeedsTopmostRepair(hwnd)) continue;
                 }
                 Interlocked.Exchange(ref _topmostRepairPending, 1);
@@ -422,7 +426,7 @@ namespace ChinaClock
         {
             if (!_keepTopRunning || IsDisposed || Disposing || !IsHandleCreated) return;
             IntPtr hwnd = Handle;
-            if (!SyncTray(hwnd) || IsFullscreenOnWindowScreen(hwnd, foreground))
+            if (_nativeClockHidden || !SyncTray(hwnd) || IsFullscreenOnWindowScreen(hwnd, foreground))
             {
                 if (!IsWindowVisible(hwnd)) return;
                 HideTip();
@@ -731,6 +735,26 @@ namespace ChinaClock
         private void FitToNativeClock(Rectangle r)
         {
             EnsureTrayRect();
+            FitClockRect(r, _trayHwnd != IntPtr.Zero && !TaskbarLayout.PretendDock.HasValue &&
+                TaskbarLayout.NativeClockHidden());
+        }
+
+        private void FitClockRect(Rectangle r, bool hidden)
+        {
+            if (hidden != _nativeClockHidden)
+            {
+                _nativeClockHidden = hidden;
+                _nativeRect = _anchorTray = _anchorClock = Rectangle.Empty;
+                _lastFitSig = "";
+                _lastProbeAt = DateTime.MinValue;
+            }
+            if (hidden)
+            {
+                // 任务栏仍在，保留托盘菜单、热键和提醒。启动时避免先闪出覆盖窗。
+                if (!_keepTopRunning) Bounds = new Rectangle(-32000, -32000, 1, 1);
+                UpdateClockVisibility(GetForegroundWindow());
+                return;
+            }
             if (TaskbarLayout.PretendDock.HasValue) r = GeometricGuess(); // 调试模式：纯几何定位，不用 UIA 实测
             else if (r.IsEmpty) r = _nativeRect.IsEmpty ? GeometricGuess() : _nativeRect;
             else _nativeRect = r;
@@ -971,6 +995,7 @@ namespace ChinaClock
 
         private void ReprobeAsync(bool force)
         {
+            if (_nativeClockHidden) return;
             DateTime now = DateTime.UtcNow;
             // 拒收后的快速重探：探测结果被判为不可信（多半是切虚拟桌面动画期的 UIA 瞬时
             // 失真）时，800ms 后允许绕过 300s 节流再探一次；否则错误矩形会被 4s 的
