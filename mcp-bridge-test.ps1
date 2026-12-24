@@ -32,7 +32,8 @@ $onOut = {
   if ($EventArgs.Data -ne $null) { $global:lines.Enqueue($EventArgs.Data) }
 }
 $global:lines = $script:lines
-Register-ObjectEvent -InputObject $p -EventName OutputDataReceived -Action $onOut | Out-Null
+$eventName = "tickumo-stdout-$($p.Id)"
+Register-ObjectEvent -InputObject $p -SourceIdentifier $eventName -EventName OutputDataReceived -Action $onOut | Out-Null
 $p.BeginOutputReadLine()
 
 function Send-Raw([string]$s) {
@@ -237,12 +238,77 @@ $onDisk = [IO.File]::ReadAllLines($agendaPath)
 Check 'MCP 仍可写入并重新读取显式设置的 10:00 例会' `
   (-not $reply.isError -and -not $reloaded.isError -and $onDisk.Count -eq 2 -and $onDisk[1] -ceq '2027-01-10|10:00 例会') ($onDisk -join ';')
 
+$protected = @('# 注释', '每周 2027-01-10|09:00 本机', '分钟 5 2027-01-10|09:00 本机提醒', '坏行', '提前 ３ 2027-01-10|坏数字', '每年 02-31|坏日期')
+[IO.File]::WriteAllLines($agendaPath, [string[]]($protected + @('2027-01-10|9:00 例会')), [Text.Encoding]::UTF8)
+$before = Get-AgendaBytes
+$unchanged = $true
+foreach ($line in $protected) {
+  foreach ($preview in @($true, $false)) {
+    $reply = Test-Tool 'agenda_delete' @{ ref = $line; dry_run = $preview }
+    $unchanged = $unchanged -and $reply.isError -and (Get-AgendaBytes) -ceq $before
+  }
+  $reply = Test-Tool 'agenda_update' @{ ref = $line; text = '新标题' }
+  $unchanged = $unchanged -and $reply.isError -and (Get-AgendaBytes) -ceq $before
+}
+Check 'MCP 预览和写入均不能删除或修改注释、坏行或本地规则' $unchanged ''
+$duplicate = Test-Tool 'agenda_add' @{ date = '2027-01-10'; time = '09:00'; text = '例会' }
+Check 'MCP 拒绝补零后重复的日程' ($duplicate.isError -and $duplicate.content[0].text.Contains('已存在') -and (Get-AgendaBytes) -ceq $before) ''
+
+$unchanged = $true
+foreach ($bad in @(
+  @{ time = 930 }, @{ text = 123 }, @{ recurrence = 1 }, @{ end_date = $false },
+  @{ date = 20270101 }, @{ time = $null }, @{ advance_days = $null }
+)) {
+  $addArgs = @{ date = '2027-01-12'; text = '新建' }
+  $updateArgs = @{ ref = '2027-01-10|9:00 例会'; text = '新标题' }
+  foreach ($key in $bad.Keys) { $addArgs[$key] = $bad[$key]; $updateArgs[$key] = $bad[$key] }
+  $add = Test-Tool 'agenda_add' $addArgs
+  $update = Test-Tool 'agenda_update' $updateArgs
+  $unchanged = $unchanged -and $add.isError -and $update.isError -and (Get-AgendaBytes) -ceq $before
+}
+Check 'MCP 新增与更新都拒绝类型错误和显式 null' $unchanged ''
+$reply = Test-Tool 'agenda_add' @{ date = '2027-01-11'; text = '新建' }
+$backup = [Convert]::ToBase64String([IO.File]::ReadAllBytes($agendaPath + '.bak'))
+$rows = [IO.File]::ReadAllLines($agendaPath)
+Check 'MCP 保留坏行并生成完整的原文件备份' (-not $reply.isError -and $backup -ceq $before -and $rows -ccontains $protected[4] -and $rows -ccontains '2027-01-11|新建') ''
+
+$unchanged = $true
+foreach ($withBom in @($false, $true)) {
+  $invalid = [byte[]]($reviewUtf8.GetBytes('2027-01-10|例会') + @(13, 10, 255))
+  if ($withBom) { $invalid = [byte[]]([Text.Encoding]::UTF8.GetPreamble() + $invalid) }
+  [IO.File]::WriteAllBytes($agendaPath, $invalid)
+  $before = Get-AgendaBytes
+  $add = Test-Tool 'agenda_add' @{ date = '2027-01-11'; text = '新建' }
+  $update = Test-Tool 'agenda_update' @{ ref = '2027-01-10|例会'; text = '新标题' }
+  $delete = Test-Tool 'agenda_delete' @{ ref = '2027-01-10|例会' }
+  $unchanged = $unchanged -and $add.isError -and $update.isError -and $delete.isError -and (Get-AgendaBytes) -ceq $before
+}
+Check 'MCP 拒绝改写含无效 UTF-8 字节的文件，覆盖有无 BOM 两种情况' $unchanged ''
+
+[IO.File]::WriteAllBytes($agendaPath, [Text.Encoding]::Unicode.GetBytes('2027-01-10|meeting'))
+$before = Get-AgendaBytes
+$add = Test-Tool 'agenda_add' @{ date = '2027-01-11'; text = '新建' }
+$unchanged = $add.isError -and (Get-AgendaBytes) -ceq $before
+[IO.File]::WriteAllLines($agendaPath, [string[]]@($row), $reviewUtf8)
+$before = Get-AgendaBytes
+$badTitle = '新' + [char]0 + '建'
+$add = Test-Tool 'agenda_add' @{ date = '2027-01-11'; text = $badTitle }
+$update = Test-Tool 'agenda_update' @{ ref = $row; text = $badTitle }
+Check 'MCP 拒绝改写无 BOM 的 UTF-16 文件及含空字符的标题' ($unchanged -and $add.isError -and $update.isError -and (Get-AgendaBytes) -ceq $before) ''
+
+Send-Raw ('x' * (1024 * 1024 + 1))
+$oversize = ConvertFrom-Json -InputObject (Wait-Line)
+Send-Raw '{"jsonrpc":"2.0","id":900,"method":"ping"}'
+$ping = ConvertFrom-Json -InputObject (Wait-Line)
+Check '拒绝超长输入后继续服务下一帧' ($oversize.error.code -eq -32700 -and $oversize.error.message.Contains('1 MiB') -and $ping.id -eq 900) ''
+
 # ---- 6. EOF：关 stdin → 进程退出码 0 ----
 $p.StandardInput.Close()
 $p.WaitForExit(5000) | Out-Null
 Check 'EOF 正常退出 ExitCode=0' ($p.HasExited -and $p.ExitCode -eq 0) ('ExitCode=' + $p.ExitCode)
 
-Unregister-Event -SourceIdentifier ($p.Id.ToString()) -ErrorAction SilentlyContinue
+Unregister-Event -SourceIdentifier $eventName -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 
 Write-Output ('RESULT: ' + ($(if ($script:fail -eq 0) { 'ALL PASS' } else { "$($script:fail) FAILED" })) + " ($($script:pass) checks)")
+if ($script:fail -ne 0) { exit 1 }

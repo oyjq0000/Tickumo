@@ -497,9 +497,45 @@ namespace ChinaClock
             check("token_plan 优先走智谱原生协议且使用供应商原生凭据",
                 zhipu != null && zhipu.Protocol == QuotaProtocol.Zhipu
                 && zhipu.BaseUrl == "https://open.bigmodel.cn/api/coding/paas/v4" && zhipu.ApiKey == "native-dummy", "");
+            QuotaSourceInfo conflict = CcSwitchQuotaSource.ParseProvider("conflict", "claude", "X", claudeKimi, customMeta, true, 0);
+            QuotaSourceInfo proxy = CcSwitchQuotaSource.ParseProvider("proxy", "claude", "P",
+                claudeKimi.Replace("api.kimi.com", "proxy.example"), kimiMeta, true, 0);
+            check("套餐标记与地址冲突或未经绑定的代理不进入默认及已保存的查询列表",
+                !conflict.IsSupported && !proxy.IsSupported && conflict.ApiKey.Length == 0 && proxy.ApiKey.Length == 0
+                && QuotaSourceSelection.Select(new[] { conflict, proxy }, null, false).Length == 0
+                && QuotaSourceSelection.Select(new[] { conflict, proxy }, new[] { conflict.Id, proxy.Id }, true).Length == 0, "");
+            check("官方套餐拒绝其他服务商凭据和非标准地址",
+                !CcSwitchQuotaSource.ParseProvider("bad", "claude", "B",
+                    claudeKimi.Replace("ANTHROPIC_AUTH_TOKEN", "GOOGLE_API_KEY"), kimiMeta, false, 0).IsSupported
+                && !CcSwitchQuotaSource.ParseProvider("port", "claude", "B",
+                    claudeKimi.Replace("api.kimi.com", "api.kimi.com:8443"), kimiMeta, false, 0).IsSupported, "");
+            string miniMeta = kimiMeta.Replace("kimi", "minimax");
+            check("MiniMax 国际和中国区按原始主机匹配",
+                CcSwitchQuotaSource.ParseProvider("mm", "claude", "M", claudeKimi.Replace("api.kimi.com", "api.minimax.io"),
+                    miniMeta, false, 0).Protocol == QuotaProtocol.MiniMaxGlobal
+                && CcSwitchQuotaSource.ParseProvider("mm", "claude", "M", claudeKimi.Replace("api.kimi.com", "api.minimaxi.com"),
+                    miniMeta, false, 0).Protocol == QuotaProtocol.MiniMaxCn, "");
             string legacyMeta = "{\"usage_script\":{\"enabled\":true,\"code\":" + Json.Encode(customCode) + "}}";
             check("非原生已知余额静态模板仍可识别且不执行 JavaScript",
                 CcSwitchQuotaSource.ParseProvider("legacy", "claude", "Legacy", claudeKimi, legacyMeta, false, 1).Protocol == QuotaProtocol.ZhipuBalance, "");
+            using (var local = new TinyHttpServer("HTTP/1.1 200 OK", "{\"balance\":12}"))
+            {
+                string endpoint = "\"baseUrl\":" + Json.Encode(local.Endpoint.ToString()) + ",";
+                string unpaired = legacyMeta.Replace("\"code\":", endpoint + "\"code\":");
+                string paired = unpaired.Replace("\"code\":", "\"apiKey\":\"fixture-only\",\"code\":");
+                var missing = CcSwitchQuotaSource.ParseProvider("a", "claude", "A", claudeKimi, unpaired, false, 0);
+                var complete = CcSwitchQuotaSource.ParseProvider("b", "claude", "B", claudeKimi, paired, false, 1);
+                var adapter = new CcSwitchQuotaSource(AgendaStore.DataDir);
+                bool rejected = false;
+                try { adapter.Query(missing, utc); }
+                catch (QuotaQueryException) { rejected = true; }
+                check("跨来源的余额地址缺少专用密钥时不发请求",
+                    rejected && !missing.IsSupported && missing.ApiKey.Length == 0 && local.RequestCount == 0, "");
+                var windows = adapter.Query(complete, utc);
+                check("绑定专用密钥的余额地址只使用其配套凭据",
+                    local.RequestCount == 1 && local.LastAuthorization == "Bearer fixture-only"
+                    && windows.Length == 1 && windows[0].Remaining == 12, "");
+            }
             string unknownMeta = "{\"usage_script\":{\"enabled\":true,\"code\":\"return 1\"}}";
             check("未识别的自定义脚本明确禁用而不是猜额度",
                 CcSwitchQuotaSource.ParseProvider("x", "claude", "Unknown", claudeKimi, unknownMeta, false, 2).Protocol == QuotaProtocol.Unsupported, "");
@@ -723,6 +759,7 @@ namespace ChinaClock
 
             using (BlockingQuotaSource blocking = new BlockingQuotaSource())
             {
+                blocking.IncludeSecond = true;
                 QuotaService service = new QuotaService(blocking, false);
                 try
                 {
@@ -736,8 +773,8 @@ namespace ChinaClock
                     blocking.Release.Set();
                     bool returned = blocking.QueryReturned.Wait(3000);
                     Thread.Sleep(120);
-                    check("停用或选择变化作废旧操作后在途结果不能提交",
-                        entered && returned && beforeRelease == 1 && stayedBusy
+                    check("停用或选择变化作废旧操作后在途结果不能提交，也不查询下一来源",
+                        entered && returned && beforeRelease == 1 && stayedBusy && blocking.QueryCount == 1
                         && service.Rows.Length == 0 && !service.IsRefreshing, "");
                 }
                 finally { blocking.Release.Set(); service.Dispose(); }
@@ -745,11 +782,13 @@ namespace ChinaClock
 
             using (BlockingQuotaSource blocking = new BlockingQuotaSource())
             {
+                blocking.IncludeSecond = true;
                 QuotaService service = new QuotaService(blocking, false);
                 try
                 {
                     service.Refresh();
                     bool entered = blocking.Entered.Wait(3000);
+                    blocking.IncludeSecond = false;
                     service.RestartRefresh();
                     Thread.Sleep(120);
                     int beforeRelease = blocking.QueryCount;
@@ -762,6 +801,20 @@ namespace ChinaClock
                         && service.Rows[0].Items.Length == 1 && !service.Rows[0].Items[0].IsStale, "");
                 }
                 finally { blocking.Release.Set(); service.Dispose(); }
+            }
+
+            using (BlockingQuotaSource blocking = new BlockingQuotaSource())
+            using (QuotaService service = new QuotaService(blocking, false))
+            {
+                blocking.IncludeSecond = true;
+                service.Refresh();
+                bool entered = blocking.Entered.Wait(3000);
+                service.Dispose();
+                blocking.Release.Set();
+                bool returned = blocking.QueryReturned.Wait(3000);
+                bool queriedSecond = SpinWait.SpinUntil(() => blocking.QueryCount > 1, 250);
+                check("释放额度服务后队列中的第二个来源不会发起查询",
+                    entered && returned && !queriedSecond && service.Rows.Length == 0, "");
             }
 
             using (BlockingQuotaSource blocking = new BlockingQuotaSource())
@@ -1091,9 +1144,13 @@ namespace ChinaClock
             internal readonly ManualResetEventSlim Release = new ManualResetEventSlim(false);
             internal readonly ManualResetEventSlim QueryReturned = new ManualResetEventSlim(false);
             internal QuotaSourceInfo Current = ConfigSource("initial", "A", 0);
+            internal volatile bool IncludeSecond;
             internal int QueryCount;
 
-            public QuotaSourceInfo[] GetSources() { return new[] { Current }; }
+            public QuotaSourceInfo[] GetSources()
+            {
+                return IncludeSecond ? new[] { Current, QuotaSourceInfo.Demo("b", "B", false, 1) } : new[] { Current };
+            }
 
             public QuotaSnapshot[] Query(QuotaSourceInfo info, DateTime utcNow)
             {

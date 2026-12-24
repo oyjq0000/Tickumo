@@ -921,6 +921,13 @@ namespace ChinaClock
                 ComboBox advance = Read<ComboBox>(interact, "_cboAdv");
                 check("提醒与交互页三个下拉框保持等宽",
                     left.Width == middle.Width && middle.Width == advance.Width, "");
+                var history = Read<CheckBox>(interact, "_cbReminderHistory");
+                bool saved = Settings.ReminderHistoryEnabled;
+                history.Checked = !saved;
+                bool applied = Settings.ReminderHistoryEnabled == !saved;
+                history.Checked = saved;
+                check("提醒历史仅按设置页选择启用并可关闭",
+                    applied && Settings.ReminderHistoryEnabled == saved, "");
 
                 RoundNumericUpDown threshold = Read<NumericUpDown>(quota, "_numQuotaWarning") as RoundNumericUpDown;
                 RoundButton[] colors = Read<RoundButton[]>(quota, "_quotaColorButtons");

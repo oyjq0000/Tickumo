@@ -11,9 +11,8 @@ namespace ChinaClock
 {
     // ============================ 配置备份 ============================
 
-    // A9：settings/holidays/agenda 三段配置打包成单个文本备份（可自行编辑、存档、
-    // 迁移机器）；导入时逐段还原对应文件并热刷新（时区/主题/日程即刻生效）。
-    // 解析为纯函数，--selftest 覆盖往返。
+    // settings/holidays/agenda 三段文本备份。v2 正文修改后须重新生成各段长度与摘要。
+    // 导入时逐段还原对应文件并热刷新，保留旧版备份的读取兼容性。
     internal static class ConfigBundle
     {
         private const string LegacyHeader = "# ChinaClock 配置备份 v1";
@@ -23,19 +22,26 @@ namespace ChinaClock
         private static readonly string[] SectionNames = { "settings", "holidays", "agenda" };
         private static readonly string[] SectionLabels = { "设置", "节假日", "日程" };
 
+        private static string[] DataPaths()
+        {
+            return new[] { Settings.FilePath, CalendarData.OverrideFilePath, AgendaStore.FilePath };
+        }
+
         internal sealed class ImportPreview
         {
             internal readonly Dictionary<string, string> Sections;
-            internal readonly byte[] AgendaBefore;
+            internal readonly byte[][] Before = new byte[SectionNames.Length][];
             internal readonly bool Legacy;
             internal readonly bool ClearsAgenda;
             internal readonly string Summary;
 
-            internal ImportPreview(Dictionary<string, string> sections, bool legacy)
+            internal ImportPreview(Dictionary<string, string> sections, bool legacy, bool recovered = false)
             {
                 Sections = sections;
                 Legacy = legacy;
+                string[] paths = DataPaths();
                 var summary = new List<string> { legacy ? "旧版备份（无完整性校验）" : "新版备份（分段校验通过）" };
+                if (recovered) summary.Add("旧版飞书错误详情将替换为单行摘要，原备份保持不变。");
                 for (int i = 0; i < SectionNames.Length; i++)
                 {
                     string text;
@@ -47,10 +53,10 @@ namespace ChinaClock
                     int valid, invalid;
                     CountRows(SectionNames[i], text, out valid, out invalid);
                     summary.Add(SectionLabels[i] + "有 " + valid + " 条有效记录、" + invalid + " 条异常记录");
+                    Before[i] = LocalDataFile.ReadOptional(paths[i]);
                     if (SectionNames[i] != "agenda") continue;
-                    AgendaBefore = LocalDataFile.ReadOptional(AgendaStore.FilePath);
                     int oldValid, oldInvalid;
-                    CountRows("agenda", LocalDataFile.ReadText(AgendaBefore), out oldValid, out oldInvalid);
+                    CountRows("agenda", LocalDataFile.ReadText(Before[i]), out oldValid, out oldInvalid);
                     ClearsAgenda = valid == 0 && (oldValid > 0 || (invalid == 0 && oldInvalid > 0));
                 }
                 Summary = string.Join(Environment.NewLine, summary);
@@ -60,10 +66,11 @@ namespace ChinaClock
         public static void Export(string path)
         {
             path = Path.GetFullPath(path);
-            string[] sources = { Settings.FilePath, CalendarData.OverrideFilePath, AgendaStore.FilePath };
+            string[] sources = DataPaths();
             if (sources.Any(source => string.Equals(source, path, StringComparison.OrdinalIgnoreCase)))
                 throw new IOException("请选择单独的备份文件，避免覆盖正在使用的数据。");
 
+            byte[] previous = LocalDataFile.ReadOptional(path);
             var sections = new Dictionary<string, string>(StringComparer.Ordinal);
             bool acquired;
             using (AgendaStore.TryAcquireFileLock(out acquired))
@@ -74,7 +81,12 @@ namespace ChinaClock
                     for (int i = 0; i < SectionNames.Length; i++)
                         sections.Add(SectionNames[i], LocalDataFile.ReadText(LocalDataFile.ReadOptional(sources[i])));
             }
-            LocalDataFile.Replace(path, FormatBundle(sections), LocalDataFile.ReadOptional(path));
+            sections["settings"] = Settings.NormalizeFeishuHistory(sections["settings"]);
+            string payload = FormatBundle(sections);
+            Dictionary<string, string> parsed = Parse(payload);
+            if (parsed == null || sections.Any(entry => parsed[entry.Key] != entry.Value))
+                throw new InvalidDataException("备份内容未通过回读校验，请检查设置文件及其他数据文件。原备份未替换。");
+            LocalDataFile.Replace(path, payload, previous);
         }
 
         // UTF-16 character count frames each exact text payload. SHA-256 is over
@@ -93,26 +105,25 @@ namespace ChinaClock
 
         internal static Dictionary<string, string> Parse(string bundle)
         {
-            bool legacy;
-            return Parse(bundle, out legacy);
+            bool legacy, recovered;
+            return Parse(bundle, out legacy, out recovered);
         }
 
-        private static Dictionary<string, string> Parse(string bundle, out bool legacy)
+        private static Dictionary<string, string> Parse(string bundle, out bool legacy, out bool recovered)
         {
             legacy = true;
+            recovered = false;
             if (bundle == null || bundle.IndexOf('\0') >= 0) return null;
             int offset = bundle.StartsWith("\uFEFF", StringComparison.Ordinal) ? 1 : 0;
             string first = FramingLine(bundle, ref offset);
             legacy = first != Header;
             Dictionary<string, string> sections = legacy ? ParseLegacy(bundle) : ParseFramed(bundle, offset);
             if (sections == null) return null;
-            foreach (string row in Lines(sections["settings"]))
-            {
-                string trimmed = row.Trim();
-                if (trimmed.Length > 0 && trimmed[0] != '#' && trimmed[0] != ';' && trimmed.IndexOf('=') <= 0)
-                    return null;
-            }
-            return sections;
+            // Verify the original frame and its digest before repairing old error text.
+            string original = sections["settings"];
+            sections["settings"] = Settings.NormalizeFeishuHistory(original);
+            recovered = sections["settings"] != original;
+            return Settings.ValidIni(sections["settings"]) ? sections : null;
         }
 
         private static Dictionary<string, string> ParseFramed(string bundle, int offset)
@@ -216,13 +227,13 @@ namespace ChinaClock
 
         internal static ImportPreview Preview(string path)
         {
-            bool legacy;
+            bool legacy, recovered;
             Dictionary<string, string> sections;
-            try { sections = Parse(File.ReadAllText(path, LocalDataFile.Utf8), out legacy); }
+            try { sections = Parse(LocalDataFile.ReadText(File.ReadAllBytes(path)), out legacy, out recovered); }
             catch (DecoderFallbackException ex) { throw new FormatException("文件不是可读取的配置备份文本。", ex); }
             if (sections == null)
-                throw new FormatException("文件头、分段长度、校验值或结束标记不完整，或旧版备份的设置段无效。");
-            return new ImportPreview(sections, legacy);
+                throw new FormatException("文件头、分段长度、校验值或结束标记不完整，或设置段无效。");
+            return new ImportPreview(sections, legacy, recovered);
         }
 
         internal static string Import(ImportPreview preview, bool confirmedClear)
@@ -250,8 +261,8 @@ namespace ChinaClock
                     lock (CalendarSync.SelectionGate)
                     lock (HolidayOverrides.Gate)
                     {
-                        string recovery = ReplaceFiles(sections, new[] { Settings.FilePath, CalendarData.OverrideFilePath, AgendaStore.FilePath }, preview);
-                        Settings.LoadLines(settings);
+                        string recovery = ReplaceFiles(sections, DataPaths(), preview);
+                        Settings.ApplyImported(sections["settings"]);
                         AgendaStore.RecordRestore();
                         return recovery;
                     }
@@ -299,13 +310,12 @@ namespace ChinaClock
                 {
                     string content;
                     if (!sections.TryGetValue(SectionNames[i], out content)) continue;
-                    bool previewsAgenda = preview != null && SectionNames[i] == "agenda";
-                    byte[] original = previewsAgenda ? preview.AgendaBefore : LocalDataFile.ReadOptional(destinations[i]);
+                    byte[] original = preview != null ? preview.Before[i] : LocalDataFile.ReadOptional(destinations[i]);
                     // Reject a stale preview before replacing any section.
-                    if (previewsAgenda) LocalDataFile.VerifyOriginal(destinations[i], original);
+                    if (preview != null) LocalDataFile.VerifyOriginal(destinations[i], original);
                     var file = new PreparedFile(destinations[i], content, original);
                     files.Add(file);
-                    if (previewsAgenda) agenda = file;
+                    if (preview != null && SectionNames[i] == "agenda") agenda = file;
                 }
                 foreach (PreparedFile file in files) file.Commit();
                 return agenda == null ? null : agenda.KeepRecovery();

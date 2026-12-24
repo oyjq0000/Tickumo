@@ -1268,12 +1268,12 @@ namespace ChinaClock
                 Check(lines, ref fails, "应用图标 可解码", testIcon.Width > 0 && testIcon.Height > 0,
                     testIcon.Width + "x" + testIcon.Height);
 
-            lines.Add("");
             Action<string, bool, string> report = delegate(string name, bool passed, string detail)
             {
                 Check(lines, ref fails, name, passed, detail);
             };
             UpdateTests.Run(report);
+            PatchRegressionTests.Run(report);
             FileAuditTests.Run(report);
             IcsTests.Run(report);
             UiAuditTests.Run(report);

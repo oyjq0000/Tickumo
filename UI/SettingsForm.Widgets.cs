@@ -167,7 +167,6 @@ namespace ChinaClock
 
         internal void OpenSettingsPage(int page)
         {
-            FlushText();
             CommitCalendarFont();
             _page = page;
             BuildPage();

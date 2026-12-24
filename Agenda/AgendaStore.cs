@@ -5,13 +5,12 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
-using System.Text.RegularExpressions;
 
 namespace ChinaClock
 {
     // ============================ 日程备忘 ============================
 
-    // 单条日程。三种来源（agenda.txt 每行一条）：
+    // 单条日程。agenda.txt 每行一条，支持跨天、倒数和本地重复规则，例如
     //   2026-11-05|提交周报      一次性
     //   每年 05-20|结婚纪念日     公历每年重复
     //   农历 08-15|妈妈生日       农历每年重复
@@ -51,18 +50,6 @@ namespace ChinaClock
         private static string _reminderBinding, _reminderZone;
         private static Dictionary<string, List<DateTime>> _reminderTimes;
         internal static long Revision { get { return Interlocked.Read(ref _revision); } }
-        // 提前 N 天前缀：中文 提前 / 英文 advance（大小写不敏感；英文别名供 AI/跨平台脚本生成，见 MCP bridge）
-        private static readonly Regex AdvanceRx = new Regex("^(?:提前|advance)\\s*(\\d{1,2})\\s*",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
-        // 剥离类型前缀并吞掉紧随的空白；忽略大小写（中文不受影响）。英文别名同义：
-        // 倒数=countdown 农历=lunar 每年/公历=yearly/solar
-        private static bool CutPrefix(ref string s, string p)
-        {
-            if (!s.StartsWith(p, StringComparison.OrdinalIgnoreCase)) return false;
-            s = s.Substring(p.Length).TrimStart();
-            return true;
-        }
 
         // 数据目录：CHINA_CLOCK_DATA_DIR 环境变量 > %APPDATA%\ChinaClock。
         // 环境变量供测试/便携场景把数据整体指到独立目录（审查 T15：交互测试脚本
@@ -72,20 +59,8 @@ namespace ChinaClock
 
         private static string ResolveDataDir()
         {
-            try
-            {
-                string env = Environment.GetEnvironmentVariable("CHINA_CLOCK_DATA_DIR");
-                if (!string.IsNullOrEmpty(env))
-                {
-                    // 规范化成绝对路径（审查 S07）：相对路径会随工作目录变化，
-                    // 导致实例身份、MCP 导出与实际数据位置对不上
-                    string s = env.Trim();
-                    try { s = Path.GetFullPath(s); } catch { }
-                    s = s.TrimEnd('\\', '/');
-                    return s.Length > 0 ? s : env;
-                }
-            }
-            catch { }
+            string env = Environment.GetEnvironmentVariable("CHINA_CLOCK_DATA_DIR");
+            if (!string.IsNullOrWhiteSpace(env)) return NormalizeDir(env);
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ChinaClock");
         }
 
@@ -101,94 +76,18 @@ namespace ChinaClock
             catch { }
         }
 
-        // 解析单行；格式不符返回 null（纯函数，自测覆盖）
+        // 快记保留带提前天数的条目，修改这些条目请用日程管理。
         internal static AgendaItem ParseLine(string line)
         {
-            if (line == null) return null;
-            string t = line.Trim();
-            int i = t.IndexOf('|');
-            if (i <= 0) return null;
-            string left = t.Substring(0, i).Trim();
-            string text = t.Substring(i + 1).Trim();
-            if (text.Length == 0) return null;
-
-            AgendaItem it = new AgendaItem();
-            // 提前 N 天提醒前缀（A7）：提前 3 2027-06-07|高考 / 提前 3 倒数 2027-06-07|高考；
-            // 带此前缀的条目不从编辑器覆盖（防复制），改动请直接编辑 agenda.txt
-            if (CutPrefix(ref left, "分钟 "))
-            {
-                int space = left.IndexOf(' ');
-                if (space <= 0 || !int.TryParse(left.Substring(0, space), NumberStyles.None,
-                    CultureInfo.InvariantCulture, out it.LeadMinutes) || it.LeadMinutes > 60) return null;
-                left = left.Substring(space + 1).Trim();
-            }
-            if (CutPrefix(ref left, "每天 ")) it.Repeat = "每天";
-            else if (CutPrefix(ref left, "每周 ")) it.Repeat = "每周";
-            else if (CutPrefix(ref left, "工作日 ")) it.Repeat = "工作日";
-            Match adv = AdvanceRx.Match(left);
-            if (adv.Success) { it.AdvanceDays = int.Parse(adv.Groups[1].Value, CultureInfo.InvariantCulture); left = left.Substring(adv.Length).Trim(); }
-            if (CutPrefix(ref left, "倒数") || CutPrefix(ref left, "countdown"))
-            {
-                // 倒数日：倒数 2027-06-07|高考 → 目标日提醒 + 卡片/清单显示倒计时
-                DateTime cd;
-                if (!DateTime.TryParseExact(left, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out cd)) return null;
-                it.Countdown = true;
-                it.Date = cd.Date;
-            }
-            else if (CutPrefix(ref left, "农历") || CutPrefix(ref left, "lunar"))
-            {
-                int dash = left.IndexOf('-');
-                int m, d;
-                if (dash <= 0 || !int.TryParse(left.Substring(0, dash), out m) || !int.TryParse(left.Substring(dash + 1), out d)) return null;
-                if (m < 1 || m > 12 || d < 1 || d > 30) return null;
-                it.LunarMonth = m; it.LunarDay = d;
-            }
-            else if (CutPrefix(ref left, "每年") || CutPrefix(ref left, "公历") || CutPrefix(ref left, "yearly") || CutPrefix(ref left, "solar"))
-            {
-                int dash = left.IndexOf('-');
-                int m, d;
-                if (dash <= 0 || !int.TryParse(left.Substring(0, dash), out m) || !int.TryParse(left.Substring(dash + 1), out d)) return null;
-                // 审查 T10：完整校验月日组合——02-31/04-31 这类不存在的组合直接拒绝，
-                // 否则带提前量时 new DateTime 抛异常会中断整轮提醒扫描。
-                // 02-29 按约定接受（闰年生效，OccursOn 天然只在闰年命中）
-                if (!AgendaLine.IsValidSolarDay(m, d)) return null;
-                it.SolarMonth = m; it.SolarDay = d;
-            }
-            else
-            {
-                // 一次性：单日期，或 "开始 结束"（跨天区间，如 2026-01-01 2026-01-05）
-                int sp = left.IndexOf(' ');
-                string s1 = sp > 0 ? left.Substring(0, sp).Trim() : left;
-                DateTime d0;
-                if (!DateTime.TryParseExact(s1, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out d0)) return null;
-                it.Date = d0.Date;
-                if (sp > 0)
-                {
-                    DateTime d2;
-                    if (!DateTime.TryParseExact(left.Substring(sp + 1).Trim(), "yyyy-MM-dd",
-                            CultureInfo.InvariantCulture, DateTimeStyles.None, out d2) || d2 < d0) return null;
-                    it.EndDate = d2.Date;
-                }
-            }
-
-            Match tm = AgendaLine.TimePrefix.Match(text);
-            if (tm.Success)
-            {
-                it.Time = tm.Groups[1].Value;
-                text = text.Substring(tm.Length).Trim();
-                if (text.Length == 0) return null;
-            }
-            if ((it.LeadMinutes >= 0 && it.Time == null) ||
-                (it.Repeat.Length > 0 && (it.Yearly || it.Countdown || it.IsMultiDay))) return null;
-            it.Text = text;
-            return it;
+            return AgendaLine.Parse<AgendaItem>(line, true);
         }
 
-        // 读取失败标记（审查 T02）：文件被占用/IO 错误 ≠ 没有日程。置位后所有查询
-        // 返回空、所有写路径拒绝执行，避免把读失败当成"本地全删"去覆盖或同步
+        // 整份文件不可读时停止本轮处理。单条格式错误仅提示用户，不影响其他行。
         private static volatile string _loadError;
+        private static volatile string _rowWarning;
+        internal static string RowWarning { get { return _rowWarning; } }
 
-        // 最近一次读取失败原因；null=读取正常。供管理器/同步展示可读错误
+        // 最近一次读取或保存失败的原因，供管理器显示。
         public static string LoadError { get { return _loadError; } }
 
         public static void Reload()
@@ -212,19 +111,30 @@ namespace ChinaClock
                 {
                     EnsureFile();
                     var items = new List<AgendaItem>();
-                    foreach (string raw in File.ReadAllLines(FilePath))
+                    int rowNumber = 0, firstInvalid = 0, invalidCount = 0;
+                    foreach (string raw in AgendaFile.Lines(File.ReadAllBytes(FilePath)))
                     {
-                        AgendaItem item = ParseLine(raw);
-                        if (item == null) continue;
-                        item.SourceLine = raw.Trim();
+                        rowNumber++;
+                        string row = raw.Trim();
+                        if (row.Length == 0 || row[0] == '#') continue;
+                        AgendaItem item = ParseLine(row);
+                        if (item == null)
+                        {
+                            if (invalidCount++ == 0) firstInvalid = rowNumber;
+                            continue;
+                        }
+                        item.SourceLine = row;
                         items.Add(item);
                     }
+                    _rowWarning = invalidCount == 0 ? null : "已保留 " + invalidCount +
+                        " 行无法识别的内容，请点「文本编辑」检查第 " + firstInvalid + " 行。";
                     _loadError = null;
                     _items = items;
                     return items;
                 }
                 catch (Exception ex)
                 {
+                    _rowWarning = null;
                     _loadError = ex.Message;
                     return null;
                 }
@@ -462,6 +372,9 @@ namespace ChinaClock
         //    顺延下一个农历年
         internal static bool TryNextLunarOccurrence(DateTime today, int lunarMonth, int lunarDay, out DateTime occur)
         {
+            occur = DateTime.MinValue;
+            if (!CalendarData.InLunarRange(today) || lunarMonth < 1 || lunarMonth > 12 ||
+                lunarDay < 1 || lunarDay > 30) return false;
             long key = ((long)(today.Date - new DateTime(2000, 1, 1)).Days) * 10000L + lunarMonth * 100 + lunarDay;
             if (_lunarOccurCache.Count > 1000) _lunarOccurCache.Clear(); // 每日每条目一键，防无限增长
             DateTime hit;
@@ -473,7 +386,8 @@ namespace ChinaClock
             }
             int lyNow, lmDummy, ldDummy; bool leapDummy;
             CalendarData.LunarOf(today, out lyNow, out lmDummy, out leapDummy, out ldDummy); // 今天所属农历年
-            for (int y = lyNow; y <= lyNow + 3; y++)
+            // 某月可能连续四年以上没有三十。只在历法支持范围内顺延。
+            for (int y = lyNow; y <= LastLunarYear; y++)
             {
                 bool ok;
                 try { hit = CalendarData.LunarDate(y, lunarMonth, lunarDay); ok = true; }
@@ -483,6 +397,13 @@ namespace ChinaClock
             _lunarOccurCache[key] = DateTime.MinValue;
             occur = DateTime.MinValue;
             return false;
+        }
+
+        private static readonly int LastLunarYear = GetLastLunarYear();
+        private static int GetLastLunarYear()
+        {
+            var calendar = new ChineseLunisolarCalendar();
+            return calendar.GetYear(calendar.MaxSupportedDateTime);
         }
 
         private static readonly Dictionary<long, DateTime> _lunarOccurCache = new Dictionary<long, DateTime>();
@@ -625,7 +546,7 @@ namespace ChinaClock
                     {
                         if (!next.SequenceEqual(raw))
                         {
-                            if (!WriteLinesAtomic(next)) throw new IOException("未能写入日程文件。");
+                            snapshot.ReplaceLines(next);
                             changed = true;
                             committed = AgendaReminderTimes.CaptureWrite(next);
                             if (committed == null) throw new IOException("同步写入后日程文件被其他程序修改。");
@@ -640,14 +561,9 @@ namespace ChinaClock
             }
         }
 
-        // 目录规范化：绝对路径 + 去掉尾部分隔符（Windows 上 "C:\A" 与 "C:\A\" 视为同一目录）
         internal static string NormalizeDir(string dir)
         {
-            if (string.IsNullOrEmpty(dir)) return dir;
-            string s = dir.Trim();
-            try { s = Path.GetFullPath(s); } catch { }
-            s = s.TrimEnd('\\', '/');
-            return s.Length == 0 ? dir : s;
+            return AgendaFile.NormalizeDir(dir);
         }
 
         // 纯函数（--selftest 覆盖）：原始行 → 有效日程行（保序、去重、剔注释与非法行）
@@ -713,9 +629,9 @@ namespace ChinaClock
                 }
 
             string binding;
-            lock (CalendarSync.SelectionGate) { binding = CalendarSync.FeishuBinding; }
+            lock (CalendarSync.SelectionGate) { binding = CalendarSync.EditBinding; }
             List<string> peek;
-            try { peek = new List<string>(File.ReadAllLines(FilePath)); }
+            try { peek = new List<string>(ReadForEditing().Lines); }
             catch (Exception ex) { return "读取日程文件失败，未保存：" + ex.Message; }
             List<string> earlyConflicts;
             MergeManagerEdits(peek, edits, out earlyConflicts);
@@ -734,14 +650,14 @@ namespace ChinaClock
                 catch (Exception ex) { return "读取日程文件失败，未保存：" + ex.Message; }
                 var raw = new List<string>(snapshot.Lines);
 
-                // 用户已确认过冲突（或无冲突）：二次合并遇到新冲突按追加处理，不再弹窗
+                // 仅提交用户看到的冲突集合。新冲突需要退出锁后重新编辑确认。
                 List<string> conflicts;
                 List<string> next = MergeManagerEdits(raw, edits, out conflicts);
-                if (requireOriginal && conflicts.Count > 0) return changed;
+                if (!conflicts.SequenceEqual(earlyConflicts, StringComparer.Ordinal)) return changed;
                 var changedRows = ChangedManagerRows(raw, edits);
                 if (changedRows.Count == 0 && next.SequenceEqual(raw)) return null;
                 replacements = AgendaEditEvidence.FindManagerReplacements(raw, next, edits);
-                if (!SaveEdit(snapshot, next, changedRows, replacements, binding)) return "写盘失败，原文件未改动。";
+                if (!SaveEdit(snapshot, next, changedRows, replacements, binding)) return "无法保存日程，请检查文件状态后重试。" + _loadError;
             }
             WidgetCountdown.FollowEdits(replacements);
             return null;
@@ -767,19 +683,22 @@ namespace ChinaClock
         }
 
         private static bool SaveEdit(AgendaSyncSnapshot before, List<string> next, HashSet<string> changedRows,
-            List<KeyValuePair<string, string>> replacements = null, string feishuBinding = null)
+            List<KeyValuePair<string, string>> replacements = null, string editBinding = null)
         {
             lock (CacheGate)
             {
-                try { before.VerifyCurrent(); }
+                try
+                {
+                    before.VerifyCurrent();
+                    before.ReplaceLines(next);
+                }
                 catch (Exception ex) { _loadError = ex.Message; return false; }
-                if (!WriteLinesAtomic(next)) return false;
                 AgendaSyncSnapshot written = null;
                 try
                 {
                     written = AgendaReminderTimes.CaptureWrite(next);
-                    if (written != null && feishuBinding != null)
-                        AgendaEditEvidence.RecordManagerEdits(feishuBinding, replacements, written);
+                    if (written != null && editBinding != null)
+                        AgendaEditEvidence.RecordManagerEdits(editBinding, replacements, written);
                     AgendaReminderTimes.Preserve(before, written, AgendaReminderSource.Current(), MainClock.Zone.Id,
                         changedRows, replacements);
                 }
@@ -844,7 +763,7 @@ namespace ChinaClock
             return guard;
         }
 
-        // 单条日程 → 规范行（WriteFile 与日程管理弹窗的保存预览共用）
+        // 单条日程转为规范行，供快记、日程管理、同步等路径共用
         // 日期一律 InvariantCulture（审查 T13：默认文化如 th-TH 会把 2027 写成佛历 2570）
         internal static string BuildLine(AgendaItem it)
         {
@@ -857,7 +776,7 @@ namespace ChinaClock
             return d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         }
 
-        // 文件表头注释（EnsureFile / WriteFile / Set 新建共用）
+        // 首次创建日程文件时的格式示例
         internal static List<string> HeaderLines()
         {
             return new List<string>
@@ -872,36 +791,6 @@ namespace ChinaClock
                 "#   分钟 15 工作日 2027-01-04|09:30 例会  本地规则，支持每天、每周或工作日",
                 "# 内容开头可带时间：2026-11-05|15:00 例会 → 当天 15:00 弹提醒",
             };
-        }
-
-        // 行级保存共用同目录临时文件、原子替换与 .bak 备份。
-        // 不支持 File.Replace 的文件系统沿用兼容拷贝。
-        internal static bool WriteLinesAtomic(List<string> lines)
-        {
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
-                string tmp = FilePath + ".tmp-" + Guid.NewGuid().ToString("N");
-                File.WriteAllLines(tmp, lines.ToArray(), new UTF8Encoding(false));
-                string bak = FilePath + ".bak";
-                try
-                {
-                    if (File.Exists(FilePath)) File.Replace(tmp, FilePath, bak);
-                    else File.Move(tmp, FilePath);
-                }
-                catch (PlatformNotSupportedException) { FallBackCopy(tmp, bak); }
-                catch (IOException) { FallBackCopy(tmp, bak); }
-                return true;
-            }
-            catch { return false; }
-        }
-
-        // File.Replace 不可用（POSIX/特殊文件系统）时的回退：旧内容先拷贝为 .bak 再覆盖
-        private static void FallBackCopy(string tmp, string bak)
-        {
-            try { if (File.Exists(FilePath)) File.Copy(FilePath, bak, true); } catch { }
-            File.Copy(tmp, FilePath, true);
-            try { File.Delete(tmp); } catch { }
         }
     }
 }

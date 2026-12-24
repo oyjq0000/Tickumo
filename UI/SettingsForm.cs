@@ -14,7 +14,7 @@ namespace ChinaClock
     // ============================ 设置窗口 ============================
 
     // U1 设置窗重构：左侧分类导航 + 右侧行式布局（标题+灰色说明+右控件，参考 Win11 设置/ElevenClock）。
-    // 无边框圆角自绘，跟随 PanelPalette 深浅色主题与强调色；改动即时保存（文本框失焦/回车生效）。
+    // 无边框圆角自绘，跟随 PanelPalette 深浅色主题与强调色。选项改动即时保存。
     // 坐标按 96dpi 设计、经 Scale() 按 DPI 缩放（AutoScaleMode 关闭，避免双重缩放）。
     internal sealed partial class SettingsForm : Form
     {
@@ -33,11 +33,10 @@ namespace ChinaClock
         private Rectangle _closeRect;
 
         private bool _building;            // 构建页面期间抑制即时保存事件
-        private bool _textDirty;           // 文本框有未提交编辑（失焦/回车/关窗时兜底提交）
         private int _rowY;                 // 构建当前页时的行游标
 
         // 当前页控件引用（切页重建；即时保存模式下无跨页脏状态）
-        private CheckBox _cbLocal, _cbWeekNum, _cbAutoFetch, _cbAutoStart, _cbHotkey;
+        private CheckBox _cbLocal, _cbWeekNum, _cbAutoFetch, _cbAutoStart, _cbHotkey, _cbReminderHistory;
         private CheckBox _cbCompanion, _cbQuota;
         private ComboBox _cboCompanionActivity, _cboQuotaRefresh;
         private int[] _quotaRefreshValues = new int[0];
@@ -203,7 +202,6 @@ namespace ChinaClock
             {
                 int i = NavHit(e.Location);
                 if (i < 0 || i == _page) return;
-                FlushText();
                 CommitCalendarFont();
                 _page = i;
                 BuildPage();
@@ -224,7 +222,7 @@ namespace ChinaClock
                 _calendarFontCommit.Dispose();
                 if (_quotaStatusTimer != null) { _quotaStatusTimer.Stop(); _quotaStatusTimer.Dispose(); }
             };
-            FormClosing += delegate { FlushText(); CommitCalendarFont(); CloseCalendarPreview(); };
+            FormClosing += delegate { CommitCalendarFont(); CloseCalendarPreview(); };
             FormClosed += delegate
             {
                 foreach (Font f in _fonts) f.Dispose();
@@ -333,7 +331,6 @@ namespace ChinaClock
             tail.BackColor = P.Back;
             _content.Controls.Add(tail);
             _content.Select(); // 滚轮消息发给焦点控件：把焦点交给内容面板，切页后滚轮即可直接滚动
-            _textDirty = false;
             }
             finally { _building = false; }
         }
@@ -603,41 +600,6 @@ namespace ChinaClock
             return b;
         }
 
-        // 文本框外包圆角描边容器（AgendaEditor 同款视觉）；失焦/回车提交，输入仅标脏
-        private Panel NewTextWrap(TextBox tb, int w, int h)
-        {
-            Panel box = new Panel();
-            box.Size = new Size(w, h);
-            Color bg = P.Dark ? Color.FromArgb(40, 40, 40) : Color.FromArgb(250, 250, 250);
-            Color bd = P.Dark ? Color.FromArgb(72, 72, 72) : Color.FromArgb(216, 216, 216);
-            box.Paint += delegate(object s, PaintEventArgs e2)
-            {
-                Graphics g = e2.Graphics;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                Rectangle rb = new Rectangle(0, 0, box.Width - 1, box.Height - 1);
-                using (GraphicsPath p = UiDraw.RoundedPath(rb, 6))
-                {
-                    using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, p);
-                    using (Pen pen = new Pen(bd)) g.DrawPath(pen, p);
-                }
-            };
-            tb.BorderStyle = BorderStyle.None;
-            tb.Font = _fCtl;
-            tb.BackColor = bg;
-            tb.ForeColor = P.Text;
-            tb.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; // AddRowFull 拉宽容器时跟随
-            tb.Width = w - Scale(20);
-            tb.Location = new Point(Scale(10), (h - tb.Height) / 2);
-            tb.TextChanged += delegate { _textDirty = true; };
-            tb.LostFocus += delegate { FlushText(); };
-            tb.KeyDown += delegate(object s, KeyEventArgs e)
-            {
-                if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; FlushText(); }
-            };
-            box.Controls.Add(tb);
-            return box;
-        }
-
         private Panel NewThemeRadios()
         {
             Panel pn = new Panel();
@@ -804,6 +766,9 @@ namespace ChinaClock
             AddRow("日程提醒提前", "日程开始前弹出气泡提醒的提前量", _cboAdv, false);
             _cbHotkey = NewCheck(Settings.HotkeyEnabled);
             AddRow("全局热键 Ctrl+Alt+C", "打开/关闭日历面板（与其他程序热键冲突时静默放弃）", _cbHotkey, false);
+            _cbReminderHistory = NewCheck(Settings.ReminderHistoryEnabled);
+            _cbReminderHistory.AccessibleName = "保存提醒历史";
+            AddRow("保存提醒历史", "将日程提醒内容以明文保存在本机，最多保留两份日志", _cbReminderHistory, false);
         }
 
         private static int ClampAction(int v, int defIdx)
@@ -1243,11 +1208,11 @@ namespace ChinaClock
             {
                 try
                 {
-                    SaveFileDialog dlg = new SaveFileDialog();
-                    dlg.Filter = "配置备份 (*.txt)|*.txt";
-                    dlg.FileName = Brand.DisplayName + "-备份-" + DateTime.Now.ToString("yyyyMMdd") + ".txt";
-                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    using (var dlg = new SaveFileDialog())
                     {
+                        dlg.Filter = "配置备份 (*.txt)|*.txt";
+                        dlg.FileName = Brand.DisplayName + "-备份-" + DateTime.Now.ToString("yyyyMMdd") + ".txt";
+                        if (dlg.ShowDialog(this) != DialogResult.OK) return;
                         ConfigBundle.Export(dlg.FileName);
                         MessageBox.Show("已导出到：\n" + dlg.FileName, Brand.DisplayName);
                     }
@@ -1269,7 +1234,7 @@ namespace ChinaClock
                 ConfigBundle.ImportPreview preview;
                 try { preview = ConfigBundle.Preview(path); }
                 catch (FormatException ex) { MessageBox.Show(this, "备份格式错误。\n" + ex.Message, Brand.DisplayName); return; }
-                catch (Exception ex) { MessageBox.Show(this, "无法读取备份或当前日程。\n" + ex.Message, Brand.DisplayName); return; }
+                catch (Exception ex) { MessageBox.Show(this, "无法读取备份或当前数据文件。\n" + ex.Message, Brand.DisplayName); return; }
                 if (MessageBox.Show(this, preview.Summary + "\n\n还原会暂停日历双向同步。恢复同步前请核对两端日程，恢复后按同步规则对账。", Brand.DisplayName,
                     MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
                 bool confirmedClear = false;
@@ -1396,6 +1361,7 @@ namespace ChinaClock
                     if (_cboAdv.SelectedIndex >= 0) Settings.RemindAdvanceMinutes = _advOptions[_cboAdv.SelectedIndex];
                     if (_cboNextAgenda.SelectedIndex >= 0) Settings.NextAgendaTip = _cboNextAgenda.SelectedIndex;
                     Settings.HotkeyEnabled = _cbHotkey.Checked;
+                    Settings.ReminderHistoryEnabled = _cbReminderHistory.Checked;
                     break;
                 case 3:
                     Settings.AutoFetchHolidays = _cbAutoFetch.Checked;
@@ -1434,13 +1400,6 @@ namespace ChinaClock
                 Apply();
         }
 
-        // 文本框编辑提交（失焦/回车/关窗兜底）；无未提交编辑时为空操作
-        private void FlushText()
-        {
-            if (_building || !_textDirty) return;
-            _textDirty = false;
-            Apply();
-        }
 
         // 主题/强调色变更（或导入/恢复默认）后：重载配色并重建当前页
         private void Retheme()

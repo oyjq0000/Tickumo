@@ -60,7 +60,7 @@ foreach ($directory in @('Core', 'Calendar', 'Agenda', 'Sync', 'Quota', 'UI', 'T
     $mainSources += @(Get-ChildItem -LiteralPath (Join-Path $repoRoot $directory) -Filter '*.cs' -Recurse -File |
         Sort-Object FullName | ForEach-Object { $_.FullName })
 }
-$sharedSources = @($versionSource) + @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'Shared') -Filter '*.cs' -File |
+$sharedSources = @($versionSource, (Join-Path $repoRoot 'Core\LocalDataFile.cs')) + @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'Shared') -Filter '*.cs' -File |
     Sort-Object FullName | ForEach-Object { $_.FullName })
 
 $mainExe = Join-Path $output 'TaskbarChinaClock.exe'

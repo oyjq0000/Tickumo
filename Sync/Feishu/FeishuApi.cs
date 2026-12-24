@@ -47,7 +47,9 @@ namespace ChinaClock
 
         private static string _token = "";
         private static string _tokenCredentials = "";
-        private static DateTime _tokenExp = DateTime.MinValue;
+        private static DateTime _tokenExpiresUtc = DateTime.MinValue;
+        private const int MaxResponseBytes = 8 * 1024 * 1024;
+        private const int MaxErrorBytes = 64 * 1024;
         private static readonly object _lock = new object();
         public static string LastError = "";
         // F3：最近一次 HTTP 状态与飞书业务码，供 FeishuSync.ClassifyError 做错误分类。
@@ -68,6 +70,7 @@ namespace ChinaClock
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = method;
+                req.AllowAutoRedirect = false;
                 req.ContentType = "application/json; charset=utf-8";
                 req.UserAgent = "ChinaClock/1.0";
                 req.Timeout = 15000;
@@ -80,11 +83,11 @@ namespace ChinaClock
                     using (Stream st = req.GetRequestStream()) st.Write(bs, 0, bs.Length);
                 }
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                using (Stream input = resp.GetResponseStream())
                 {
                     status = (int)resp.StatusCode;
                     LastStatus = status;
-                    string text = sr.ReadToEnd();
+                    string text = Json.ReadLimited(input, MaxResponseBytes);
                     LastBizCode = PeekBizCode(text);
                     return text;
                 }
@@ -96,9 +99,24 @@ namespace ChinaClock
                 {
                     status = (int)er.StatusCode;
                     LastStatus = status;
-                    using (er)
-                    using (StreamReader sr = new StreamReader(er.GetResponseStream(), Encoding.UTF8)) LastError = sr.ReadToEnd();
-                    LastBizCode = PeekBizCode(LastError);
+                    try
+                    {
+                        using (er)
+                        using (Stream input = er.GetResponseStream())
+                        {
+                            string error = Json.ReadLimited(input, MaxErrorBytes);
+                            LastBizCode = PeekBizCode(error);
+                            string message = Json.Str(Json.Obj(Json.Parse(error)), "msg");
+                            LastError = string.IsNullOrWhiteSpace(message) ? "飞书请求失败，HTTP " + status
+                                : FeishuSync.OneLineLimit(message, 320);
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // An incomplete error body cannot establish deletion of a calendar or event.
+                        LastStatus = status = LastBizCode = 0;
+                        LastError = "飞书错误响应无法完整读取，请稍后重试。";
+                    }
                 }
                 else LastError = ex.Message;
                 return null;
@@ -147,7 +165,7 @@ namespace ChinaClock
             string credentials = CalendarSyncState.Fingerprint(new[] { appId, secret });
             lock (_lock)
             {
-                if (!force && _tokenCredentials == credentials && _token.Length > 0 && DateTime.Now < _tokenExp)
+                if (!force && _tokenCredentials == credentials && _token.Length > 0 && DateTime.UtcNow < _tokenExpiresUtc)
                     return _token;
                 return GetTokenWith(appId, secret);
             }
@@ -178,30 +196,26 @@ namespace ChinaClock
                 _token = tk;
                 _tokenCredentials = CalendarSyncState.Fingerprint(new[] { appId, secretPlain });
                 double exp = Json.Num(d, "expire", 7200);
-                if (exp < 600) exp = 600;
-                _tokenExp = DateTime.Now.AddSeconds(exp - 300);
+                _tokenExpiresUtc = DateTime.UtcNow.AddSeconds(Math.Max(0, Math.Min(exp, 7200) - 300));
                 return _token;
             }
         }
 
-        // R4：主动失效共享 token 缓存。Connect 用候选凭据鉴权成功后若后续步骤失败
-        //（补字段权限报错/换 App ID 重连后放弃等），Settings 仍是旧凭据而缓存里是
-        // 候选应用的 token——不失效则后台 MaybePoll 最长 2 小时拿错 token 访问
-        // 旧表，报出误导性错误。失败即调用（Connect 用 try/finally 保证）
+        // 连接未完成时清理候选应用的令牌，后续同步按已保存的凭据重新鉴权。
         public static void InvalidateToken()
         {
             lock (_lock)
             {
                 _token = "";
                 _tokenCredentials = "";
-                _tokenExp = DateTime.MinValue;
+                _tokenExpiresUtc = DateTime.MinValue;
             }
         }
 
         // R4：进程内是否存在有效 token 缓存（自测/诊断用）
         internal static bool HasCachedToken
         {
-            get { lock (_lock) { return _token.Length > 0 && DateTime.Now < _tokenExp; } }
+            get { lock (_lock) { return _token.Length > 0 && DateTime.UtcNow < _tokenExpiresUtc; } }
         }
 
         private static bool CodeOk(Dictionary<string, object> d) { return d != null && (int)Json.Num(d, "code", -1) == 0; }
@@ -223,18 +237,11 @@ namespace ChinaClock
             if (string.IsNullOrEmpty(calId))
             {
                 LastError = Describe(d, "创建日历");
-                // code=0 却取不到字段 → 响应结构与预期不符，附原始片段便于定位
                 if (d != null && (int)Json.Num(d, "code", -1) == 0)
-                    LastError += "\n（响应结构与预期不符，原始内容：" + Truncate(resp, 200) + "）";
+                    LastError = "创建日历失败，响应缺少日历 ID。";
                 return null;
             }
             return calId;
-        }
-
-        private static string Truncate(string s, int n)
-        {
-            if (string.IsNullOrEmpty(s)) return "";
-            return s.Length <= n ? s : s.Substring(0, n) + "…";
         }
 
         // 把用户加为日历成员（writer=编辑者，手机端可直接增删改日程）。

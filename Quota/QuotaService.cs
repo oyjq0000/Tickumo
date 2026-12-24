@@ -6,7 +6,7 @@ using System.Threading;
 namespace ChinaClock
 {
     // 单航班刷新、按订阅保留最后一次成功值、后台线程不直接接触 WinForms。
-    // generation 同时承担实例/操作生命周期：停用、选择变化或销毁后，在途结果不得提交。
+    // 每个批次拥有独立的取消令牌。停止后不能再查询下一项，也不能提交旧结果。
     internal sealed class QuotaService : IDisposable
     {
         private readonly object _gate = new object();
@@ -14,8 +14,7 @@ namespace ChinaClock
         private readonly string _sourceName;
         private QuotaSourceResult[] _rows = new QuotaSourceResult[0];
         private QuotaSourceInfo[] _sources = new QuotaSourceInfo[0];
-        private int _generation;
-        private bool _refreshing;
+        private CancellationTokenSource _active;
         private bool _restartPending;
         private bool _disposed;
         private DateTime _nextRefreshUtc;
@@ -68,7 +67,7 @@ namespace ChinaClock
 
         public bool IsRefreshing
         {
-            get { lock (_gate) return !_disposed && _refreshing; }
+            get { lock (_gate) return !_disposed && _active != null; }
         }
 
         public DateTime LastSuccessUtc { get { lock (_gate) return _lastSuccessUtc; } }
@@ -81,7 +80,7 @@ namespace ChinaClock
                 lock (_gate)
                 {
                     if (_disposed) return "订阅额度已停用";
-                    if (_refreshing) return IsDemo ? "正在刷新演示数据…" : "正在查询已选订阅…";
+                    if (_active != null) return IsDemo ? "正在刷新演示数据…" : "正在查询已选订阅…";
                     if (IsDemo)
                         return "演示数据 · 更新于 " + MainClock.ConvertFromUtc(_lastSuccessUtc).ToString("HH:mm:ss", CultureInfo.InvariantCulture);
                     if (_discoveryError.Length > 0) return _sourceName + " · " + _discoveryError;
@@ -139,12 +138,11 @@ namespace ChinaClock
 
         public void Refresh()
         {
-            int operation;
+            CancellationTokenSource operation;
             lock (_gate)
             {
-                if (_disposed || _refreshing) return;
-                _refreshing = true;
-                operation = ++_generation;
+                if (_disposed || _active != null) return;
+                operation = _active = new CancellationTokenSource();
                 int minutes = Math.Max(1, Math.Min(1440, Settings.QuotaRefreshMinutes));
                 _nextRefreshUtc = DateTime.UtcNow.AddMinutes(minutes);
             }
@@ -159,8 +157,8 @@ namespace ChinaClock
             lock (_gate)
             {
                 if (_disposed) return;
-                refreshNow = !_refreshing;
-                InvalidateCore(refreshNow ? false : true);
+                refreshNow = _active == null;
+                InvalidateCore(!refreshNow);
             }
             RaiseChanged();
             if (refreshNow) Refresh();
@@ -176,38 +174,36 @@ namespace ChinaClock
             RaiseChanged();
         }
 
-        // 调用方持有 _gate。作废旧结果不等于旧网络请求已退出，忙时不能清除 _refreshing。
+        // 调用方持有 _gate。由拥有令牌的工作线程清理 _active，避免新旧批次重叠。
         private void InvalidateCore(bool restart)
         {
-            _generation++;
-            _restartPending = restart && _refreshing;
+            if (_active != null) _active.Cancel();
+            _restartPending = restart && _active != null;
             _rows = new QuotaSourceResult[0];
             _lastSuccessUtc = DateTime.MinValue;
             _nextRefreshUtc = restart ? DateTime.UtcNow : DateTime.MinValue;
         }
 
-        private void RefreshWorker(int operation)
+        private void RefreshWorker(CancellationTokenSource operation)
         {
             try { RefreshWorkerCore(operation); }
             finally
             {
-                bool restart = false, invalidated = false;
+                bool restart, notify;
                 lock (_gate)
                 {
-                    if (!_disposed && _generation != operation && _refreshing)
-                    {
-                        restart = _restartPending;
-                        invalidated = !restart;
-                        _restartPending = false;
-                        _refreshing = false;
-                    }
+                    _active = null;
+                    restart = !_disposed && _restartPending;
+                    notify = !_disposed && !restart;
+                    _restartPending = false;
                 }
+                operation.Dispose();
                 if (restart) Refresh();
-                else if (invalidated) RaiseChanged();
+                else if (notify) RaiseChanged();
             }
         }
 
-        private void RefreshWorkerCore(int operation)
+        private void RefreshWorkerCore(CancellationTokenSource operation)
         {
             QuotaSourceResult[] previous;
             lock (_gate)
@@ -225,7 +221,8 @@ namespace ChinaClock
 
             QuotaSourceInfo[] selected = SelectSources(available);
             bool anySuccess;
-            QuotaSourceResult[] result = QueryAll(_source, selected, previous, out anySuccess);
+            QuotaSourceResult[] result = QueryAll(_source, selected, previous, out anySuccess, operation.Token);
+            if (operation.IsCancellationRequested) return;
 
             // 网络期间 CC Switch 配置或用户选择可能变化。再次发现本地来源并比较查询版本；
             // 不一致时整批丢弃，旧配置的结果永远不能写回新实例生命周期。
@@ -244,11 +241,9 @@ namespace ChinaClock
                     if (!IsCurrentOperation(operation)) return;
                     _sources = verified;
                     PruneChangedRows(verified);
-                    _refreshing = false;
                     _nextRefreshUtc = DateTime.UtcNow;
                     _discoveryError = "订阅配置已变化，等待重新查询";
                 }
-                RaiseChanged();
                 return;
             }
 
@@ -259,9 +254,7 @@ namespace ChinaClock
                 _rows = result;
                 _discoveryError = "";
                 if (anySuccess) _lastSuccessUtc = DateTime.UtcNow;
-                _refreshing = false;
             }
-            RaiseChanged();
         }
 
         private QuotaSourceInfo[] SelectSources(IList<QuotaSourceInfo> available)
@@ -270,7 +263,7 @@ namespace ChinaClock
                 : QuotaSourceSelection.Select(available, Settings.QuotaProviderInstanceIds, Settings.QuotaProviderSelectionSaved);
         }
 
-        private void FinishDiscoveryFailure(int operation, string error)
+        private void FinishDiscoveryFailure(CancellationTokenSource operation, string error)
         {
             lock (_gate)
             {
@@ -279,14 +272,12 @@ namespace ChinaClock
                 for (int i = 0; i < _rows.Length; i++) stale[i] = _rows[i].StaleCopy(error);
                 _rows = stale;
                 _discoveryError = error;
-                _refreshing = false;
             }
-            RaiseChanged();
         }
 
-        private bool IsCurrentOperation(int operation)
+        private bool IsCurrentOperation(CancellationTokenSource operation)
         {
-            return !_disposed && _refreshing && _generation == operation;
+            return !_disposed && _active == operation && !operation.IsCancellationRequested;
         }
 
         private void PruneChangedRows(IList<QuotaSourceInfo> current)
@@ -317,15 +308,17 @@ namespace ChinaClock
         }
 
         internal static QuotaSourceResult[] QueryAll(IQuotaDataSource source,
-            IList<QuotaSourceInfo> selected, IList<QuotaSourceResult> previous, out bool anySuccess)
+            IList<QuotaSourceInfo> selected, IList<QuotaSourceResult> previous, out bool anySuccess,
+            CancellationToken cancellation = default(CancellationToken))
         {
             List<QuotaSourceResult> rows = new List<QuotaSourceResult>();
             anySuccess = false;
             foreach (QuotaSourceInfo info in selected)
             {
+                if (cancellation.IsCancellationRequested) break;
                 try
                 {
-                    QuotaSnapshot[] items = source.Query(info, DateTime.UtcNow);
+                    QuotaSnapshot[] items = QuotaQuery.Run(source, info, DateTime.UtcNow, cancellation);
                     if (items == null || items.Length == 0) throw new QuotaQueryException("接口未返回可展示的额度");
                     foreach (QuotaSnapshot item in items)
                         if (item == null || !string.Equals(item.ProviderInstanceId, info.ProviderInstanceId, StringComparison.Ordinal))
@@ -335,6 +328,7 @@ namespace ChinaClock
                 }
                 catch (Exception ex)
                 {
+                    if (cancellation.IsCancellationRequested) break;
                     QuotaSourceResult old = Find(previous, info);
                     if (old != null && old.Items.Length > 0)
                     {
@@ -386,8 +380,7 @@ namespace ChinaClock
             {
                 if (_disposed) return;
                 _disposed = true;
-                _generation++;
-                _refreshing = false;
+                if (_active != null) _active.Cancel();
                 _restartPending = false;
                 _rows = new QuotaSourceResult[0];
                 _sources = new QuotaSourceInfo[0];

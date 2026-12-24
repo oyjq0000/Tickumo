@@ -10,9 +10,7 @@
 // JSON-RPC 2.0，按行分帧（\n），UTF-8 无 BOM。未知方法回 -32601，坏帧回 -32700 后继续服务。
 // 工具入参一律结构化（yyyy-MM-dd / HH:mm），不接受自然语言日期——解析交给调用方 AI。
 //
-// 零第三方依赖（C# 5，与主程序同款系统自带编译器）：
-//   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:exe ^
-//     -out:ChinaClockMcpBridge.exe -r:System.dll ChinaClockMcpBridge.cs Shared\*.cs
+// 使用 scripts/build.ps1 编译主程序、共用代码和 Bridge。
 //
 // 自测：ChinaClockMcpBridge.exe --selftest（镜像解析/窗口展开/协议编解码/路径解析，结果打印 stdout）
 using ChinaClock;
@@ -36,8 +34,7 @@ internal static class Program
         if (Array.IndexOf(args, "--selftest") >= 0)
         {
             AgendaFileLock.IsolateSelfTest();
-            BridgeSelfTest.Run();
-            return 0;
+            return BridgeSelfTest.Run();
         }
         return Serve();
     }
@@ -50,7 +47,13 @@ internal static class Program
         Stream stdout = Console.OpenStandardOutput();
         while (true)
         {
-            string line = ReadLine(stdin);
+            string line;
+            try { line = ReadLine(stdin); }
+            catch (InvalidDataException ex)
+            {
+                Send(stdout, ErrResp(null, -32700, ex.Message));
+                continue;
+            }
             if (line == null) break; // EOF → 正常退出（宿主关闭进程）
             if (line.Length == 0) continue;
 
@@ -110,14 +113,24 @@ internal static class Program
 
     // 按行读 stdin：MCP stdio = 行分帧 JSON，UTF-8。手动按字节读再解码，
     // 避免重定向流走系统控制台代码页（中文 Windows GBK 会烂中文）
+    private const int MaxFrameBytes = 1024 * 1024;
+
     private static string ReadLine(Stream s)
     {
         var buf = new List<byte>(512);
         int c = s.ReadByte();
         if (c < 0) return null;
-        while (c >= 0 && c != '\n') { if (c != '\r') buf.Add((byte)c); c = s.ReadByte(); }
-        string t = new UTF8Encoding(false).GetString(buf.ToArray());
-        return t.Trim(' ', '\ufeff');
+        // Drain an invalid frame through LF so the next request starts at a known boundary.
+        bool overLimit = false;
+        while (c >= 0 && c != '\n')
+        {
+            if (buf.Count < MaxFrameBytes) buf.Add((byte)c);
+            else overLimit = true;
+            c = s.ReadByte();
+        }
+        if (overLimit) throw new InvalidDataException("MCP 单条请求不能超过 1 MiB。");
+        try { return LocalDataFile.Utf8.GetString(buf.ToArray()).Trim(' ', '\ufeff', '\r'); }
+        catch (DecoderFallbackException) { throw new InvalidDataException("MCP 请求必须为有效的 UTF-8。"); }
     }
 
     private static void Send(Stream s, string json)
@@ -209,7 +222,7 @@ internal static class Program
     }
     internal static Dictionary<string, object> P(string key, object val) { return Obj(key, val); }
 
-    // ============================ agenda.txt 镜像（与主程序 AgendaStore 同步维护）============================
+    // ============================ agenda.txt 读取与 MCP 日程操作============================
 
     // 行格式（同主程序，含英文别名——写侧仍输出中文规范形，别名供 AI/跨平台脚本生成）：
     //   2026-11-05|提交周报            一次性
@@ -221,8 +234,6 @@ internal static class Program
     //   内容开头可带时间：2026-11-05|15:00 例会
     internal static class AgendaCore
     {
-        private static readonly Regex AdvanceRx = new Regex("^(?:提前|advance)\\s*(\\d{1,2})\\s*",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly ChineseLunisolarCalendar Lunar = new ChineseLunisolarCalendar();
 
         public sealed class Item : AgendaLine
@@ -237,13 +248,7 @@ internal static class Program
         public static string DataDir()
         {
             string env = Environment.GetEnvironmentVariable("CHINA_CLOCK_DATA_DIR");
-            if (!string.IsNullOrEmpty(env))
-            {
-                string s = env.Trim();
-                try { s = Path.GetFullPath(s); } catch { }
-                s = s.TrimEnd('\\', '/');
-                if (s.Length > 0) return s;
-            }
+            if (!string.IsNullOrWhiteSpace(env)) return AgendaFile.NormalizeDir(env);
             if (IsMac())
                 return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                     "Library", "Application Support", "ChinaClock");
@@ -266,7 +271,7 @@ internal static class Program
             catch { return false; }
         }
 
-        // 读取并解析全部条目（文件顺序；坏行跳过计数而非整体失败——学 mcp-calendar）
+        // 按文件顺序读取受支持的日程，保留但跳过注释、坏行和桌面专属规则。
         public static List<Item> LoadAll()
         {
             return ParseLines(ReadRawLines());
@@ -291,81 +296,10 @@ internal static class Program
             return list;
         }
 
-        // 剥离类型前缀并吞掉紧随空白（大小写不敏感；与主程序 CutPrefix 同语义）
-        private static bool CutPrefix(ref string s, string p)
-        {
-            if (!s.StartsWith(p, StringComparison.OrdinalIgnoreCase)) return false;
-            s = s.Substring(p.Length).TrimStart();
-            return true;
-        }
-
-        // 单行解析（镜像主程序 AgendaStore.ParseLine，含英文别名；格式不符返回 null）
+        // 查询、预览和写入使用相同范围，桌面专属规则不允许通过 ref 操作。
         public static Item ParseLine(string line)
         {
-            if (line == null) return null;
-            string t = line.Trim();
-            int i = t.IndexOf('|');
-            if (i <= 0) return null;
-            string left = t.Substring(0, i).Trim();
-            string text = t.Substring(i + 1).Trim();
-            if (text.Length == 0) return null;
-
-            var it = new Item();
-            Match adv = AdvanceRx.Match(left);
-            if (adv.Success)
-            {
-                it.AdvanceDays = int.Parse(adv.Groups[1].Value, CultureInfo.InvariantCulture);
-                left = left.Substring(adv.Length).Trim();
-            }
-            if (CutPrefix(ref left, "倒数") || CutPrefix(ref left, "countdown"))
-            {
-                DateTime cd;
-                if (!DateTime.TryParseExact(left, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out cd)) return null;
-                it.Countdown = true;
-                it.Date = cd.Date;
-            }
-            else if (CutPrefix(ref left, "农历") || CutPrefix(ref left, "lunar"))
-            {
-                int dash = left.IndexOf('-');
-                int m, d;
-                if (dash <= 0 || !int.TryParse(left.Substring(0, dash), out m) || !int.TryParse(left.Substring(dash + 1), out d)) return null;
-                if (m < 1 || m > 12 || d < 1 || d > 30) return null;
-                it.LunarMonth = m; it.LunarDay = d;
-            }
-            else if (CutPrefix(ref left, "每年") || CutPrefix(ref left, "公历") || CutPrefix(ref left, "yearly") || CutPrefix(ref left, "solar"))
-            {
-                int dash = left.IndexOf('-');
-                int m, d;
-                if (dash <= 0 || !int.TryParse(left.Substring(0, dash), out m) || !int.TryParse(left.Substring(dash + 1), out d)) return null;
-                if (m < 1 || m > 12 || d < 1 || d > 31) return null;
-                it.SolarMonth = m; it.SolarDay = d;
-            }
-            else
-            {
-                int sp = left.IndexOf(' ');
-                string s1 = sp > 0 ? left.Substring(0, sp).Trim() : left;
-                DateTime d0;
-                if (!DateTime.TryParseExact(s1, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out d0)) return null;
-                it.Date = d0.Date;
-                if (sp > 0)
-                {
-                    DateTime d2;
-                    if (!DateTime.TryParseExact(left.Substring(sp + 1).Trim(), "yyyy-MM-dd",
-                            CultureInfo.InvariantCulture, DateTimeStyles.None, out d2) || d2 < d0) return null;
-                    it.EndDate = d2.Date;
-                }
-                else it.EndDate = DateTime.MinValue;
-            }
-
-            Match tm = AgendaLine.TimePrefix.Match(text);
-            if (tm.Success)
-            {
-                it.Time = tm.Groups[1].Value;
-                text = text.Substring(tm.Length).Trim();
-                if (text.Length == 0) return null;
-            }
-            it.Text = text;
-            return it;
+            return AgendaLine.Parse<Item>(line, false);
         }
 
         // 农历换算（与主程序 CalendarData.ToLunar 同语义，BCL 实现）
@@ -443,7 +377,7 @@ internal static class Program
         }
 
         // 去重身份：语义相同即重复（别名/补位差异不算新日程）；AdvanceDays 参与身份
-        // （提醒策略不同）；Time/Text 原文参与（大小写敏感——与主程序逐字去重口径一致）
+        // （提醒策略不同）。时间已校验为 H:mm 或 HH:mm，按两位小时比较，标题保留大小写。
         public static string Identity(Item it)
         {
             var sb = new StringBuilder();
@@ -452,7 +386,7 @@ internal static class Program
             else if (it.SolarMonth > 0) sb.Append("yr:").Append(it.SolarMonth).Append('-').Append(it.SolarDay);
             else sb.Append("on:").Append(it.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).Append('~')
                    .Append(it.IsMultiDay ? it.EndDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "");
-            sb.Append('|').Append(it.Time ?? "").Append('|').Append(it.Text).Append('|').Append(it.AdvanceDays);
+            sb.Append('|').Append(it.Time == null ? "" : it.Time.PadLeft(5, '0')).Append('|').Append(it.Text).Append('|').Append(it.AdvanceDays);
             return sb.ToString();
         }
 
@@ -460,20 +394,24 @@ internal static class Program
         // 审查 T02：区分"文件不存在"（合法新装，返回空集由写入方建目录）与
         // "读取失败"（文件在但被占用/IO 错误——必须中止写操作，不得把读失败
         // 当成空文件去覆盖真实数据）。失败返回 null
-        public static List<string> TryReadRawLines(out bool exists, out string error)
+        public static List<string> TryReadRawLines(out byte[] original, out string error)
         {
-            exists = true;
+            original = null;
             error = null;
-            try { return new List<string>(File.ReadAllLines(AgendaPath())); }
-            catch (FileNotFoundException) { exists = false; return new List<string>(); }
-            catch (DirectoryNotFoundException) { exists = false; return new List<string>(); }
-            catch (Exception ex) { error = ex.Message; return null; }
+            try
+            {
+                original = LocalDataFile.ReadOptional(AgendaPath());
+                return AgendaFile.Lines(original);
+            }
+            catch (DecoderFallbackException) { error = "文件编码错误，请先检查 agenda.txt 并保存为 UTF-8。"; }
+            catch (Exception ex) { error = ex.Message; }
+            return null;
         }
 
         public static List<string> ReadRawLines()
         {
-            bool exists; string err;
-            List<string> lines = TryReadRawLines(out exists, out err);
+            byte[] original; string err;
+            List<string> lines = TryReadRawLines(out original, out err);
             if (lines == null) throw new IOException("读取 agenda.txt 失败，请检查文件占用或权限后重试：" + err);
             return lines;
         }
@@ -484,28 +422,10 @@ internal static class Program
             return AgendaFileLock.TryAcquire(out acquired, out abandoned);
         }
 
-        // 原子写：同目录唯一临时文件 + File.Replace；POSIX/特殊文件系统上 Replace
-        // 不支持时回退覆盖拷贝（非原子，可接受——单用户桌面，主程序读侧容忍半态行：
-        // 坏行跳过）。返回 false=未落盘。
-        // 锁契约（审查 R01）：调用方必须在 TryAcquireFileLock 事务内调用本方法
-        //（Mutex 同线程可重入，外层已持锁时内层获取立即成功）——只在此处加锁会
-        // 退化成"写前才锁"，读改写之间仍有窗口
-        public static bool WriteRawLines(List<string> lines)
+        // 调用方在同一次持锁操作中读取原始字节、合并并提交。
+        public static void WriteRawLines(List<string> lines, byte[] original)
         {
-            try
-            {
-                string path = AgendaPath();
-                Directory.CreateDirectory(Path.GetDirectoryName(path));
-                {
-                    string tmp = path + ".mcp-tmp-" + Guid.NewGuid().ToString("N");
-                    File.WriteAllLines(tmp, lines.ToArray(), new UTF8Encoding(false));
-                    try { File.Replace(tmp, path, null); }
-                    catch (PlatformNotSupportedException) { File.Copy(tmp, path, true); File.Delete(tmp); }
-                    catch (IOException) { File.Copy(tmp, path, true); File.Delete(tmp); }
-                }
-                return true;
-            }
-            catch { return false; }
+            AgendaFile.ReplaceLines(AgendaPath(), lines, original);
         }
 
         // 新文件表头（镜像主程序 EnsureFile 注释）
@@ -525,7 +445,7 @@ internal static class Program
 
     // 与桌面端对齐的"今天/现在"：读 settings.ini 的 MainTzId + MainTzFollowSystem
     // （60s 节流），失效/缺失回退北京时间——此前 bridge 用系统 DateTime.Now，跨日
-    // 时区下默认窗口与桌面差一天。Z4：跟随桌面端新勾选「主时区跟随系统」（旧版
+    // 时区下默认窗口与桌面差一天。Z4：跟随桌面端的主时区「跟随系统」选项（旧版
     // MainTzId=Local 别名同样支持），且节流窗口过期后强制重新解析时区，长驻的
     // bridge 进程也能跟上 Windows 运行中改时区
     internal static class MainTz
@@ -566,7 +486,7 @@ internal static class Program
         private static string EffectiveId()
         {
             string id = ReadMainTzId();
-            // Z4：跟随系统（新勾选）或旧版 "Local" 别名 → 与桌面 MainClock 一致走本机时区
+            // Z4：跟随系统或旧版 "Local" 别名 → 与桌面 MainClock 一致走本机时区
             if (_followCache || id == "Local") return "Local";
             return string.IsNullOrEmpty(id) ? "China Standard Time" : id;
         }
@@ -581,46 +501,38 @@ internal static class Program
             }
         }
 
-        // Z4：全文件扫描同时收集 MainTzId 与 MainTzFollowSystem（不能见 MainTzId 就
-        // break——勾选键可能写在后几行）；文件存在但缺 MainTzId 行时保持缓存值
-        // （与旧行为一致，不因缺键回退）。节流窗口过期即重读文件，并重置 _requested
-        // 强制下次取 Zone 时重新解析（Resolve("Local") 会清 .NET 的时区缓存，
-        // 运行中被改的 Windows 时区由此被长驻 bridge 察觉）
+        // 缺少设定键表示使用默认时区。临时读取失败则保留上次成功加载的整组选择。
         private static string ReadMainTzId()
         {
             if ((DateTime.UtcNow - _idReadAt).TotalSeconds < 60 && _idCache != null) return _idCache;
             _idReadAt = DateTime.UtcNow;
-            _requested = null; // Z4：节流过期 → 强制重解析时区（含重读系统时区）
-            _followCache = false;
+            _requested = null;
             try
             {
                 string ini = Path.Combine(AgendaCore.DataDir(), "settings.ini");
-                if (File.Exists(ini))
+                string id = "";
+                bool follow = false;
+                foreach (string raw in AgendaFile.Lines(LocalDataFile.ReadOptional(ini)))
                 {
-                    string id = null;
-                    bool follow = false;
-                    foreach (string raw in File.ReadAllLines(ini))
-                    {
-                        string t = raw.Trim();
-                        if (t.StartsWith("MainTzId=", StringComparison.OrdinalIgnoreCase))
-                            id = t.Substring("MainTzId=".Length).Trim();
-                        else if (t.StartsWith("MainTzFollowSystem=", StringComparison.OrdinalIgnoreCase))
-                        {
-                            string v = t.Substring("MainTzFollowSystem=".Length).Trim();
-                            follow = v.Equals("True", StringComparison.OrdinalIgnoreCase) || v == "1"; // Z4：True/1 均算勾选
-                        }
-                    }
-                    if (id != null) _idCache = id;
-                    _followCache = follow;
+                    int split = raw.IndexOf('=');
+                    if (split <= 0) continue;
+                    string key = raw.Substring(0, split).Trim();
+                    string value = raw.Substring(split + 1).Trim();
+                    if (key == "MainTzId") id = value;
+                    else if (key == "MainTzFollowSystem")
+                        follow = value.Equals("True", StringComparison.OrdinalIgnoreCase) || value == "1";
                 }
-                else _idCache = "";
+                _idCache = id;
+                _followCache = follow;
             }
-            catch { if (_idCache == null) _idCache = ""; }
-            return _idCache;
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (DecoderFallbackException) { }
+            return _idCache ?? "";
         }
 
-        // 自测用：清掉节流缓存强制重读 settings.ini
-        internal static void ResetForTest() { _idReadAt = DateTime.MinValue; _idCache = null; _requested = null; _zone = null; _followCache = false; }
+        internal static void ExpireForTest() { _idReadAt = DateTime.MinValue; }
+        internal static void ResetForTest() { ExpireForTest(); _idCache = null; _requested = null; _zone = null; _followCache = false; }
 
         private static TimeZoneInfo Resolve(string id)
         {
@@ -711,7 +623,10 @@ internal static class Program
             bool err = false;
             try
             {
-                if (name == "agenda_list") text = ToolList(args, out err);
+                if (p != null && p.ContainsKey("arguments") && args == null)
+                { text = "参数错误：arguments 需要对象。"; err = true; }
+                else if (!ValidArgumentTypes(args, out text)) err = true;
+                else if (name == "agenda_list") text = ToolList(args, out err);
                 else if (name == "agenda_search") text = ToolSearch(args, out err);
                 else if (name == "agenda_next") text = ToolNext();
                 else if (name == "agenda_add") text = ToolAdd(args, out err);
@@ -733,6 +648,27 @@ internal static class Program
             r["content"] = content;
             r["isError"] = err;
             return r;
+        }
+
+        // Json.Str 对类型错误和缺省都会返回 null。写入前先区分两者，避免误用默认值。
+        private static bool ValidArgumentTypes(Dictionary<string, object> args, out string error)
+        {
+            error = null;
+            if (args == null) return true;
+            foreach (var field in args)
+                switch (field.Key)
+                {
+                    case "date": case "time": case "end_date": case "recurrence": case "text":
+                    case "from": case "to": case "kind": case "query": case "ref":
+                        if (field.Value is string) break;
+                        error = "参数错误：" + field.Key + " 需要字符串。";
+                        return false;
+                    case "advance_days":
+                        if (field.Value is double) break;
+                        error = "参数错误：advance_days 需要 0 到 30 的整数。";
+                        return false;
+                }
+            return true;
         }
 
         // 自测直调薄封装：绕过 MCP 信封只看文本
@@ -967,14 +903,13 @@ internal static class Program
             string s = Json.Str(args, key);
             if (s == null) { val = fallback; return true; }        // update 未传 → 继承旧值
             s = s.Trim();
-            if (s.Length == 0 && fallback == null) { err = "参数错误：" + key + " 必填（日程内容）。"; val = null; return false; }
+            if (s.Length == 0) { err = "参数错误：" + key + " 必填（日程内容）。"; val = null; return false; }
             if (s.IndexOf('|') >= 0 || s.IndexOf('\n') >= 0 || s.IndexOf('\r') >= 0)
             {
                 err = "参数错误：" + key + " 不能包含 | 或换行（agenda.txt 以 | 分隔日期与内容，一行一条）。";
                 val = null; return false;
             }
             if (s.Length > 200) { err = "参数错误：" + key + " 过长（上限 200 字符）。"; val = null; return false; }
-            if (s.Length == 0) { val = ""; return true; }          // 空串仅用于 update 清除 time（见 TimeArg）
             val = s;
             return true;
         }
@@ -1111,6 +1046,8 @@ internal static class Program
 
             if (reft != null)
             {
+                if (AgendaCore.ParseLine(reft) == null)
+                { err = "该行不是 MCP 可管理的日程，请使用 agenda_list 或 agenda_search 返回的 ref。"; return null; }
                 List<string> hits = raw.FindAll(delegate(string l) { return l.Trim() == reft; });
                 if (hits.Count == 0)
                 { err = "未找到该行（可能已被删除或改动）。当前相近行可用 agenda_list / agenda_search 重新获取。"; return null; }
@@ -1173,8 +1110,8 @@ internal static class Program
             {
                 if (!lockOk) { err = true; return "agenda.txt 正被其他写入方占用，本次操作未执行，请稍后重试。"; }
 
-                bool exists; string readErr;
-                List<string> raw = AgendaCore.TryReadRawLines(out exists, out readErr);
+                byte[] original; string readErr;
+                List<string> raw = AgendaCore.TryReadRawLines(out original, out readErr);
                 if (raw == null) { err = true; return "读取 agenda.txt 失败，未写入：" + readErr; }
                 // 语义去重（别名/补位差异视为同一条）
                 string id = AgendaCore.Identity(it);
@@ -1190,10 +1127,10 @@ internal static class Program
 
                 if (dry == true) return "dry_run 预览（未写入）：\n行：" + line + "\nref=" + line;
 
-                bool fresh = !exists;
+                bool fresh = original == null;
                 if (fresh) raw.AddRange(AgendaCore.FreshFileHeader);
                 raw.Add(line);
-                if (!AgendaCore.WriteRawLines(raw)) { err = true; return "写入 agenda.txt 失败（文件被占用或磁盘错误），未写入。"; }
+                AgendaCore.WriteRawLines(raw, original);
                 return "已写入。" + (fresh ? "（原文件不存在，已按格式规范新建）" : "")
                     + "\n行：" + line + "\nref=" + line
                     + "\n主程序若在运行，15 秒内自动感知并参与提醒。";
@@ -1212,8 +1149,8 @@ internal static class Program
             using (IDisposable lk = AgendaCore.TryAcquireFileLock(out lockOk))
             {
                 if (!lockOk) { err = true; return "agenda.txt 正被其他写入方占用，本次操作未执行，请稍后重试。"; } // 审查 R01：全程持锁
-                bool exists; string readErr;
-                List<string> raw = AgendaCore.TryReadRawLines(out exists, out readErr);
+                byte[] original; string readErr;
+                List<string> raw = AgendaCore.TryReadRawLines(out original, out readErr);
                 if (raw == null) { err = true; return "读取 agenda.txt 失败，未删除：" + readErr; } // 审查 T02：不把读失败当空文件
                 List<string> hits = ResolveTargets(args, raw, out e);
                 if (e != null) { err = true; return e; }
@@ -1221,7 +1158,7 @@ internal static class Program
 
                 if (dry == true) return "dry_run 预览（未删除）：\n" + preview;
                 raw.RemoveAll(delegate(string l) { return hits.Contains(l.Trim()) || hits.Contains(l); });
-                if (!AgendaCore.WriteRawLines(raw)) { err = true; return "写入 agenda.txt 失败（文件被占用或磁盘错误），未删除。"; }
+                AgendaCore.WriteRawLines(raw, original);
                 return "已删除 " + hits.Count + " 条：\n" + preview
                     + "\n主程序若在运行，15 秒内自动感知。";
             }
@@ -1239,8 +1176,8 @@ internal static class Program
             using (IDisposable lk = AgendaCore.TryAcquireFileLock(out lockOk))
             {
                 if (!lockOk) { err = true; return "agenda.txt 正被其他写入方占用，本次操作未执行，请稍后重试。"; } // 审查 R01：全程持锁
-                bool exists; string readErr;
-                List<string> raw = AgendaCore.TryReadRawLines(out exists, out readErr);
+                byte[] original; string readErr;
+                List<string> raw = AgendaCore.TryReadRawLines(out original, out readErr);
                 if (raw == null) { err = true; return "读取 agenda.txt 失败，未更新：" + readErr; } // 审查 T02
                 List<string> hits = ResolveTargets(args, raw, out e);
                 if (e != null) { err = true; return e; }
@@ -1257,7 +1194,7 @@ internal static class Program
                 it.Countdown = old.Countdown; it.AdvanceDays = old.AdvanceDays;
                 it.Text = old.Text; it.Time = old.Time;
 
-                bool hasDate = !string.IsNullOrEmpty(Json.Str(args, "date"));
+                bool hasDate = args.ContainsKey("date");
                 if (hasDate && !NeedDate(args, "date", ref it.Date, out e)) { err = true; return e; }
                 if (it.Countdown || it.Yearly) it.EndDate = DateTime.MinValue; // 形态转换后旧区间失效，待 EndDateArg 重设
                 string text;
@@ -1298,7 +1235,7 @@ internal static class Program
                     if (!replaced && hits.Contains(l)) { next.Add(newLine); replaced = true; continue; } // 重复行合并为一条
                     if (!hits.Contains(l)) next.Add(l);
                 }
-                if (!AgendaCore.WriteRawLines(next)) { err = true; return "写入 agenda.txt 失败（文件被占用或磁盘错误），未更新。"; }
+                AgendaCore.WriteRawLines(next, original);
                 return "已更新。\n旧行：" + oldLine + "\n新行：" + newLine + "\nref=" + newLine
                     + "\n主程序若在运行，15 秒内自动感知并参与提醒。";
             }
@@ -1314,7 +1251,7 @@ internal static class Program
     {
         private static readonly List<string> Lines = new List<string>();
 
-        public static void Run()
+        public static int Run()
         {
             int fails = 0;
 
@@ -1342,6 +1279,16 @@ internal static class Program
                 p7 == null ? "(null)" : "跨天");
             Check(ref fails, "非法行=null", AgendaCore.ParseLine("随便一行") == null, "");
             Check(ref fails, "注释行=null", AgendaCore.ParseLine("# 注释") == null, "");
+
+            Check(ref fails, "MCP 忽略无效日期与无效时间",
+                AgendaCore.ParseLine("每年 02-31|坏行") == null &&
+                AgendaCore.ParseLine("提前 ３ 2027-01-20|坏行") == null &&
+                AgendaCore.ParseLine("2027-01-20|24:00 越界") == null, "");
+            Check(ref fails, "MCP 比较时间时忽略小时补零",
+                AgendaCore.Identity(AgendaCore.ParseLine("2027-01-20|9:00 标题")) ==
+                AgendaCore.Identity(AgendaCore.ParseLine("2027-01-20|09:00 标题")), "");
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+                Check(ref fails, "数据目录盘根路径规范化", AgendaFile.NormalizeDir(@"C:\") == @"C:\", "");
 
             // ---- 窗口展开（农历锚点对齐主程序自测：2026-08-15 农历 = 2026-09-25 中秋）----
             AgendaCore.Item once = AgendaCore.ParseLine("2026-12-01|站会");
@@ -1522,11 +1469,11 @@ internal static class Program
             Environment.SetEnvironmentVariable("CHINA_CLOCK_DATA_DIR", tmp3);
             File.WriteAllLines(Path.Combine(tmp3, "agenda.txt"), new[] { "# 日程备忘", "2026-12-01|站会" });
             {
-                bool ex2; string err2;
+                byte[] ex2; string err2;
                 using (FileStream fs = new FileStream(Path.Combine(tmp3, "agenda.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
                 {
                     List<string> locked = AgendaCore.TryReadRawLines(out ex2, out err2);
-                    Check(ref fails, "读取失败返回 null 而非空集", locked == null && ex2 && !string.IsNullOrEmpty(err2), err2 ?? "(no err)");
+                    Check(ref fails, "读取失败返回 null 而非空集", locked == null && ex2 == null && !string.IsNullOrEmpty(err2), err2 ?? "(no err)");
                     string addOut = AgendaTools.CallText("agenda_add", Multi("date", "2027-01-01", "text", "不该写入"));
                     Check(ref fails, "读取失败时 add 中止不落盘", addOut.Contains("未写入"), addOut);
                     foreach (string name in new[] { "agenda_list", "agenda_search", "agenda_next" })
@@ -1565,7 +1512,11 @@ internal static class Program
             MainTz.ResetForTest();
             Check(ref fails, "MainTz 跟随 settings.ini", MainTz.Label == "UTC", MainTz.Label);
 
-            // Z4：桌面端「主时区跟随系统」勾选 —— FollowSystem=True 时忽略 MainTzId=UTC，
+            File.WriteAllText(Path.Combine(tmp3, "settings.ini"), "ThemeMode=1");
+            MainTz.ExpireForTest();
+            Check(ref fails, "长驻 Bridge 重读缺少时区的设置后使用默认时区", MainTz.Label == "China Standard Time", MainTz.Label);
+
+            // 选择「跟随系统」时忽略 MainTzId=UTC，
             // 与桌面 MainClock 一致走本机时区
             File.WriteAllText(Path.Combine(tmp3, "settings.ini"), "MainTzFollowSystem=True\r\nMainTzId=UTC");
             MainTz.ResetForTest();
@@ -1576,7 +1527,7 @@ internal static class Program
             MainTz.ResetForTest();
             Check(ref fails, "MainTz 旧版 Local 别名仍跟随本机", MainTz.ZoneId == TimeZoneInfo.Local.Id, MainTz.ZoneId);
 
-            // Z4：不勾选时固定 Id 照常生效（False 大小写不敏感解析）
+            // 使用固定时区时应用已保存的 Id（False 大小写不敏感解析）
             File.WriteAllText(Path.Combine(tmp3, "settings.ini"), "MainTzFollowSystem=False\r\nMainTzId=UTC");
             MainTz.ResetForTest();
             Check(ref fails, "MainTzFollowSystem=False 时固定 UTC 生效", MainTz.ZoneId == "UTC", MainTz.ZoneId);
@@ -1653,6 +1604,7 @@ internal static class Program
 
             foreach (string l in Lines) Console.WriteLine(l);
             Console.WriteLine(fails == 0 ? "RESULT: ALL PASS (" + Lines.Count + " checks)" : "RESULT: " + fails + " FAILED");
+            return fails == 0 ? 0 : 1;
         }
 
         private static void Check(ref int fails, string name, bool ok, string detail)

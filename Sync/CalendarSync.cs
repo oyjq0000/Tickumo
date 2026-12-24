@@ -22,6 +22,16 @@ namespace ChinaClock
         // A hand-edited/imported INI that enables both falls back to Feishu.
         internal static bool UseCalDavWriter { get { return Settings.CalDav.Writes && !Settings.FeishuEnabled; } }
 
+        // The editor records an explicit row replacement for one calendar only.
+        internal static string EditBinding
+        {
+            get
+            {
+                CalDavProfile profile = Settings.CalDav;
+                return profile.Writes && !Settings.FeishuEnabled ? profile.Binding(profile.WriteUrl) : FeishuBinding;
+            }
+        }
+
         internal static bool ResumeAfterRestore()
         {
             lock (WriteGate)

@@ -22,13 +22,12 @@ namespace ChinaClock
             _bytes = bytes;
             FileVersion = version;
             HasVerifiedIdentity = verified;
-            var lines = new List<string>();
-            using (var reader = new StringReader(LocalDataFile.ReadText(bytes)))
-            {
-                string line;
-                while ((line = reader.ReadLine()) != null) lines.Add(line);
-            }
-            Lines = lines.ToArray();
+            Lines = AgendaFile.Lines(bytes).ToArray();
+        }
+
+        internal void ReplaceLines(List<string> lines)
+        {
+            AgendaFile.ReplaceLines(AgendaStore.FilePath, lines, _bytes);
         }
 
         internal static AgendaSyncSnapshot Read()

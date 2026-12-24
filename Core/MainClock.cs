@@ -6,8 +6,7 @@ namespace ChinaClock
     // ============================ 主时区 ============================
 
     // F3：主时区可指定（默认北京时间），任务栏时钟、日历面板、日程提醒全部跟随。
-    // 特殊 Id "Local" = 跟随本机时区（Z2：旧版 settings.ini 兼容别名）；Z1 新增
-    // 「跟随系统」勾选（Settings.MainTzFollowSystem）——勾选后固定走 Windows 系统
+    // 旧版 Id "Local" 与主时区下拉框的「跟随系统」选项均使用 Windows 系统
     // 时区，且运行中被改时区要能察觉（.NET 把 TimeZoneInfo.Local 缓存到进程里，
     // 不 ClearCachedData 永远读到旧值，见 PollSystemZone）。settings.ini 里的 Id
     // 失效（系统升级改名、手改错字等）时回退北京时间，绝不抛异常。结果按 Id 缓存，
@@ -15,12 +14,12 @@ namespace ChinaClock
     internal static class MainClock
     {
         public const string LocalMarker = "Local";
+        private static readonly object ZoneGate = new object();
         private static TimeZoneInfo _zone;
         private static string _requested;
         private static string _systemSig;            // Z2：跟随模式下已采用的系统时区签名
         private static readonly TimeZoneInfo Fallback = SafeFind("China Standard Time") ?? TimeZoneInfo.Utc;
 
-        // Z2：跟随系统 = 新勾选框打开，或旧版 "Local" 别名（兼容已有 settings.ini）。
         // 是否跟随只认这一处（ClockForm.PollSystemZoneFromUi 与 Zone 同源，避免口径不一）
         internal static bool FollowSystem { get { return Settings.MainTzFollowSystem || Settings.MainTzId == LocalMarker; } }
 
@@ -28,9 +27,17 @@ namespace ChinaClock
         {
             get
             {
-                string id = FollowSystem ? LocalMarker : Settings.MainTzId;
-                if (_zone == null || _requested != id) { _requested = id; _zone = Resolve(id); _systemSig = ZoneSignature(_zone); }
-                return _zone;
+                lock (ZoneGate)
+                {
+                    string id = FollowSystem ? LocalMarker : Settings.MainTzId;
+                    if (_zone == null || _requested != id)
+                    {
+                        _zone = Resolve(id);
+                        _requested = id;
+                        _systemSig = ZoneSignature(_zone);
+                    }
+                    return _zone;
+                }
             }
         }
 
@@ -65,18 +72,21 @@ namespace ChinaClock
         // Z2：跟随模式下轮询系统时区是否被改（UI 定时器 4s 一拍 + WM_TIMECHANGE/
         // WM_SETTINGCHANGE 即时触发）；非跟随模式立即返回 false。检测到变化就换
         // _zone 并返回 true，调用方（ClockForm.PollSystemZoneFromUi）据此刷新界面。
-        // 只做引用级读写，UI 线程写与后台线程读 Now 的竞争无害（最坏晚一拍生效）
+        // 时区、请求 ID 和签名在同一个锁内发布，后台查询不能看到部分更新。
         public static bool PollSystemZone()
         {
             if (!FollowSystem) return false;
             try
             {
                 TimeZoneInfo fresh = ReadSystemZone();
-                if (!ShouldSwitchZone(_systemSig, fresh)) return false;
-                _systemSig = ZoneSignature(fresh);
-                _zone = fresh;
-                _requested = LocalMarker;
-                return true;
+                lock (ZoneGate)
+                {
+                    if (!FollowSystem || !ShouldSwitchZone(_systemSig, fresh)) return false;
+                    _systemSig = ZoneSignature(fresh);
+                    _zone = fresh;
+                    _requested = LocalMarker;
+                    return true;
+                }
             }
             catch { return false; }
         }
@@ -108,7 +118,7 @@ namespace ChinaClock
             return off.Length > 0 ? name + "（" + off + "）" : name;
         }
 
-        // Z2：当前系统时区的展示名（设置窗勾选「跟随系统」后的说明文字用）。名称与偏移
+        // 当前系统时区的展示名（设置窗选择「跟随系统」后的说明文字用）。名称与偏移
         // 必须取自同一个系统时区——不能一处读 Local、一处取 Zone：未跟随时 Zone 是固定
         // 时区，两者不同（读不到系统时区返回空串，由调用方给兜底文案）
         public static string SystemZoneLabel()
@@ -132,7 +142,7 @@ namespace ChinaClock
         }
 
         // Z2：--selftest 用——清掉时区缓存，后续 Zone 按当前 Settings 重新解析
-        internal static void ResetForTest() { _zone = null; _requested = null; _systemSig = null; }
+        internal static void ResetForTest() { lock (ZoneGate) { _zone = null; _requested = null; _systemSig = null; } }
 
         private static TimeZoneInfo Resolve(string id)
         {

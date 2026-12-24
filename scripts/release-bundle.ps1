@@ -32,7 +32,7 @@ if (!$mainVersion -or $mainVersion -cne $bridgeVersion -or ($Tag -and $Tag -cne 
 # env in the sample split AI and GUI onto two separate agenda sets). Portable users
 # add the env block themselves and set the SAME variable for the GUI (see README).
 # Must stay valid JSON: hosts parse it as-is.
-# The server key is "china-clock" -- same name the in-app "复制接入配置" button and the
+# The server key is "china-clock" -- same name the in-app copy button and the
 # README use. It used to be "tickumo-agenda" here, so a user copying the sample saw a
 # different server name than the app produced (review of the v1.4 release).
 # The path points at the default deploy dir (%LOCALAPPDATA%\ChinaClock); replace the

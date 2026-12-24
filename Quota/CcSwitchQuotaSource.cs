@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Text;
+using System.Threading;
 
 namespace ChinaClock
 {
@@ -15,7 +16,7 @@ namespace ChinaClock
     // 对齐 CC Switch 4.0.20 的 Claude 凭据解析与 Kimi/MiniMax/智谱内置套餐协议。
     // token_plan 永远走原生查询，不执行、也不按其中的自定义 JavaScript 猜协议。
     // 非原生自定义脚本不进入脚本引擎：仅识别已知、无动态求值的余额模板。
-    internal sealed class CcSwitchQuotaSource : IQuotaDataSource
+    internal sealed class CcSwitchQuotaSource : ICancellableQuotaSource
     {
         private readonly string _databasePath;
 
@@ -34,23 +35,32 @@ namespace ChinaClock
 
         public QuotaSnapshot[] Query(QuotaSourceInfo source, DateTime utcNow)
         {
+            return Query(source, utcNow, CancellationToken.None);
+        }
+
+        public QuotaSnapshot[] Query(QuotaSourceInfo source, DateTime utcNow, CancellationToken cancellation)
+        {
             if (source == null || !source.IsSupported) throw new QuotaQueryException("该额度查询模板暂不支持");
+            Uri address;
+            if (!TryAddress(source.BaseUrl, out address) || (source.Protocol != QuotaProtocol.ZhipuBalance
+                && NativeProtocol(address) != source.Protocol))
+                throw new QuotaQueryException("查询地址与供应商不匹配，请在 CC Switch 中重新确认");
+            Func<Uri, string, bool, string> get = (url, key, raw) => QuotaHttpClient.GetJson(url, key, raw, cancellation);
             switch (source.Protocol)
             {
                 case QuotaProtocol.Kimi:
-                    return ParseKimi(source, QuotaHttpClient.GetJson(
-                        new Uri("https://api.kimi.com/coding/v1/usages"), source.ApiKey), utcNow);
+                    return ParseKimi(source, get(new Uri("https://api.kimi.com/coding/v1/usages"), source.ApiKey, false), utcNow);
                 case QuotaProtocol.MiniMaxCn:
-                    return ParseMiniMax(source, QuotaHttpClient.GetJson(
-                        new Uri("https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"), source.ApiKey), utcNow);
+                    return ParseMiniMax(source, get(
+                        new Uri("https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"), source.ApiKey, false), utcNow);
                 case QuotaProtocol.MiniMaxGlobal:
-                    return ParseMiniMax(source, QuotaHttpClient.GetJson(
-                        new Uri("https://api.minimax.io/v1/api/openplatform/coding_plan/remains"), source.ApiKey), utcNow);
+                    return ParseMiniMax(source, get(
+                        new Uri("https://api.minimax.io/v1/api/openplatform/coding_plan/remains"), source.ApiKey, false), utcNow);
                 case QuotaProtocol.Zhipu:
-                    return QueryZhipu(source, utcNow, QuotaHttpClient.GetJson);
+                    return QueryZhipu(source, utcNow, get);
                 case QuotaProtocol.ZhipuBalance:
-                    return ParseZhipuBalance(source, QuotaHttpClient.GetJson(
-                        new Uri(source.BaseUrl + "/user/balance", UriKind.Absolute), source.ApiKey), utcNow, false);
+                    return ParseZhipuBalance(source, get(
+                        new Uri(source.BaseUrl + "/user/balance", UriKind.Absolute), source.ApiKey, false), utcNow, false);
                 default:
                     throw new QuotaQueryException("该来源不支持真实查询");
             }
@@ -70,71 +80,93 @@ namespace ChinaClock
             Dictionary<string, object> settings = Json.Obj(Json.Parse(settingsJson));
             Dictionary<string, object> env = Json.Obj(Json.Val(settings, "env"));
             bool nativePlan = string.Equals(Json.Str(usage, "templateType"), "token_plan", StringComparison.Ordinal);
-            string nativeBaseUrl = Json.Str(env, "ANTHROPIC_BASE_URL") ?? "";
-            string nativeApiKey = FirstNonEmpty(Json.Str(env, "ANTHROPIC_AUTH_TOKEN"),
-                Json.Str(env, "ANTHROPIC_API_KEY"), Json.Str(env, "OPENROUTER_API_KEY"),
-                Json.Str(env, "GOOGLE_API_KEY"));
-            // CC Switch 的原生套餐查询使用供应商凭据，不使用 usage_script 中可能遗留的脚本凭据。
-            string baseUrl = nativePlan ? nativeBaseUrl : FirstNonEmpty(Json.Str(usage, "baseUrl"), nativeBaseUrl);
-            string apiKey = nativePlan ? nativeApiKey : FirstNonEmpty(Json.Str(usage, "apiKey"), nativeApiKey);
             string code = (Json.Str(usage, "code") ?? "").Trim();
             string planProvider = (Json.Str(usage, "codingPlanProvider") ?? "").Trim().ToLowerInvariant();
-
-            // 非 Claude 的凭据布局不同，不凭猜测读取；启用但无法安全支持的来源仍显示在列表。
+            Func<string, QuotaSourceInfo> unsupported = reason => new QuotaSourceInfo(
+                sourceId, name, isCurrent, sortIndex, QuotaProtocol.Unsupported, "", "", reason);
             if (!string.Equals(appType, "claude", StringComparison.OrdinalIgnoreCase))
-                return new QuotaSourceInfo(sourceId, name, isCurrent, sortIndex,
-                    QuotaProtocol.Unsupported, "", "", "该应用类型的凭据布局暂不支持");
+                return unsupported("该应用类型的凭据布局暂不支持");
 
-            QuotaProtocol protocol = QuotaProtocol.Unsupported;
-            string reason = code.Length > 0 ? "该自定义 JavaScript 暂不支持，未执行脚本" : "无法识别额度查询方式";
-            if (nativePlan)
+            const string unbound = "额度地址和凭据未配对，请在 CC Switch 中重新确认";
+            const string mismatch = "查询地址与供应商不匹配，请在 CC Switch 中重新确认";
+            // Only the Claude key belongs to ANTHROPIC_BASE_URL. Never borrow another
+            // provider's key, even when it happens to be present in the same env.
+            string baseUrl = (Json.Str(env, "ANTHROPIC_BASE_URL") ?? "").Trim();
+            string apiKey = FirstNonEmpty(Json.Str(env, "ANTHROPIC_AUTH_TOKEN"), Json.Str(env, "ANTHROPIC_API_KEY"));
+            if (!nativePlan)
             {
-                if (planProvider == "zhipu" || HasHost(baseUrl, "open.bigmodel.cn") || HasHost(baseUrl, "api.z.ai"))
+                // A custom origin must supply its own credential. A path-only override
+                // within the configured origin may still use the original credential.
+                string scriptUrl = (Json.Str(usage, "baseUrl") ?? "").Trim();
+                string scriptKey = (Json.Str(usage, "apiKey") ?? "").Trim();
+                if (scriptKey.Length > 0 && scriptUrl.Length == 0) return unsupported(unbound);
+                if (scriptUrl.Length > 0)
                 {
-                    protocol = QuotaProtocol.Zhipu;
-                    reason = "";
+                    Uri original, custom;
+                    if (!TryAddress(scriptUrl, out custom)) return unsupported(unbound);
+                    if (scriptKey.Length > 0) apiKey = scriptKey;
+                    else if (!TryAddress(baseUrl, out original) || original.Scheme != custom.Scheme
+                        || original.Host != custom.Host || original.Port != custom.Port)
+                        return unsupported(unbound);
+                    baseUrl = scriptUrl;
                 }
-                else if (planProvider == "kimi" || HasHost(baseUrl, "api.kimi.com"))
-                {
-                    protocol = QuotaProtocol.Kimi;
-                    reason = "";
-                }
-                else if (planProvider == "minimax" || HasHost(baseUrl, "api.minimaxi.com")
-                    || HasHost(baseUrl, "api.minimax.cn") || HasHost(baseUrl, "api.minimax.io"))
-                {
-                    protocol = HasHost(baseUrl, "api.minimax.io") ? QuotaProtocol.MiniMaxGlobal : QuotaProtocol.MiniMaxCn;
-                    reason = "";
-                }
-                else reason = planProvider.Length > 0 ? "该 CC Switch 内置套餐模板暂不支持" : "无法从查询地址识别内置套餐供应商";
-            }
-            else if (code.Length > 0)
-            {
-                // 非原生模板仅识别静态结构，绝不执行 code 中的任何语句。
-                if (code.IndexOf("/user/balance", StringComparison.Ordinal) >= 0
-                    && code.IndexOf("response.balance", StringComparison.Ordinal) >= 0
-                    && code.IndexOf("Bearer {{apiKey}}", StringComparison.Ordinal) >= 0)
-                {
-                    protocol = QuotaProtocol.ZhipuBalance;
-                    reason = "";
-                }
-            }
-            else if (planProvider == "kimi" || HasHost(baseUrl, "api.kimi.com"))
-            {
-                protocol = QuotaProtocol.Kimi;
-                reason = "";
-            }
-            else if (planProvider == "minimax" || HasHost(baseUrl, "api.minimaxi.com")
-                || HasHost(baseUrl, "api.minimax.cn") || HasHost(baseUrl, "api.minimax.io"))
-            {
-                protocol = HasHost(baseUrl, "api.minimax.io") ? QuotaProtocol.MiniMaxGlobal : QuotaProtocol.MiniMaxCn;
-                reason = "";
-            }
-            else if (planProvider.Length > 0)
-            {
-                reason = "该 CC Switch 内置套餐模板暂不支持";
             }
 
-            return new QuotaSourceInfo(sourceId, name, isCurrent, sortIndex, protocol, baseUrl, apiKey, reason);
+            Uri address;
+            if (!TryAddress(baseUrl, out address))
+                return unsupported(baseUrl.Length == 0 && planProvider.Length == 0 ? "无法识别额度查询方式" : mismatch);
+            QuotaProtocol protocol = NativeProtocol(address);
+            if (planProvider.Length > 0 && planProvider != ProviderName(protocol)) return unsupported(mismatch);
+
+            if (!nativePlan && code.Length > 0)
+            {
+                // Only recognize a known balance template. Never execute its JavaScript.
+                if (code.IndexOf("/user/balance", StringComparison.Ordinal) < 0
+                    || code.IndexOf("response.balance", StringComparison.Ordinal) < 0
+                    || code.IndexOf("Bearer {{apiKey}}", StringComparison.Ordinal) < 0)
+                    return unsupported("该自定义 JavaScript 暂不支持，未执行脚本");
+                protocol = QuotaProtocol.ZhipuBalance;
+            }
+            else if (protocol == QuotaProtocol.Unsupported || (!nativePlan && protocol == QuotaProtocol.Zhipu))
+                return unsupported("无法从查询地址识别内置套餐供应商");
+
+            return new QuotaSourceInfo(sourceId, name, isCurrent, sortIndex, protocol, baseUrl, apiKey, "");
+        }
+
+        private static bool TryAddress(string text, out Uri address)
+        {
+            return Uri.TryCreate(text, UriKind.Absolute, out address)
+                && address.Host.Length > 0 && address.UserInfo.Length == 0
+                && address.Query.Length == 0 && address.Fragment.Length == 0
+                && (address.Scheme == Uri.UriSchemeHttps || (address.IsLoopback && address.Scheme == Uri.UriSchemeHttp));
+        }
+
+        private static QuotaProtocol NativeProtocol(Uri address)
+        {
+            if (address.Scheme != Uri.UriSchemeHttps || !address.IsDefaultPort) return QuotaProtocol.Unsupported;
+            switch (address.Host.ToLowerInvariant())
+            {
+                case "api.kimi.com": return QuotaProtocol.Kimi;
+                case "api.minimaxi.com":
+                case "api.minimax.cn": return QuotaProtocol.MiniMaxCn;
+                case "api.minimax.io": return QuotaProtocol.MiniMaxGlobal;
+                case "open.bigmodel.cn":
+                case "bigmodel.cn":
+                case "api.z.ai": return QuotaProtocol.Zhipu;
+                default: return QuotaProtocol.Unsupported;
+            }
+        }
+
+        private static string ProviderName(QuotaProtocol protocol)
+        {
+            switch (protocol)
+            {
+                case QuotaProtocol.Kimi: return "kimi";
+                case QuotaProtocol.MiniMaxCn:
+                case QuotaProtocol.MiniMaxGlobal: return "minimax";
+                case QuotaProtocol.Zhipu: return "zhipu";
+                default: return "";
+            }
         }
 
         internal static QuotaSnapshot[] ParseKimi(QuotaSourceInfo source, string json, DateTime utcNow)
@@ -192,7 +224,10 @@ namespace ChinaClock
         internal static QuotaSnapshot[] QueryZhipu(QuotaSourceInfo source, DateTime utcNow,
             Func<Uri, string, bool, string> getJson)
         {
-            bool isCn = HasHost(source.BaseUrl, "open.bigmodel.cn") || HasHost(source.BaseUrl, "bigmodel.cn");
+            Uri address;
+            if (!TryAddress(source.BaseUrl, out address) || NativeProtocol(address) != QuotaProtocol.Zhipu)
+                throw new QuotaQueryException("智谱查询地址与供应商不匹配，请在 CC Switch 中重新确认");
+            bool isCn = address.Host != "api.z.ai";
             string root = isCn ? "https://open.bigmodel.cn" : "https://api.z.ai";
             string planJson = getJson(new Uri(root + "/api/monitor/usage/quota/limit", UriKind.Absolute),
                 source.ApiKey, true);
@@ -338,12 +373,6 @@ namespace ChinaClock
             return "";
         }
 
-        private static bool HasHost(string url, string expected)
-        {
-            try { return new Uri(url, UriKind.Absolute).Host.Equals(expected, StringComparison.OrdinalIgnoreCase); }
-            catch { return false; }
-        }
-
         private static bool Number(object value, out double result)
         {
             if (value is double) result = (double)value;
@@ -381,8 +410,10 @@ namespace ChinaClock
     {
         internal const int MaxResponseBytes = 2 * 1024 * 1024;
 
-        internal static string GetJson(Uri url, string apiKey, bool rawAuthorization = false)
+        internal static string GetJson(Uri url, string apiKey, bool rawAuthorization = false,
+            CancellationToken cancellation = default(CancellationToken))
         {
+            cancellation.ThrowIfCancellationRequested();
             ValidateUrl(url);
             // 部分 .NET Framework 4.8 配置仍默认旧 TLS，智谱端点会在握手阶段直接断开。
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
@@ -402,6 +433,7 @@ namespace ChinaClock
             if (url.IsLoopback) request.Proxy = null;
             try
             {
+                using (cancellation.Register(request.Abort))
                 using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
                 {
                     int status = (int)response.StatusCode;

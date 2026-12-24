@@ -75,7 +75,7 @@ Set-Static $settings 'MainTzId' 'Bogus/Zone'
 Assert-Eq 'zone invalid falls back Beijing' (Get-Static $mainClock 'Zone').Id 'China Standard Time'
 Assert-Eq 'Distinct fallback matches offset difference' (Get-Static $localClock 'Distinct') ($localOffset -ne [TimeSpan]::FromHours(8))
 
-# --- Z1 follow-system checkbox (MainTzFollowSystem) ---
+# --- Follow-system option (MainTzFollowSystem) ---
 Reset-MainClock
 Set-Static $settings 'MainTzFollowSystem' $true
 Set-Static $settings 'MainTzId' 'Tokyo Standard Time'   # fixed id must be ignored while following

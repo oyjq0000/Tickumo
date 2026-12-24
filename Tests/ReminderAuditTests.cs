@@ -22,6 +22,7 @@ namespace ChinaClock
                 TomorrowAndAdvance(check);
                 WidgetRules(check);
                 PersistentNotices(check);
+                StorageAndTimeBoundaries(check);
             }
             finally
             {
@@ -29,6 +30,78 @@ namespace ChinaClock
                 else File.WriteAllBytes(AgendaStore.FilePath, original);
                 AgendaStore.RecordRestore();
             }
+        }
+
+        private static void StorageAndTimeBoundaries(Action<string, bool, string> check)
+        {
+            DateTime day = new DateTime(2027, 1, 20, 0, 0, 0, DateTimeKind.Utc);
+            const string bad = "提前 ３ 2027-01-21|保留原文", first = "2027-01-20|09:00 例会", second = "2027-01-20|其他";
+            WriteAgenda("# 注释", "", bad, "2027-01-20|99:99 无效", first);
+            var reminders = AgendaStore.ReadReminderOccurrences(day);
+            check("坏行跳过且不影响其他定时日程", reminders != null && reminders.Count == 1 &&
+                reminders[0].Text == "例会" && AgendaStore.LoadError == null &&
+                AgendaStore.RowWarning != null && AgendaStore.RowWarning.Contains("第 3 行") &&
+                AgendaStore.ParseLine("2027-01-20|23:60 越界") == null && AgendaStore.ParseLine("2027-01-20|24:00 越界") == null, "");
+            byte[] contents = File.ReadAllBytes(AgendaStore.FilePath);
+            string result = AgendaStore.SaveManagerEdits(new List<AgendaStore.ManagerEdit> {
+                new AgendaStore.ManagerEdit { Item = AgendaStore.ParseLine(second) }
+            });
+            check("新增时保留无法解析的行并将完整原件存入备份", result == null &&
+                File.ReadAllLines(AgendaStore.FilePath).Contains(bad) &&
+                contents.SequenceEqual(File.ReadAllBytes(AgendaStore.FilePath + ".bak")), result ?? "");
+
+            var stale = AgendaSyncSnapshot.Read();
+            WriteAgenda(first);
+            bool refused = false;
+            try { stale.ReplaceLines(new List<string> { second }); }
+            catch (IOException) { refused = true; }
+            check("替换前发现外部编辑时不覆盖", refused && File.ReadAllLines(AgendaStore.FilePath).SequenceEqual(new[] { first }), "");
+
+            byte[] noBom = System.Text.Encoding.Unicode.GetBytes("2027-01-20|preserve");
+            File.WriteAllBytes(AgendaStore.FilePath, noBom);
+            AgendaStore.Reload();
+            bool unreadable = AgendaStore.ReadReminderOccurrences(day) == null && AgendaStore.LoadError != null;
+            result = AgendaStore.SaveManagerEdits(new List<AgendaStore.ManagerEdit> {
+                new AgendaStore.ManagerEdit { Item = AgendaStore.ParseLine(second) }
+            });
+            check("拒绝改写无 BOM 的 UTF-16 日程，快记与解析拒绝空字符", unreadable && result != null &&
+                noBom.SequenceEqual(File.ReadAllBytes(AgendaStore.FilePath)) &&
+                AgendaStore.ParseLine("2027-01-20|空\0字符") == null &&
+                QuickAgenda.Parse(day, new[] { "空\0字符" }, null, day, TimeZoneInfo.Utc).Error != null, "");
+            WriteAgenda(first);
+
+            var saved = AgendaStore._confirmManagerConflict;
+            bool confirmed = false;
+            try
+            {
+                AgendaStore._confirmManagerConflict = conflicts =>
+                {
+                    confirmed = conflicts.SequenceEqual(new[] { second });
+                    WriteAgenda("2027-01-20|已被其他程序更改");
+                    return true;
+                };
+                result = AgendaStore.SaveManagerEdits(new List<AgendaStore.ManagerEdit> {
+                    new AgendaStore.ManagerEdit { OrigLine = second, Item = AgendaStore.ParseLine("2027-01-20|新标题") },
+                    new AgendaStore.ManagerEdit { OrigLine = first, Item = AgendaStore.ParseLine("2027-01-20|新会议") }
+                });
+                check("确认期间出现额外冲突时整次取消", confirmed && result != null &&
+                    File.ReadAllLines(AgendaStore.FilePath).SequenceEqual(new[] { "2027-01-20|已被其他程序更改" }), result ?? "");
+            }
+            finally { AgendaStore._confirmManagerConflict = saved; }
+
+            DateTime next;
+            check("腊月三十连续缺失四年后仍可找到下一次", AgendaStore.TryNextLunarOccurrence(
+                new DateTime(2025, 2, 1), 12, 30, out next) && next == new DateTime(2030, 2, 2), "");
+            var pacific = TimeZoneInfo.FindSystemTimeZoneById("Pacific Standard Time");
+            var utc = new DateTime(2026, 11, 1, 8, 45, 0, DateTimeKind.Utc);
+            var rollback = QuickAgenda.Parse(utc.Date, new[] { "30分钟后取快递" }, null, utc, pacific);
+            var overlapFirst = QuickAgenda.Parse(utc.Date, new[] { "30分钟后取快递" }, null, utc.AddHours(-1), pacific);
+            var spring = new DateTime(2026, 3, 8, 9, 45, 0, DateTimeKind.Utc);
+            var jump = QuickAgenda.Parse(spring.Date, new[] { "30分钟后取快递" }, null, spring, pacific);
+            check("快记明确拒绝回拨第二次时刻，保留首次时刻与春季跳时", rollback.Error != null &&
+                rollback.Error.Contains("回拨") && rollback.Items.Count == 0 &&
+                overlapFirst.Items.Single().Time == "01:15" && jump.Items.Single().Time == "03:15", "");
+            check("盘符根目录保留分隔符", Path.Combine(AgendaStore.NormalizeDir(@"D:\"), "agenda.txt") == @"D:\agenda.txt", "");
         }
 
         private static void PersistentNotices(Action<string, bool, string> check)

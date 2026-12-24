@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Threading;
 
 namespace ChinaClock
 {
@@ -168,6 +169,23 @@ namespace ChinaClock
     {
         QuotaSourceInfo[] GetSources();
         QuotaSnapshot[] Query(QuotaSourceInfo source, DateTime utcNow);
+    }
+
+    // 网络来源在实际发请求前再次检查令牌，覆盖一次查询内可能的多次请求。
+    internal interface ICancellableQuotaSource : IQuotaDataSource
+    {
+        QuotaSnapshot[] Query(QuotaSourceInfo source, DateTime utcNow, CancellationToken cancellation);
+    }
+
+    internal static class QuotaQuery
+    {
+        internal static QuotaSnapshot[] Run(IQuotaDataSource source, QuotaSourceInfo info,
+            DateTime utcNow, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var cancellable = source as ICancellableQuotaSource;
+            return cancellable == null ? source.Query(info, utcNow) : cancellable.Query(info, utcNow, cancellation);
+        }
     }
 
     // 演示源只负责生成确定结构的数据，不读取任何本机账号、配置或凭据。

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -13,8 +14,7 @@ namespace ChinaClock
     // 优先读持久化的分类名（ParseErrorKind 还原），文本分类（ClassifyError）只作兜底。
     // None=无错误；CalendarMissing=同步日历不存在/被删（界面给"重新连接并建日历"，
     // 绝不静默重建）；BotMissing=应用未添加「机器人」能力（日历 API 应用身份必需，
-    // 界面只给"重试"，去后台加机器人后自愈）。v1.5 起旧 bitable 的
-    // TableMissing/FieldMissing/ColumnMissing 三类随表格方向一并移除
+    // 界面提示在开发者后台添加能力后重试）。
     internal enum FeishuErrorKind
     {
         None, Network, Credential, Permission, CalendarMissing, BotMissing, Other
@@ -24,15 +24,14 @@ namespace ChinaClock
     // 界面按它整卡切换（标题/副标题/按钮组），不再像旧向导那样"永远显示建站教程"
     internal enum FeishuUiState
     {
-        Unconfigured,   // 凭据与表格全无：显示教程+凭据输入
-        ConnectFailed,  // 凭据与表格恰缺其一：上次连接没走完，显示错误与重试
+        Unconfigured,   // 尚未配置凭据和日历 ID
+        ConnectFailed,  // 凭据或日历 ID 缺失，显示错误与重试入口
         Paused,         // 配置齐全但自动同步被用户暂停
         Error,          // 配置齐全、开启中，但最近一轮同步失败（按 Kind 给修复入口）
         Syncing         // 配置齐全、开启中、无未处理故障
     }
 
-    // F4e：Connect/Repair/SyncNow 的统一返回。下一阶段界面重做按 Kind 分类提示
-    //（如 TableMissing → 引导重新连接）、按 Message 原文展示
+    // Connect/Repair/SyncNow 的统一返回。界面按 Kind 提供处理建议。
     internal sealed class FeishuOutcome
     {
         public bool Ok;
@@ -46,16 +45,14 @@ namespace ChinaClock
     // 实际网络操作在 ThreadPool；完成后切回 UI 线程刷新日程/弹气泡
     internal static class FeishuSync
     {
-        // C3：事件映射状态（eventId → 规范形行；""=不可管理占位）。值对账天然幂等：
-        // 状态丢失只退化为"重新采纳"（⑦），不会产生重复事件或误删——因此不需要
-        // 旧表格方向的三方合并快照与 pending 机制
+        // 事件映射状态（eventId → 规范形行，空串表示不可管理占位）。
         public static readonly string CalStatePath = Path.Combine(AgendaStore.DataDir, "feishu-calendar-state.txt");
 
-        private static DateTime _lastPoll = DateTime.MinValue;
+        private static readonly Stopwatch PollInterval = new Stopwatch();
         private static volatile bool _busy;
         internal static bool InProgress { get { return _busy; } }
-        private static DateTime _pushDue = DateTime.MinValue;   // 编辑后尽快推送
-        private static DateTime _lastErrNotify = DateTime.MinValue; // 同一错误 30 分钟内只弹一次
+        private static int _pushPending;
+        private static readonly Stopwatch NoticeInterval = new Stopwatch();
         private static string _lastErrText = "";
 
         // F2/F3：最近一轮 fatal 的错误分类，与 Settings.FeishuLastError 同步设置/清空
@@ -67,7 +64,7 @@ namespace ChinaClock
         internal static Action ApplyUi;
 
         // 日程编辑器保存后立即推送（不影响轮询节流）
-        public static void PushSoon() { if (Settings.FeishuEnabled) _pushDue = DateTime.Now; }
+        public static void PushSoon() { if (Settings.FeishuEnabled) System.Threading.Interlocked.Exchange(ref _pushPending, 1); }
 
         public static void MaybePoll(ClockForm clock)
         {
@@ -76,12 +73,12 @@ namespace ChinaClock
             if (Settings.FeishuCalId.Length == 0) return;
             if (_busy) return;
             int intervalMin = Settings.FeishuPollMinutes;
-            if (intervalMin < 1) intervalMin = 2;
-            bool due = _pushDue != DateTime.MinValue || (DateTime.Now - _lastPoll).TotalMinutes >= intervalMin;
+            if (intervalMin < 1) intervalMin = 10;
+            bool due = System.Threading.Interlocked.Exchange(ref _pushPending, 0) != 0
+                || !PollInterval.IsRunning || PollInterval.Elapsed.TotalMinutes >= intervalMin;
             if (!due) return;
             _busy = true;
-            _lastPoll = DateTime.Now;
-            _pushDue = DateTime.MinValue;
+            PollInterval.Restart();
             if (!System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
                 bool changed = false, fatal = false;
@@ -101,11 +98,12 @@ namespace ChinaClock
                             // 的来源）。现在只要 fatal 就按失败标题走节流，无论 changed
                             if (PreferFailureNotify(changed, fatal))
                             {
-                                if (msg != _lastErrText || (DateTime.Now - _lastErrNotify).TotalMinutes > 30)
+                                string summary = StoredError(msg, Settings.FeishuLastErrorKind);
+                                if (summary != _lastErrText || NoticeInterval.Elapsed.TotalMinutes > 30)
                                 {
-                                    _lastErrText = msg;
-                                    _lastErrNotify = DateTime.Now;
-                                    Notify("飞书同步失败", msg);
+                                    _lastErrText = summary;
+                                    NoticeInterval.Restart();
+                                    Notify("飞书同步失败", summary);
                                 }
                             }
                             else if (changed) Notify("飞书同步", msg);
@@ -144,12 +142,31 @@ namespace ChinaClock
             return msg;
         }
 
-        // V4：失败状态落盘的内核（SetFatal 复用）。Repair 在同步之前就失败（鉴权/探测/
-        // 补列）时也经此记录——否则弹窗反馈行显示新错误、状态卡仍按旧的 FeishuLastError
-        // 给提示，最长要等下一轮轮询才纠正
+        // Only locally authored, bounded single-line summaries enter the INI and backups.
+        // Manual operations can still display their specific failure in the open dialog.
+        internal static string StoredError(string message, string category)
+        {
+            if (string.IsNullOrEmpty(message)) return "";
+            FeishuErrorKind kind = ParseErrorKind(category);
+            if (kind == FeishuErrorKind.None) kind = ClassifyError(message, 0, 0);
+            switch (kind)
+            {
+                case FeishuErrorKind.Permission: return "飞书应用缺少 API 权限。";
+                case FeishuErrorKind.Credential: return "飞书应用凭据无效或已过期。";
+                case FeishuErrorKind.CalendarMissing: return "同步日历没有找到，请检查云端日历。";
+                case FeishuErrorKind.BotMissing: return "飞书应用未启用机器人能力。";
+                case FeishuErrorKind.Network: return "网络错误，请检查连接后重试。";
+                default:
+                    if (message.Contains("已暂停同步") || message.Contains("暂停删除") || message.Contains("暂停远端删除"))
+                        return "已暂停同步，请核对本地和飞书日程后重试。";
+                    return "飞书同步未完成，请在飞书同步设置中重试并查看详情。";
+            }
+        }
+
+        // 同步和修复过程中发生的鉴权、权限及日历探测错误统一落盘。
         private static void RecordError(FeishuErrorKind kind, string msg)
         {
-            Settings.FeishuLastError = msg ?? "";
+            Settings.FeishuLastError = StoredError(msg, kind.ToString());
             Settings.FeishuLastErrorAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
             Settings.FeishuLastErrorKind = kind.ToString();
             LastErrorKind = kind;
@@ -690,9 +707,8 @@ namespace ChinaClock
             }
         }
 
-        // F4f：断开并清除全部飞书痕迹（凭据/日历配置/错误状态/映射状态）。
-        // 本地日程文件与云端日历都不动；FeishuOpenId 保留（非敏感，重连时免填手机号，
-        // 重新填入凭据即可复用原日历）
+        // 断开清除凭据、日历 ID、错误及映射，保留用户 open_id、本地日程和云端日历。
+        // 再次连接时如无日历 ID 且允许创建，会新建日历。
         public static FeishuOutcome Disconnect()
         {
             lock (CalendarSync.WriteGate)
@@ -702,7 +718,6 @@ namespace ChinaClock
                 FeishuApi.InvalidateToken();
                 bool cleaned = DeleteCalState();
                 _lastErrText = "";
-                _lastErrNotify = DateTime.MinValue;
                 return OutcomeOk(false, cleaned ? "已断开。云端日历仍保留，随时可重新连接。"
                     : "已断开。旧映射文件正在使用，请关闭占用程序后清理。");
             }

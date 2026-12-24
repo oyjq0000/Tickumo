@@ -6,6 +6,31 @@ namespace ChinaClock
 {
     internal static class ClockTemplate
     {
+        internal static string TimePattern()
+        {
+            if (!string.IsNullOrEmpty(Settings.CustomTimeFormat)) return Settings.CustomTimeFormat;
+            return SystemTimePattern(System.Globalization.CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern,
+                Settings.ShowSeconds);
+        }
+
+        // Insert after the minute field regardless of where the AM/PM designator appears.
+        internal static string SystemTimePattern(string pattern, bool showSeconds)
+        {
+            if (!showSeconds) return pattern;
+            int minuteEnd = -1;
+            char quote = '\0';
+            for (int i = 0; i < pattern.Length; i++)
+            {
+                char c = pattern[i];
+                if (c == '\\') { i++; continue; }
+                if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+                if (c == '\'' || c == '"') { quote = c; continue; }
+                if (c == 's') return pattern;
+                if (c == 'm') minuteEnd = i + 1;
+            }
+            return minuteEnd < 0 ? pattern + ":ss" : pattern.Insert(minuteEnd, ":ss");
+        }
+
         internal static string Format(DateTime date, string pattern)
         {
             string day = "日一二三四五六"[(int)date.DayOfWeek].ToString();

@@ -45,14 +45,14 @@ namespace ChinaClock
         internal static void RecordManagerEdits(string binding, List<KeyValuePair<string, string>> replacements,
             AgendaSyncSnapshot written)
         {
-            if (!written.HasVerifiedIdentity || binding.Length == 0 || binding != CalendarSync.FeishuBinding)
+            if (!written.HasVerifiedIdentity || binding.Length == 0 || binding != CalendarSync.EditBinding)
                 return;
             try
             {
                 var candidates = replacements.Where(pair => pair.Key != pair.Value).ToList();
                 if (candidates.Count == 0) { LocalDataFile.DeleteTemp(PathName); return; }
                 written.VerifyCurrent();
-                if (binding != CalendarSync.FeishuBinding) return;
+                if (binding != CalendarSync.EditBinding) return;
                 var lines = new List<string> { Header, binding, written.Fingerprint };
                 foreach (var pair in candidates)
                     lines.Add(Encode(pair.Key) + "\t" + Encode(pair.Value));

@@ -72,7 +72,7 @@ finally {
     $commandLine = '"' + $deployExe + '"'
     if ($ShowPanel) { $commandLine += ' --show-panel' }
     $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $commandLine }
-    # Win32_Process.Create 返回的字段是 ReturnValue（0=成功）+ ProcessId；ReturnCode 字段不存在（恒 $null，会误判失败）
+    # Win32_Process.Create returns ReturnValue (0 means success) and ProcessId.
     if ($r.ReturnValue -ne 0) { throw ('WMI create failed: ReturnValue=' + $r.ReturnValue) }
     Write-Host ("started via WMI: PID " + $r.ProcessId)
     Start-Sleep -Seconds 2

@@ -34,14 +34,13 @@ namespace ChinaClock
         private readonly RoundButton _clear;
         private Row _contextRow;
         private int _beforeSearch;
+        private string _rowWarning;
 
-        // 工作行：OrigLine=打开时的 agenda.txt 原始行（null=本次新增）；
-        // Edited=被编辑过；Removed=本次删除（保留行位以便按行提交）
+        // 只保存从磁盘读取的行。单次编辑作为独立草稿提交。
         private sealed class Row
         {
             public string OrigLine;
             public AgendaItem Cur;
-            public bool Edited, Removed;
         }
 
         private List<Row> _rows = new List<Row>();
@@ -94,6 +93,7 @@ namespace ChinaClock
             _selRow = null;
             foreach (AgendaItem it in AgendaStore.AllItems())
                 _rows.Add(new Row { OrigLine = it.SourceLine, Cur = it });
+            _rowWarning = AgendaStore.RowWarning;
         }
 
         // 关闭时解绑冲突确认回调（避免闭包把已关闭的窗体钉在内存里）
@@ -145,15 +145,23 @@ namespace ChinaClock
 
             string query = _search.Text.Trim();
             _list.SuspendLayout();
-            int shown = 0;
+            int shown = 0, top = Scale(8);
+            if (_rowWarning != null)
+            {
+                _list.Controls.Add(new Label {
+                    Text = _rowWarning, Font = _fSub, ForeColor = P.Red, BackColor = rowBg,
+                    Location = new Point(Scale(16), top), Size = new Size(rowWidth() - Scale(12), Scale(44))
+                });
+                top += Scale(48);
+            }
             for (int i = 0; i < _rows.Count; i++)
             {
                 Row r = _rows[i];
-                if (r.Removed || r.Cur.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (r.Cur.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0) continue;
                 AgendaItem it = r.Cur;
                 Panel row = new DbPanel();
                 row.Size = new Size(rowWidth(), Scale(46));
-                row.Location = new Point(Scale(10), Scale(8) + shown * Scale(50));
+                row.Location = new Point(Scale(10), top + shown * Scale(50));
                 row.BackColor = rowBg;
                 row.Cursor = Cursors.Hand;
                 row.Paint += delegate(object s2, PaintEventArgs e2)
@@ -193,12 +201,12 @@ namespace ChinaClock
                 empty.ForeColor = P.Sub;
                 empty.BackColor = rowBg;
                 empty.AutoSize = true;
-                empty.Location = new Point(Scale(16), Scale(16));
+                empty.Location = new Point(Scale(16), top + Scale(8));
                 _list.Controls.Add(empty);
             }
             Label tail = new Label();
             tail.Size = new Size(1, Scale(12));
-            tail.Location = new Point(0, Scale(8) + shown * Scale(50));
+            tail.Location = new Point(0, top + shown * Scale(50));
             _list.Controls.Add(tail);
             _list.ResumeLayout(true);
         }
@@ -264,10 +272,7 @@ namespace ChinaClock
                 using (var f = new AgendaEditForm(null))
                 {
                     if (f.ShowDialog(this) != DialogResult.OK || f.Result == null) return;
-                    Row r = new Row { Cur = f.Result }; // 新增行：OrigLine=null，保存时追加
-                    _rows.Add(r);
-                    _selRow = r;
-                    Persist();
+                    Persist(new AgendaStore.ManagerEdit { Item = f.Result });
                 }
             };
             Controls.Add(add);
@@ -289,7 +294,7 @@ namespace ChinaClock
                 AgendaStore.EnsureFile();
                 try
                 {
-                    Process.Start("notepad.exe", AgendaStore.FilePath);
+                    Process.Start("notepad.exe", "\"" + AgendaStore.FilePath + "\"");
                     Close(); // 文本改动不在本窗跟踪，关闭后重新打开即见最新
                 }
                 catch (Exception ex) { MessageBox.Show("打开文本失败：" + ex.Message, "日程管理"); }
@@ -313,9 +318,7 @@ namespace ChinaClock
             if (row == null) { MessageBox.Show(this, "先在列表中选中一条日程（双击可直接编辑）。", "日程管理"); return; }
             var edit = AgendaActions.Prompt(this, row.Cur, row.OrigLine);
             if (edit == null) return;
-            if (edit.OrigLine == null && row.OrigLine != null) _rows.Add(new Row { Cur = edit.Item });
-            else { row.Cur = edit.Item; row.Edited = true; }
-            Persist();
+            Persist(edit);
         }
 
         private void DoDelete(Row row = null)
@@ -325,31 +328,16 @@ namespace ChinaClock
             if (row == null) { MessageBox.Show(this, "先在列表中选中一条日程。", "日程管理"); return; }
             if (MessageBox.Show(this, "删除选中的日程「" + row.Cur.Text + "」？", "日程管理",
                 MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-            row.Removed = true;
-            Persist();
+            Persist(new AgendaStore.ManagerEdit { OrigLine = row.OrigLine });
         }
 
-        // 行级合并保存（审查 T01/T14）+ 推送飞书；成功后从磁盘重载工作行，
-        // 注释与无法解析的历史行由合并不动它们来保证（不再"附回后清空"）
-        private void Persist()
+        // 失败或取消时保留原列表，不会在下一次操作时重新提交本次草稿。
+        private void Persist(AgendaStore.ManagerEdit edit)
         {
-            List<AgendaStore.ManagerEdit> edits = new List<AgendaStore.ManagerEdit>();
-            foreach (Row r in _rows)
-            {
-                if (r.OrigLine == null)
-                {
-                    if (!r.Removed) edits.Add(new AgendaStore.ManagerEdit { OrigLine = null, Item = r.Cur });
-                    continue; // 本次新增又被删除 = 不留痕迹
-                }
-                if (r.Removed) edits.Add(new AgendaStore.ManagerEdit { OrigLine = r.OrigLine, Item = null });
-                else if (r.Edited) edits.Add(new AgendaStore.ManagerEdit { OrigLine = r.OrigLine, Item = r.Cur });
-            }
-            if (edits.Count > 0)
-            {
-                string err = AgendaStore.SaveManagerEdits(edits);
-                if (err != null) { MessageBox.Show(err, "日程管理"); return; }
-                NotifySaved(edits);
-            }
+            var edits = new List<AgendaStore.ManagerEdit> { edit };
+            string err = AgendaStore.SaveManagerEdits(edits);
+            if (err != null) { MessageBox.Show(this, err, "日程管理"); return; }
+            NotifySaved(edits);
             int top = -_list.AutoScrollPosition.Y;
             _selRow = null;
             ReloadRows();

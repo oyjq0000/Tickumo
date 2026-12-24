@@ -130,7 +130,7 @@ namespace ChinaClock
             _reminders = new ReminderSchedule(new ReminderJournal(Path.Combine(AgendaStore.DataDir, "reminders.tsv")), ShowNotices);
             CalDavSync.Initialize();
             CalDavSync.ApplyUi = RefreshSubscriptions;
-            // 飞书同步（B10）UI 钩子：气泡走 ShowReminder（自动记录通知日志），
+            // 飞书状态仅显示通知，不写入日程历史。
             // 日程变更后重载缓存并刷新面板（面板开着时重开一次即生效）
             FeishuSync.Notify = delegate(string title, string text) { ShowReminder(title, text); };
             FeishuSync.ApplyUi = delegate
@@ -151,6 +151,8 @@ namespace ChinaClock
             _fitTimer.Interval = 4000;
             _fitTimer.Tick += delegate
             {
+                string warning = Settings.TakePersistenceWarning();
+                if (!string.IsNullOrEmpty(warning)) ShowReminder("设置文件需要检查", warning);
                 PollSystemZoneFromUi(); // Z2：跟随系统时轮询 Windows 时区是否被改
                 FitToNativeClock(Rectangle.Empty);
                 if (!TaskbarLayout.PretendDock.HasValue) ReprobeAsync(false); // 失败自动重试/定期刷新
@@ -647,13 +649,8 @@ namespace ChinaClock
         private void ShowReminder(string title, string text, bool snoozable)
         {
             _lastSnoozable = snoozable;
-            // 提醒历史（勿扰模式下横幅不弹，但通知中心/此日志可查）
-            try
-            {
-                File.AppendAllText(Path.Combine(AgendaStore.DataDir, "reminder-log.txt"),
-                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " [" + title + "] " + text.Replace("\n", " / ") + "\r\n");
-            }
-            catch { }
+            if (snoozable && Settings.ReminderHistoryEnabled)
+                AppendReminderHistory(AgendaStore.DataDir, title, text);
             try
             {
                 if (snoozable && _desktopOverlay != null && !_desktopOverlay.IsDisposed)
@@ -670,7 +667,28 @@ namespace ChinaClock
             catch { }
         }
 
-        // N1：托盘图标——见 AppIcon（刻豆折角豆子，多尺寸 ICO）
+        // Optional notification history is separate from the persistent snooze journal.
+        internal static void AppendReminderHistory(string directory, string title, string text)
+        {
+            string path = Path.Combine(directory, "reminder-log.txt");
+            string row = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
+                + " [" + title + "] " + text;
+            row = row.Replace("\r", " ").Replace("\n", " / ");
+            if (row.Length > 2048) row = row.Substring(0, 2048) + "…";
+            try
+            {
+                var file = new FileInfo(path);
+                if (file.Exists && file.Length >= 1024 * 1024)
+                {
+                    string previous = path + ".1";
+                    if (File.Exists(previous)) File.Replace(path, previous, null);
+                    else File.Move(path, previous);
+                }
+                File.AppendAllText(path, row + Environment.NewLine);
+            }
+            catch (IOException) { } // A locked history file must not suppress a notification.
+            catch (UnauthorizedAccessException) { }
+        }
 
         // B1：每个自然日自动拉一次假日数据（后台线程，失败静默）。
         // "今天"用主时区判定（与日历面板/提醒一致；本机时区≠主时区跨日时不误判）
@@ -680,7 +698,7 @@ namespace ChinaClock
             DateTime today = MainClock.Now.Date;
             if (_lastFetchDay == today) return;
             _lastFetchDay = today;
-            HolidayFeed.FetchAsync(null);
+            HolidayFeed.FetchAsync(null, today);
         }
 
         // C2：设置窗（非模态单例——模态会卡住 UI 线程上的秒级时钟刷新）
@@ -1409,16 +1427,7 @@ namespace ChinaClock
 
             // A1：时间行格式——自定义格式串 > 系统 12/24 小时制预设（原为固定 24 小时制，
             // en-US 系统下与原生钟"4:18 PM"形态不一致且更宽）
-            string tf = Settings.CustomTimeFormat;
-            if (tf == null || tf.Length == 0)
-            {
-                string sys = CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern;
-                tf = Settings.ShowSeconds
-                    ? (sys.Contains("ss") ? sys
-                        : sys.Contains("tt") ? sys.Replace(" tt", ":ss tt")
-                        : sys + ":ss")
-                    : sys;
-            }
+            string tf = ClockTemplate.TimePattern();
             string t;
             try { t = now.ToString(tf); }
             catch { t = now.ToString("HH:mm:ss"); }

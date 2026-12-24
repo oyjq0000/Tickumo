@@ -65,7 +65,8 @@ namespace ChinaClock
                     RevisionChanged = previous.TryGetValue(row.Key, out old) && old.Revision != row.Value.Revision
                 });
             }
-            var plan = CalendarReconciler.Reconcile(local, input, baseline, true);
+            var plan = CalendarReconciler.Reconcile(local, input, baseline, true,
+                AgendaEditEvidence.Read(snapshot, binding));
             var writes = new List<Action>();
             var touched = new HashSet<string>(StringComparer.Ordinal);
             var create = new List<string>(plan.CreateLines);

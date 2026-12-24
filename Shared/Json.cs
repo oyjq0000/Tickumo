@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Text;
 
 namespace ChinaClock
@@ -11,17 +12,41 @@ namespace ChinaClock
     // 主程序与 MCP bridge 共用同一份源码
     internal static class Json
     {
+        private const int MaxDepth = 64;
+        private const int MaxValues = 250000;
+        private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
+
+        // Count bytes as they arrive, including chunked or decompressed responses.
+        internal static string ReadLimited(Stream input, int maxBytes)
+        {
+            if (maxBytes <= 0) throw new ArgumentOutOfRangeException("maxBytes");
+            using (var data = new MemoryStream())
+            {
+                byte[] chunk = new byte[8192];
+                int n;
+                while ((n = input.Read(chunk, 0, chunk.Length)) > 0)
+                {
+                    if (data.Length + n > maxBytes) throw new InvalidDataException("响应内容过大。");
+                    data.Write(chunk, 0, n);
+                }
+                byte[] bytes = data.GetBuffer();
+                int start = data.Length >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf ? 3 : 0;
+                try { return StrictUtf8.GetString(bytes, start, (int)data.Length - start); }
+                catch (DecoderFallbackException ex) { throw new InvalidDataException("响应编码无效。", ex); }
+            }
+        }
+
         public static object Parse(string s)
         {
             if (s == null) return null;
             try
             {
-                int i = 0;
-                object v = Value(s, ref i);
+                int i = 0, remaining = MaxValues;
+                object v = Value(s, ref i, 0, ref remaining);
                 Ws(s, ref i);
                 return i == s.Length ? v : null; // 尾部有剩余内容 → 非法
             }
-            catch { return null; }
+            catch (FormatException) { return null; }
         }
 
         public static Dictionary<string, object> Obj(object o) { return o as Dictionary<string, object>; }
@@ -44,13 +69,15 @@ namespace ChinaClock
             while (i < s.Length && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i++;
         }
 
-        private static object Value(string s, ref int i)
+        private static object Value(string s, ref int i, int depth, ref int remaining)
         {
+            if (--remaining < 0) throw new FormatException("value limit");
             Ws(s, ref i);
             if (i >= s.Length) throw new FormatException("eof");
             char c = s[i];
-            if (c == '{') return ObjVal(s, ref i);
-            if (c == '[') return ArrVal(s, ref i);
+            if (depth >= MaxDepth && (c == '{' || c == '[')) throw new FormatException("depth limit");
+            if (c == '{') return ObjVal(s, ref i, depth + 1, ref remaining);
+            if (c == '[') return ArrVal(s, ref i, depth + 1, ref remaining);
             if (c == '"') return StrVal(s, ref i);
             if (Match(s, ref i, "true")) return true;
             if (Match(s, ref i, "false")) return false;
@@ -64,7 +91,7 @@ namespace ChinaClock
             return false;
         }
 
-        private static object ObjVal(string s, ref int i)
+        private static object ObjVal(string s, ref int i, int depth, ref int remaining)
         {
             var d = new Dictionary<string, object>();
             i++;
@@ -78,7 +105,8 @@ namespace ChinaClock
                 Ws(s, ref i);
                 if (i >= s.Length || s[i] != ':') throw new FormatException("colon");
                 i++;
-                d[k] = Value(s, ref i);
+                if (d.ContainsKey(k)) throw new FormatException("duplicate key");
+                d[k] = Value(s, ref i, depth, ref remaining);
                 Ws(s, ref i);
                 if (i >= s.Length) throw new FormatException("obj-eof");
                 if (s[i] == ',') { i++; continue; }
@@ -87,7 +115,7 @@ namespace ChinaClock
             }
         }
 
-        private static object ArrVal(string s, ref int i)
+        private static object ArrVal(string s, ref int i, int depth, ref int remaining)
         {
             var list = new List<object>();
             i++;
@@ -95,7 +123,7 @@ namespace ChinaClock
             if (i < s.Length && s[i] == ']') { i++; return list; }
             while (true)
             {
-                list.Add(Value(s, ref i));
+                list.Add(Value(s, ref i, depth, ref remaining));
                 Ws(s, ref i);
                 if (i >= s.Length) throw new FormatException("arr-eof");
                 if (s[i] == ',') { i++; continue; }
@@ -113,6 +141,7 @@ namespace ChinaClock
                 if (i >= s.Length) throw new FormatException("str-eof");
                 char c = s[i++];
                 if (c == '"') return sb.ToString();
+                if (c < 0x20) throw new FormatException("control character");
                 if (c != '\\') { sb.Append(c); continue; }
                 if (i >= s.Length) throw new FormatException("esc-eof");
                 char e = s[i++];
@@ -128,7 +157,10 @@ namespace ChinaClock
                     case 't': sb.Append('\t'); break;
                     case 'u':
                         if (i + 4 > s.Length) throw new FormatException("u-eof");
-                        sb.Append((char)Convert.ToInt32(s.Substring(i, 4), 16));
+                        ushort unit;
+                        if (!ushort.TryParse(s.Substring(i, 4), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out unit))
+                            throw new FormatException("unicode");
+                        sb.Append((char)unit);
                         i += 4;
                         break;
                     default: throw new FormatException("esc");
@@ -136,12 +168,29 @@ namespace ChinaClock
             }
         }
 
+        private static void Digits(string s, ref int i)
+        {
+            int start = i;
+            while (i < s.Length && s[i] >= '0' && s[i] <= '9') i++;
+            if (i == start) throw new FormatException("digits");
+        }
+
         private static object NumVal(string s, ref int i)
         {
             int start = i;
-            while (i < s.Length && (char.IsDigit(s[i]) || s[i] == '-' || s[i] == '+' || s[i] == '.' || s[i] == 'e' || s[i] == 'E')) i++;
+            if (s[i] == '-') i++;
+            if (i < s.Length && s[i] == '0') i++;
+            else Digits(s, ref i);
+            if (i < s.Length && s[i] == '.') { i++; Digits(s, ref i); }
+            if (i < s.Length && (s[i] == 'e' || s[i] == 'E'))
+            {
+                i++;
+                if (i < s.Length && (s[i] == '+' || s[i] == '-')) i++;
+                Digits(s, ref i);
+            }
             double d;
-            if (!double.TryParse(s.Substring(start, i - start), NumberStyles.Float, CultureInfo.InvariantCulture, out d))
+            if (!double.TryParse(s.Substring(start, i - start), NumberStyles.Float, CultureInfo.InvariantCulture, out d)
+                || double.IsInfinity(d) || double.IsNaN(d))
                 throw new FormatException("num");
             return d;
         }

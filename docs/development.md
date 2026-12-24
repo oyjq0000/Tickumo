@@ -4,7 +4,7 @@
 
 ## 编译与验证
 
-在 Windows 上打开 PowerShell，进入仓库根目录。完整验证包括生成图标、编译、主程序与 Bridge 自测、MCP 协议回环、日历服务本机 HTTP 测试和全屏恢复测试。
+在 Windows 上打开 PowerShell，进入仓库根目录。完整验证包括生成图标、编译、主程序与 Bridge 自测、MCP 协议回环、日历服务本机 HTTP 测试、主时区测试和全屏恢复测试。
 
 ```powershell
 powershell -File scripts/verify.ps1
@@ -62,13 +62,13 @@ powershell -File update-deploy.ps1
 | `settings.ini` | 时钟、时区、主题、交互、提醒及桌面组件设置 |
 | `holidays.txt` | 手动标记的休班日期，如 `休 2026-10-01 2026-10-08`、`班 2026-09-27` |
 | `agenda.txt` | 本地日程，每行一条。示例见下方。 |
-| `agenda.txt.bak` | 上次全量写入前的备份，行级合并保存不产生此文件 |
+| `agenda.txt.bak` | 主程序或 MCP 更新已有日程文件前的上一版内容，包括行级合并保存 |
 | `holidays-cache.txt` | 在线节假日缓存 |
 | `feishu-calendar-state.txt` | 飞书事件映射 |
 | `caldav-calendar-state-*.txt` | 双向日历的 UID、ETag、基线和同步时区 |
 | `caldav-subscription.txt`、`caldav-protected.txt` | 只读订阅和双向日历中保留为只读的远端实例 |
 | `ics-*.dat` | 每个 ICS 订阅的加密链接、名称、颜色与缓存，配置导出不包含此文件 |
-| `*.reminder-times`、`reminder-log.txt` | 远端提醒时刻和本地提醒历史 |
+| `*.reminder-times`、`reminder-log.txt` | 远端提醒时刻和可选的本地明文提醒历史。日志达到 1 MiB 后，下一次写入将旧日志移到 `reminder-log.txt.1` |
 | `reminders.tsv` | 近期提醒发生日、规则摘要与延后期限（UTC ticks），用于重启去重和延后恢复。仅保存在本机 |
 
 ```text
@@ -88,7 +88,7 @@ powershell -File update-deploy.ps1
 ## 图标、截图与官网
 
 - 修改 `AppIcon.DrawMark` 后运行 `powershell -File make-ico.ps1` 并重新编译。详见[品牌与图标](brand/README.md)。
-- 使用 `scripts/site-shots.ps1` 在隔离目录生成示例截图。**请勿在日常工作机运行旧版 `oss-shots.ps1`**，它会结束其他时钟进程并覆盖真实配置。
+- 使用 `scripts/site-shots.ps1` 在隔离目录生成示例截图。旧版 `oss-shots.ps1` 已停用。
 - [官网](https://oyjq0000.github.io/Tickumo/)由 GitHub Pages 发布 `main` 分支的 `docs/` 目录。源码为 `index.html` 和 `site.css`。
 
 ## 参考资料

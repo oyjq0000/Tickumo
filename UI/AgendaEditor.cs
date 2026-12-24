@@ -68,6 +68,7 @@ namespace ChinaClock
             _fTitle = new Font("Microsoft YaHei UI", S(14), GraphicsUnit.Pixel);
             _fClose = new Font("Segoe UI", S(16), GraphicsUnit.Pixel);
             _fBtn = new Font("Microsoft YaHei UI", S(12), GraphicsUnit.Pixel);
+            Disposed += delegate { _fTitle.Dispose(); _fClose.Dispose(); _fBtn.Dispose(); };
 
             // 编辑容器
             Panel box = new Panel();
@@ -91,7 +92,7 @@ namespace ChinaClock
             _box.BorderStyle = BorderStyle.None;
             _box.Multiline = true;
             _box.ScrollBars = ScrollBars.Vertical;
-            _box.Font = new Font("Microsoft YaHei UI", S(14), GraphicsUnit.Pixel);
+            _box.Font = _fTitle;
             _box.AccessibleName = "日程内容，每行一条";
             _box.BackColor = boxBg;
             _box.ForeColor = P.Text;

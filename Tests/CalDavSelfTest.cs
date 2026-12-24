@@ -121,7 +121,9 @@ namespace ChinaClock
                     && AgendaEquals(LocalEvent, RichEvent, pending) && CalendarSyncState.Read(state, binding).Count == 3);
 
                 const string moved = "2030-05-09|11:15 外部日程";
-                WriteAgenda(new[] { LocalEvent, moved, pending });
+                EditAgenda(calendar.Url, RichEvent, moved);
+                Check(report, "其他日历不能继承本次改期记录",
+                    AgendaEditEvidence.Read(AgendaSyncSnapshot.Read(), "another-calendar").Count == 0);
                 sync(null);
                 string movedBody = service.GetEvent("rich.ics");
                 Check(report, "本地改时通过 If-Match 更新同一 UID，保留地点、提醒及时长",
@@ -129,7 +131,7 @@ namespace ChinaClock
                     && movedBody.Contains("DTSTART:20300509T111500Z") && movedBody.Contains("DTEND:20300509T124500Z"));
 
                 const string conflict = "2030-05-10|12:00 外部日程";
-                WriteAgenda(new[] { LocalEvent, conflict, pending });
+                EditAgenda(calendar.Url, moved, conflict);
                 service.RaceOnPut("rich.ics", movedBody.Replace("LOCATION:初始地址", "LOCATION:远端改址"));
                 baseline = File.ReadAllText(state);
                 var stale = Expect<CalDavException>(() => sync(null));
@@ -170,6 +172,23 @@ namespace ChinaClock
                 guard = Expect<CalendarDeleteGuardException>(() => sync(null));
                 snapshot = sync(guard.Approval);
                 Check(report, "明确确认并复核一致的整历删除只移除受管理日程", snapshot.Count == 0 && AgendaEquals());
+
+                service.SetEvent("rich.ics", RichBody("旧地点"));
+                sync(null);
+                string untouched = service.GetEvent("rich.ics");
+                WriteAgenda(new[] { moved });
+                snapshot = sync(null);
+                Check(report, "同名另建缺少编辑记录时保留原 UID 及附属信息，另建独立事件",
+                    snapshot.Count == 2 && snapshot["rich@fixture"].Line == RichEvent
+                    && service.GetEvent("rich.ics") == untouched && AgendaEquals(RichEvent, moved)
+                    && client.ReadAll(calendar.Url).Count(row => row.Body.Contains("LOCATION:旧地点")) == 1);
+                EditAgenda(calendar.Url, RichEvent, conflict);
+                snapshot = sync(null);
+                Check(report, "多条同标题日程只更新管理器明确编辑的一条",
+                    snapshot.Count == 2 && snapshot["rich@fixture"].Line == conflict && AgendaEquals(moved, conflict));
+                service.ClearEvents();
+                guard = Expect<CalendarDeleteGuardException>(() => sync(null));
+                sync(guard.Approval);
 
                 const string countdown = "倒数 2030-05-15|服务端转换";
                 WriteAgenda(new[] { countdown });
@@ -488,6 +507,20 @@ namespace ChinaClock
         {
             return CalendarBody("BEGIN:VEVENT", "UID:" + id + "@fixture", "DTSTAMP:20270101T000000Z", "SUMMARY:" + title,
                 "DTSTART:20271107T" + start + "Z", "DTEND:20271107T" + end + "Z", "END:VEVENT");
+        }
+
+        private static void EditAgenda(string url, string from, string to)
+        {
+            CalDavProfile previous = Settings.CalDav;
+            try
+            {
+                Settings.CalDav = new CalDavProfile(url, Account, "fixture", "", url, "UTC");
+                string error = AgendaStore.SaveManagerEdits(new List<AgendaStore.ManagerEdit> {
+                    new AgendaStore.ManagerEdit { OrigLine = from, Item = AgendaStore.ParseLine(to) }
+                }, true);
+                if (error != null) throw new InvalidOperationException(error);
+            }
+            finally { Settings.CalDav = previous; }
         }
 
         private static void WriteAgenda(IEnumerable<string> lines)

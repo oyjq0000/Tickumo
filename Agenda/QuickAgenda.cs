@@ -37,6 +37,12 @@ namespace ChinaClock
             {
                 string row = (lines[i] ?? "").Trim();
                 if (row.Length == 0) continue;
+                if (!AgendaLine.IsSingleLine(row))
+                {
+                    draft.ErrorLine = i + 1;
+                    draft.Error = "第 " + (i + 1) + " 行不能含有换行或空字符。";
+                    break;
+                }
                 AgendaItem item = AgendaStore.ParseLine(AgendaStore.ItDate(day) + "|" + row);
                 // 历史全天标题（如“明天 15:00 开会”）在未修改时按原样保留。
                 if (!recognize)
@@ -84,14 +90,20 @@ namespace ChinaClock
             {
                 int n = relative.Groups["n"].Success ? ReadNumber(relative.Groups["n"].Value) : 30;
                 if (n <= 0) return bad;
-                DateTime start;
+                DateTime start, targetUtc;
                 try
                 {
-                    start = TimeZoneInfo.ConvertTimeFromUtc(utc.AddMinutes(n * (relative.Groups["unit"].Value == "小时" ? 60.0 : 1.0)), zone);
+                    targetUtc = utc.AddMinutes(n * (relative.Groups["unit"].Value == "小时" ? 60.0 : 1.0));
+                    start = TimeZoneInfo.ConvertTimeFromUtc(targetUtc, zone);
                 }
                 catch (ArgumentOutOfRangeException) { return bad; }
                 day = start.Date;
                 time = start.ToString("HH:mm", CultureInfo.InvariantCulture);
+                // 本地日程只存到分钟。回拨后第二次出现的同一时刻无法按原意还原。
+                DateTime restored;
+                if (!ReminderSchedule.TryStartUtc(day, time, zone, out restored) ||
+                    restored.Ticks / TimeSpan.TicksPerMinute != targetUtc.Ticks / TimeSpan.TicksPerMinute)
+                    return "的目标时间在夏令时回拨后重复出现，保存后会提前提醒。请改选回拨结束后的非重复时段。";
                 consumed = relative.Length;
             }
             else

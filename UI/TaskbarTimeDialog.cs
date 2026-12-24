@@ -265,7 +265,7 @@ namespace ChinaClock
 
             DateTime now = MainClock.Now;
             string time;
-            try { time = now.ToString(TimePattern(), CultureInfo.CurrentCulture); }
+            try { time = now.ToString(ClockTemplate.TimePattern(), CultureInfo.CurrentCulture); }
             catch { time = now.ToString("HH:mm:ss", CultureInfo.CurrentCulture); }
             if (Settings.CompactClock) time = ClockTemplate.Format(now, Settings.CompactTime);
             else if (Settings.ShowWeekday) time += "  " + now.ToString("ddd", CultureInfo.CurrentCulture);
@@ -279,15 +279,6 @@ namespace ChinaClock
                 TextRenderer.DrawText(g, Settings.CompactClock ? ClockTemplate.Format(now, Settings.CompactDate) : now.ToString("yyyy/MM/dd", CultureInfo.CurrentCulture), _fSub,
                     new Rectangle(Scale(8), Scale(41), _preview.Width - Scale(16), Scale(18)), P.Sub,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-        }
-
-        private static string TimePattern()
-        {
-            if (!string.IsNullOrEmpty(Settings.CustomTimeFormat)) return Settings.CustomTimeFormat;
-            string system = CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern;
-            if (!Settings.ShowSeconds) return system;
-            if (system.Contains("ss")) return system;
-            return system.Contains("tt") ? system.Replace(" tt", ":ss tt") : system + ":ss";
         }
 
         private void ApplyChanges()

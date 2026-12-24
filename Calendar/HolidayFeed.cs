@@ -70,7 +70,12 @@ namespace ChinaClock
 
         public static void FetchAsync(Action<bool> done)
         {
-            if (BeginFetch(done)) ThreadPool.QueueUserWorkItem(delegate { CompleteFetch(); });
+            FetchAsync(done, MainClock.Now.Date);
+        }
+
+        internal static void FetchAsync(Action<bool> done, DateTime mainDay)
+        {
+            if (BeginFetch(done)) ThreadPool.QueueUserWorkItem(delegate { CompleteFetch(mainDay.Year); });
         }
 
         private static bool BeginFetch(Action<bool> done)
@@ -84,10 +89,10 @@ namespace ChinaClock
             }
         }
 
-        private static bool CompleteFetch()
+        private static bool CompleteFetch(int firstYear)
         {
             bool ok = false;
-            try { ok = FetchCore(); }
+            try { ok = FetchCore(firstYear); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             catch (System.Text.DecoderFallbackException) { }
@@ -104,13 +109,13 @@ namespace ChinaClock
             return ok;
         }
 
-        public static bool FetchOnce() { return BeginFetch(null) && CompleteFetch(); }
+        public static bool FetchOnce() { return BeginFetch(null) && CompleteFetch(MainClock.Now.Year); }
 
-        private static bool FetchCore()
+        private static bool FetchCore(int firstYear)
         {
             try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | ServicePointManager.SecurityProtocol; }
             catch { }
-            Snapshot snapshot = UpdateCache(CachePath, DateTime.Now.Year, DownloadCandidates, Publish);
+            Snapshot snapshot = UpdateCache(CachePath, firstYear, DownloadCandidates, Publish);
             if (snapshot == null) return false;
             lock (CalendarSync.SelectionGate)
             {
@@ -199,8 +204,8 @@ namespace ChinaClock
                 req.ReadWriteTimeout = timeoutMs;
                 req.UserAgent = "ChinaClock/1.0";
                 using (var resp = (HttpWebResponse)req.GetResponse())
-                using (var sr = new StreamReader(resp.GetResponseStream()))
-                    return sr.ReadToEnd();
+                using (var input = resp.GetResponseStream())
+                    return Json.ReadLimited(input, 2 * 1024 * 1024);
             }
             catch { return null; }
         }

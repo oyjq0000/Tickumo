@@ -1588,7 +1588,7 @@ namespace ChinaClock
                 if (!_viewport.IntersectsWith(strip)) continue;
                 DateTime monday = block.Start.AddDays(row * 7);
                 if (_wkCol > 0)
-                    DrawLabel(g, CalendarData.IsoWeek(monday.AddDays(3)).ToString(), _fSmall,
+                    DrawLabel(g, CalendarData.IsoWeek(monday).ToString(), _fSmall,
                         new Rectangle(block.Title.Left, strip.Top, _wkCol - Scale(6), strip.Height), _cSub, TextFormatFlags.Right);
                 for (int col = 0; col < 7; col++)
                     DrawCell(g, new Rectangle(strip.Left + _cellW * col, strip.Top, _cellW, strip.Height), monday.AddDays(col), block.Month);

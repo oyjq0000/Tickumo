@@ -39,7 +39,6 @@ namespace ChinaClock
         private void ShowUpdates()
         {
             if (IsDisposed || Disposing || !Visible || !Enabled) return;
-            FlushText();
             CommitCalendarFont();
             CloseCalendarPreview();
             using (var dialog = new UpdateDialog(_updates))

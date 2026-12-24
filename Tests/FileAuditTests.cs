@@ -18,6 +18,7 @@ namespace ChinaClock
                 CheckHolidayEdits(dir, check);
                 CheckBundleRestore(dir, check);
                 CheckVerifiedBackups(dir, check);
+                CheckSettingsSafety(dir, check);
                 CheckRestoreUsesAgendaLock(dir, check);
                 CheckQuickEditValidation(check);
                 CheckQuickCapture(check);
@@ -326,6 +327,17 @@ namespace ChinaClock
                 byte[] newest = File.ReadAllBytes(agendaFile);
                 bool stale = FailsWithIo(delegate { ConfigBundle.Import(blank, true); });
                 bool held = File.ReadAllBytes(agendaFile).SequenceEqual(newest) && File.ReadAllBytes(settingsFile).SequenceEqual(beforeSettings);
+                foreach (string target in new[] { settingsFile, holidaysFile })
+                {
+                    var pending = ConfigBundle.Preview(path);
+                    byte[] saved = File.ReadAllBytes(target);
+                    File.AppendAllText(target, "# 确认期间的改动\r\n");
+                    byte[] edited = File.ReadAllBytes(target);
+                    check("预览后外部修改 " + Path.GetFileName(target) + " 时拒绝整批还原",
+                        FailsWithIo(delegate { ConfigBundle.Import(pending, true); }) &&
+                        File.ReadAllBytes(target).SequenceEqual(edited) && File.ReadAllBytes(agendaFile).SequenceEqual(newest), "");
+                    File.WriteAllBytes(target, saved);
+                }
                 blank = ConfigBundle.Preview(path);
                 string recovery = ConfigBundle.Import(blank, true);
                 check("R06 正常空段需要专门确认，过时确认不能清除新日程，已确认时逐字节保留恢复副本",
@@ -339,9 +351,104 @@ namespace ChinaClock
                 RestoreOptional(agendaFile, oldAgenda);
                 RestoreOptional(settingsFile, oldSettings);
                 RestoreOptional(holidaysFile, oldHolidays);
+                Settings.Load();
                 Settings.CalendarSyncPausedAfterRestore = oldPause;
                 Settings.ThemeMode = oldTheme;
                 AgendaStore.Reload();
+            }
+        }
+
+        private static void CheckSettingsSafety(string dir, Action<string, bool, string> check)
+        {
+            RequireIsolatedAgenda();
+            string ini = Settings.FilePath, backup = Path.Combine(dir, "settings-safety.txt");
+            byte[] previous = LocalDataFile.ReadOptional(ini);
+            try
+            {
+                File.WriteAllText(ini, "MainTzId=UTC\r\nFeishuAppId=fixture\r\n", Encoding.UTF8);
+                byte[] original = File.ReadAllBytes(ini);
+                using (File.Open(ini, FileMode.Open, FileAccess.Read, FileShare.None)) Settings.Load();
+                Settings.PanelPosition = new System.Drawing.Point(10, 20);
+                Settings.Save();
+                check("设置临时不可读后禁止覆盖，连续自动保存只提示一次",
+                    !Settings.TrySave() && original.SequenceEqual(File.ReadAllBytes(ini))
+                    && Settings.TakePersistenceWarning() != null && Settings.TakePersistenceWarning() == null, "");
+
+                Settings.Load();
+                Settings.ReminderHistoryEnabled = true;
+                bool saved = Settings.TrySave();
+                Settings.Load();
+                check("重新载入可保存并保留飞书账号和用户主动开启的提醒历史",
+                    saved && Settings.MainTzId == "UTC" && Settings.FeishuAppId == "fixture" && Settings.ReminderHistoryEnabled, "");
+
+                File.AppendAllText(ini, "ThemeMode=2\r\n");
+                byte[] edited = File.ReadAllBytes(ini);
+                check("加载后遭外部修改的设置不被旧内存覆盖",
+                    !Settings.TrySave() && edited.SequenceEqual(File.ReadAllBytes(ini)) && Settings.TakePersistenceWarning() != null, "");
+
+                byte[] invalid = { 0xef, 0xbb, 0xbf, 0xff };
+                File.WriteAllBytes(ini, invalid);
+                Settings.Load();
+                check("带 BOM 的异常编码设置保持原字节", !Settings.TrySave() && invalid.SequenceEqual(File.ReadAllBytes(ini)), "");
+
+                File.WriteAllText(backup, "# ChinaClock 配置备份 v1\r\n[settings]\r\nThemeMode=1\r\n");
+                Settings.MainTzId = "UTC";
+                Settings.MainTzFollowSystem = true;
+                ConfigBundle.Import(ConfigBundle.Preview(backup), false);
+                bool defaults = Settings.MainTzId == "China Standard Time" && !Settings.MainTzFollowSystem
+                    && !Settings.ReminderHistoryEnabled && Settings.ThemeMode == 1 && Settings.FeishuAppId == "";
+                Settings.MainTzId = "Tokyo Standard Time";
+                ConfigBundle.Import(ConfigBundle.Preview(backup), false);
+                defaults &= Settings.MainTzId == "China Standard Time" && Settings.TrySave();
+                Settings.Load();
+                check("同一备份缺少的字段统一取默认值，导入后可继续保存且重读一致",
+                    defaults && Settings.MainTzId == "China Standard Time" && Settings.ThemeMode == 1
+                    && Settings.CalendarSyncPausedAfterRestore && !Settings.ReminderHistoryEnabled, "");
+
+                Settings.FeishuLastError = "permission\r\n缺少 API 权限\nMainTzId=UTC\nBearer test-only";
+                Settings.FeishuLastErrorKind = "Permission";
+                bool errorSaved = Settings.TrySave();
+                ConfigBundle.Export(backup);
+                string safe = ConfigBundle.Preview(backup).Sections["settings"];
+                check("飞书权限错误使用单行摘要，备份可读且不含响应或伪造的设置键",
+                    errorSaved && safe.Contains("FeishuLastError=飞书应用缺少 API 权限。")
+                    && !safe.Contains("MainTzId=UTC") && !safe.Contains("test-only"), "");
+
+                string old = "MainTzId=UTC\r\nFeishuLastSync=\r\nFeishuLastError=permission\n"
+                    + "缺少 API 权限：开发者后台 → 权限管理，开通权限清单后重试\nMainTzId=Tokyo Standard Time\n"
+                    + "FeishuLastErrorAt=2026-01-01 12:00\r\nFeishuLastErrorKind=Permission\r\n";
+                File.WriteAllText(ini, old, Encoding.UTF8);
+                byte[] before = File.ReadAllBytes(ini);
+                Settings.Load();
+                ConfigBundle.Export(backup);
+                bool exported = !ConfigBundle.Preview(backup).Sections["settings"].Contains("Tokyo")
+                    && before.SequenceEqual(File.ReadAllBytes(ini));
+                bool migrated = Settings.TrySave();
+                string[] preserved = Directory.GetFiles(Path.GetDirectoryName(ini), "settings.ini.before-error-migration-*.bak");
+                check("历史详情迁移不执行续行中的配置，导出不动源文件，首次保存保留原件",
+                    exported && migrated && Settings.MainTzId == "UTC"
+                    && preserved.Any(path => before.SequenceEqual(File.ReadAllBytes(path))), "");
+
+                string framed = ConfigBundle.FormatBundle(new Dictionary<string, string>
+                    { { "settings", old }, { "holidays", "" }, { "agenda", "" } });
+                File.WriteAllText(backup, framed);
+                ConfigBundle.ImportPreview preview = ConfigBundle.Preview(backup);
+                check("旧版权限错误备份通过完整性校验后方可迁移，保留原备份",
+                    preview.Summary.Contains("单行摘要") && !preview.Sections["settings"].Contains("Tokyo")
+                    && File.ReadAllText(backup) == framed && ConfigBundle.Parse(framed.Replace("Tokyo", "TOKYO")) == null, "");
+
+                File.WriteAllText(ini, old + "无效设置行\r\n");
+                Settings.Load();
+                bool failed = false;
+                try { ConfigBundle.Export(backup); }
+                catch (InvalidDataException) { failed = true; }
+                check("其他异常设置仍阻止写入和导出，既有备份不被覆盖",
+                    failed && !Settings.TrySave() && File.ReadAllText(backup) == framed, "");
+            }
+            finally
+            {
+                RestoreOptional(ini, previous);
+                Settings.Load();
             }
         }
 

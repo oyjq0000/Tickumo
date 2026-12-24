@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 
 namespace ChinaClock
 {
@@ -19,7 +20,7 @@ namespace ChinaClock
         public static int ClockFontSize = 0;        // 0=自动 1=大 2=更大
         public static string CustomTimeFormat = "";  // 非空时优先生效（DateTime 格式串）
         public static string MainTzId = "China Standard Time"; // 主时区（F3）：时钟/日历/提醒跟随；特殊值 "Local"=跟随本机（Z2 兼容别名）
-        public static bool MainTzFollowSystem = false; // Z1：主时区跟随系统；勾选后与 Windows 时区一致，MainTzId 仍保存用户选定的固定时区，取消勾选即恢复
+        public static bool MainTzFollowSystem = false; // 选择「跟随系统」时仍保留上次选定的固定时区。
         public static bool ShowSecondClock = false;  // 第二时区双时钟（A3）
         public static string SecondTzId = "UTC";     // Windows 时区 Id
         public static string SecondTzLabel = "UTC";
@@ -35,6 +36,7 @@ namespace ChinaClock
         public static int ClickActionLeft = 0;       // 时钟左键单击：0=日历面板 1=设置 2=新建日程 3=无 4=通知中心
         public static int ClickActionMiddle = 1;     // 中键：0=日历面板 1=设置 2=新建日程 3=无 4=通知中心
         public static int RemindAdvanceMinutes = 0;  // 日程到点提醒提前量（分钟，0=到点才提醒）
+        public static bool ReminderHistoryEnabled = false; // 仅按用户选择写入明文提醒历史。
         public static int NextAgendaTip = 1; // 0=关闭 1=仅时间 2=时间和标题
         public static bool HotkeyEnabled = true;     // 全局热键 Ctrl+Alt+C 开/关日历面板
         private static int PanelX = -1, PanelY = -1;
@@ -88,7 +90,7 @@ namespace ChinaClock
         // 成功轮会清空（见 FeishuSync.ClearErrorState），断开连接也会清空
         public static string FeishuLastError = "";
         public static string FeishuLastErrorAt = "";
-        // R3a：错误分类的持久化名（FeishuErrorKind.ToString()，如 FieldMissing）。
+        // 错误分类的持久化名（FeishuErrorKind.ToString()，如 Permission）。
         // 仅凭文本重启进程后无法可靠区分"本地错误/网络错误"，所以分类结果本身落盘；
         // 界面判断是否提供修复按钮优先读它（FeishuSync.ParseErrorKind 还原）
         public static string FeishuLastErrorKind = "";
@@ -98,6 +100,33 @@ namespace ChinaClock
         // 数据目录与 AgendaStore 同源（CHINA_CLOCK_DATA_DIR 可整体指向独立目录，审查 T15）
         public static readonly string FilePath = Path.Combine(AgendaStore.DataDir, "settings.ini");
 
+        // Only a successful load, import or save can establish a new write baseline.
+        // A null baseline allows creating a missing file, never replacing an existing one.
+        private static byte[] _loadedBytes;
+        private static bool _readBlocked, _preserveOriginal;
+        private static string _lastWarning, _pendingWarning;
+
+        internal static string TakePersistenceWarning()
+        {
+            return Interlocked.Exchange(ref _pendingWarning, null);
+        }
+
+        private static void Warn(string message)
+        {
+            if (_lastWarning == message) return;
+            _lastWarning = message;
+            Interlocked.Exchange(ref _pendingWarning, message);
+        }
+
+        private static void AcceptBytes(byte[] bytes, bool preserve)
+        {
+            _loadedBytes = bytes;
+            _readBlocked = false;
+            _preserveOriginal = preserve;
+            _lastWarning = null;
+            Interlocked.Exchange(ref _pendingWarning, null);
+        }
+
         public static void Load()
         {
             lock (CalendarSync.SelectionGate) LoadCore();
@@ -105,36 +134,91 @@ namespace ChinaClock
 
         private static void LoadCore()
         {
-            try { LoadLines(File.ReadAllLines(FilePath, LocalDataFile.Utf8)); }
-            catch (FileNotFoundException) { LoadMissingFile(); }
-            catch (DirectoryNotFoundException) { LoadMissingFile(); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            catch (DecoderFallbackException) { }
+            try
+            {
+                byte[] original = LocalDataFile.ReadOptional(FilePath);
+                string text = LocalDataFile.ReadText(original);
+                string normalized = NormalizeFeishuHistory(text);
+                if (!ValidIni(normalized)) throw new InvalidDataException();
+                LoadLines(Lines(normalized));
+                AcceptBytes(original, normalized != text);
+            }
+            catch (IOException) { BlockWrites(); }
+            catch (UnauthorizedAccessException) { BlockWrites(); }
+            catch (InvalidDataException) { BlockWrites(); }
+            catch (DecoderFallbackException) { BlockWrites(); }
         }
 
-        private static void LoadMissingFile()
+        private static void BlockWrites()
         {
-            NextAgendaTip = 1;
-            ClockFontSize = 0;
-            CalendarWheelByMonth = true;
-            CalendarFontSize = 0;
-            ResetPanelPosition();
-            ResetDesktopModules();
-            ResetFeishu();
-            FeishuApi.InvalidateToken();
-            CalDav = CalDavProfile.Empty;
-            CalendarSyncPausedAfterRestore = false;
+            _readBlocked = true;
+            Warn("无法读取 settings.ini，已暂停保存设置。请检查文件占用、权限、格式和编码后重启刻豆。");
+        }
+
+        // ConfigBundle has committed this exact UTF-8 payload while holding SelectionGate.
+        internal static void ApplyImported(string contents)
+        {
+            LoadLines(Lines(contents));
+            AcceptBytes(LocalDataFile.Utf8.GetBytes(contents), false);
+        }
+
+        private static IEnumerable<string> Lines(string text)
+        {
+            using (var reader = new StringReader(text))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null) yield return line;
+            }
+        }
+
+        internal static bool ValidIni(string text)
+        {
+            if (text.IndexOf('\0') >= 0) return false;
+            foreach (string row in Lines(text))
+            {
+                string trimmed = row.Trim();
+                if (trimmed.Length > 0 && trimmed[0] != '#' && trimmed[0] != ';' && trimmed.IndexOf('=') <= 0)
+                    return false;
+            }
+            return true;
+        }
+
+        // Older writers inserted a raw response between these adjacent generated keys.
+        // Only fold continuations inside this block. Other invalid INI rows must still
+        // fail backup validation. The first subsequent save preserves the original file.
+        internal static string NormalizeFeishuHistory(string text)
+        {
+            const string error = "FeishuLastError=", at = "FeishuLastErrorAt=", kind = "FeishuLastErrorKind=";
+            if (text.IndexOf(error, StringComparison.Ordinal) < 0) return text;
+            var rows = new List<string>(Lines(text));
+            int first = rows.FindIndex(row => row.StartsWith(error, StringComparison.Ordinal));
+            if (first < 0) return text;
+            int end = rows.FindLastIndex(row => row.StartsWith(at, StringComparison.Ordinal));
+            bool generated = first > 0 && rows[first - 1].StartsWith("FeishuLastSync=", StringComparison.Ordinal)
+                && end > first && end + 1 < rows.Count && rows[end + 1].StartsWith(kind, StringComparison.Ordinal);
+            string category = generated ? rows[end + 1].Substring(kind.Length) : "";
+            if (!generated)
+            {
+                end = first + 1;
+                if (end < rows.Count && rows[end] == "缺少 API 权限：开发者后台 → 权限管理，开通权限清单后重试")
+                {
+                    end++;
+                    category = "Permission";
+                }
+            }
+            string message = rows[first].Substring(error.Length);
+            if (message.Length == 0 && category.Length == 0) return text;
+            if (end > first + 1) message += "\n" + rows[first + 1];
+            string safe = error + FeishuSync.StoredError(message, category);
+            if (end == first + 1 && rows[first] == safe) return text;
+            rows[first] = safe;
+            rows.RemoveRange(first + 1, end - first - 1);
+            return string.Join(Environment.NewLine, rows) + Environment.NewLine;
         }
 
         internal static void LoadLines(IEnumerable<string> lines)
         {
-            NextAgendaTip = 1;
-            ClockFontSize = 0;
-            CalendarWheelByMonth = true;
-            CalendarFontSize = 0;
-            ResetPanelPosition();
-            ResetDesktopModules();
+            ResetPreferences();
             string oldAppId = FeishuAppId, oldSecret = FeishuSecretEnc;
             ResetFeishu();
             CalendarSyncPausedAfterRestore = false;
@@ -208,7 +292,7 @@ namespace ChinaClock
                 case "CompactDate": if (ClockTemplate.IsValid(v)) CompactDate = v; break;
                 case "CustomTimeFormat": CustomTimeFormat = v; break;
                 case "MainTzId": if (v.Length > 0) MainTzId = v; break;
-                case "MainTzFollowSystem": MainTzFollowSystem = GetBool(v, MainTzFollowSystem); break; // Z1
+                case "MainTzFollowSystem": MainTzFollowSystem = v == "1" || GetBool(v, false); break;
                 case "ShowSecondClock": ShowSecondClock = GetBool(v, ShowSecondClock); break;
                 case "SecondTzId": if (v.Length > 0) SecondTzId = v; break;
                 case "SecondTzLabel": SecondTzLabel = v; break;
@@ -226,6 +310,7 @@ namespace ChinaClock
                 case "ClickActionLeft": ClickActionLeft = GetInt(v, ClickActionLeft); break;
                 case "ClickActionMiddle": ClickActionMiddle = GetInt(v, ClickActionMiddle); break;
                 case "RemindAdvanceMinutes": RemindAdvanceMinutes = GetInt(v, RemindAdvanceMinutes); break;
+                case "ReminderHistoryEnabled": ReminderHistoryEnabled = GetBool(v, false); break;
                 case "NextAgendaTip":
                     int tip = GetInt(v, 1);
                     NextAgendaTip = tip >= 0 && tip <= 2 ? tip : 1;
@@ -299,11 +384,17 @@ namespace ChinaClock
 
         public static void Save()
         {
-            lock (CalendarSync.SelectionGate) TrySave();
+            TrySave();
         }
 
         internal static bool TrySave()
         {
+            lock (CalendarSync.SelectionGate) return TrySaveCore();
+        }
+
+        private static bool TrySaveCore()
+        {
+            if (_readBlocked) return false;
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
@@ -334,6 +425,7 @@ namespace ChinaClock
                 lines.Add("ClickActionLeft=" + ClickActionLeft);
                 lines.Add("ClickActionMiddle=" + ClickActionMiddle);
                 lines.Add("RemindAdvanceMinutes=" + RemindAdvanceMinutes);
+                lines.Add("ReminderHistoryEnabled=" + ReminderHistoryEnabled);
                 lines.Add("NextAgendaTip=" + NextAgendaTip);
                 lines.Add("HotkeyEnabled=" + HotkeyEnabled);
                 Widgets.Write(lines);
@@ -362,23 +454,40 @@ namespace ChinaClock
                 lines.Add("FeishuOpenId=" + FeishuOpenId);
                 lines.Add("FeishuPollMinutes=" + FeishuPollMinutes);
                 lines.Add("FeishuLastSync=" + FeishuLastSync);
-                lines.Add("FeishuLastError=" + FeishuLastError);      // F2：失败状态持久化
+                lines.Add("FeishuLastError=" + FeishuSync.StoredError(FeishuLastError, FeishuLastErrorKind));
                 lines.Add("FeishuLastErrorAt=" + FeishuLastErrorAt);  // F2
                 lines.Add("FeishuLastErrorKind=" + FeishuLastErrorKind); // R3a：分类名持久化
                 CalDav.AddSettings(lines);
                 lines.Add("CalendarSyncPausedAfterRestore=" + CalendarSyncPausedAfterRestore);
-                LocalDataFile.Replace(FilePath, string.Join(Environment.NewLine, lines) + Environment.NewLine, LocalDataFile.ReadOptional(FilePath));
+                foreach (string line in lines)
+                    if (line.IndexOfAny(LineBreaks) >= 0)
+                        throw new InvalidDataException("设置项含换行或空字符。");
+                string contents = string.Join(Environment.NewLine, lines) + Environment.NewLine;
+                string backup = _preserveOriginal ? FilePath + ".before-error-migration-" + Guid.NewGuid().ToString("N") + ".bak" : null;
+                LocalDataFile.Replace(FilePath, contents, _loadedBytes, backup);
+                AcceptBytes(LocalDataFile.Utf8.GetBytes(contents), false);
                 return true;
             }
-            catch { return false; }
+            catch (Exception)
+            {
+                Warn("未能保存设置。请检查 settings.ini 是否被修改或占用，核对文件后重启刻豆。");
+                return false;
+            }
         }
+
+        private static readonly char[] LineBreaks = { '\r', '\n', '\0' };
 
         private static bool GetBool(string v, bool fallback) { bool b; return bool.TryParse(v, out b) ? b : fallback; }
         private static int GetInt(string v, int fallback) { int i; return int.TryParse(v, out i) ? i : fallback; }
 
-    // 恢复默认设置（只动 settings.ini 对应项；agenda.txt/holidays.txt 用户数据
-    // 与飞书同步配置不受影响）
-    public static void ResetToDefaults()
+        // 恢复界面偏好，不改日程、假日文件和同步配置。
+        public static void ResetToDefaults()
+        {
+            ResetPreferences();
+            Save();
+        }
+
+        private static void ResetPreferences()
         {
             ShowSeconds = true;
             ShowWeekday = true;
@@ -401,11 +510,11 @@ namespace ChinaClock
             ClickActionLeft = 0;
             ClickActionMiddle = 1;
             RemindAdvanceMinutes = 0;
+            ReminderHistoryEnabled = false;
             NextAgendaTip = 1;
             HotkeyEnabled = true;
             ResetPanelPosition();
             ResetDesktopModules();
-            Save();
         }
     }
 }

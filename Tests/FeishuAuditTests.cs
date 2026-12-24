@@ -9,6 +9,15 @@ namespace ChinaClock
     {
         internal static void Run(Action<string, bool, string> check)
         {
+            const string remote = "permission\r\nMainTzId=UTC\nprivate-marker\0";
+            bool summaries = Enum.GetNames(typeof(FeishuErrorKind)).All(kind =>
+            {
+                string safe = FeishuSync.StoredError(remote, kind);
+                return safe.Length > 0 && safe.Length <= 64 && safe == FeishuSync.StoredError(safe, kind)
+                    && !safe.Any(char.IsControl) && !safe.Contains("private-marker") && !safe.Contains("MainTzId");
+            });
+            check("飞书各类错误只持久化短单行摘要，兼容仅提供历史错误文本的权限分类",
+                summaries && FeishuSync.StoredError(remote, "").Contains("权限") && FeishuSync.StoredError("", "") == "", "");
             TestPagination(check);
             TestMoves(check);
             TestDeleteProtection(check);

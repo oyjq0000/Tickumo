@@ -37,7 +37,8 @@ namespace ChinaClock
         public HolidayOverrideForm()
             : base("节假日配置", 560, 640)
         {
-            _viewMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
+            DateTime today = MainClock.Now.Date;
+            _viewMonth = new DateTime(today.Year, today.Month, 1);
             LoadFile();
             BuildForm();
             RebuildList();
@@ -227,7 +228,7 @@ namespace ChinaClock
                 TextRenderer.DrawText(g, WeekNames[c], _fSub, hr, P.Sub,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             }
-            DateTime today = DateTime.Today;
+            DateTime today = MainClock.Now.Date;
             for (int i = 0; i < 42; i++)
             {
                 Rectangle r = CalCell(i);

@@ -2,9 +2,8 @@
 // 原理：Windows 11 不允许修改任务栏时钟的渲染内容，所以用一个外观一致、
 //       置顶且不抢焦点的小窗口精确覆盖在系统时钟上方，背景色取自任务栏
 //       本身，视觉上就像系统时钟被换成了中国时间（默认北京时间 UTC+8，
-//       主时区可在设置中指定（Z1 起可勾选「跟随系统」），时钟/日历/提醒全部跟随，
-//       见 MainClock F3/Z1/Z2）。
-//       不修改系统时区、不改任何系统设置；本程序退出即恢复原样。
+//       主时区下拉列表也可选择「跟随系统」），时钟、日历和提醒共用主时区。
+//       不修改系统时区。用户确认开机自启时会写入当前用户的启动项。
 // 交互：左键单击时钟 = 打开/关闭日历面板（月历：农历、节气、节日、
 //       干支纪年月日、法定假日"休"角标）；右键 = 菜单。
 // 自测：命令行 --selftest 可校验农历/干支/节气算法，结果写入 selftest-result.txt。
@@ -53,6 +52,21 @@ namespace ChinaClock
                 FeishuSelfTest.Run();
                 return;
             }
+            string customDirectory = Environment.GetEnvironmentVariable("CHINA_CLOCK_DATA_DIR");
+            if (!string.IsNullOrWhiteSpace(customDirectory))
+            {
+                // Validate before the first reference to AgendaStore runs its static initializer.
+                try { AgendaFile.NormalizeDir(customDirectory); }
+                catch (Exception ex)
+                {
+                    if (!(ex is ArgumentException || ex is NotSupportedException || ex is IOException ||
+                        ex is System.Security.SecurityException || ex is UnauthorizedAccessException)) throw;
+                    Environment.ExitCode = 1;
+                    MessageBox.Show("自定义数据目录无效，请检查 CHINA_CLOCK_DATA_DIR 后重新启动刻豆。",
+                        Brand.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+            }
             RunMain(a);
         }
 
@@ -90,7 +104,7 @@ namespace ChinaClock
             SelfTest.Run();
         }
 
-        // Keep config/data initialization outside both isolated self-test paths.
+        // Keep normal config/data initialization outside all isolated self-test paths.
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void RunMain(string[] a)
         {

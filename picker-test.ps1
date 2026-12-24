@@ -1,5 +1,5 @@
 ﻿# 年月选择器交互测试：启动面板 → 点底部年月标签 → 选月视图 → 点头部 → 选年视图 → 选年 → 选月
-# 用法：powershell -File picker-test.ps1   （测试结束后新实例保持运行）
+# 用法：powershell -File picker-test.ps1（使用单独的数据目录和测试实例）
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
@@ -22,12 +22,6 @@ Add-Type -AssemblyName System.Windows.Forms
 
 $dir = $PSScriptRoot
 
-# ---- 启动 ----
-Get-Process TaskbarChinaClock -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Milliseconds 400
-$p = Start-Process -FilePath (Join-Path $dir 'TaskbarChinaClock.exe') -ArgumentList '--show-panel' -PassThru
-Start-Sleep -Milliseconds 600
-
 # ---- 找面板窗口（该进程中可见且宽>300 高>400 的顶层窗口）----
 function Find-Panel {
   $found = [IntPtr]::Zero
@@ -46,10 +40,6 @@ function Find-Panel {
   [W]::EnumWindows($cb, [IntPtr]::Zero) | Out-Null
   return $script:hit
 }
-
-$hw = [IntPtr]::Zero
-foreach ($i in 1..25) { $hw = Find-Panel; if ($hw -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 200 }
-if ($hw -eq [IntPtr]::Zero) { throw 'panel window not found' }
 
 function Get-Rect {
   $r = New-Object W+RECT
@@ -91,15 +81,44 @@ function Shot([string]$name) {
   Write-Output "saved: $name"
 }
 
-Shot 'pick-1-monthview.png'          # 月历 + 标题栏（未进入选择器）
-Click-Logical 217 452                # 点标题"2026年11月" → 选月视图
-Shot 'pick-2-monthpick.png'
-Click-Logical 150 510                # 点头部信息区（选择器以外）→ 应失焦收起回月历
-Shot 'pick-3-dismiss.png'
-Click-Logical 217 452                # 点标题 → 选月视图
-Click-Logical 217 452                # 再点标题 → 选年视图（十年区）
-Shot 'pick-4-yearpick.png'
-Click-Logical 64 114                 # 十年区第 2 行首格 → 该年选月
-Click-Logical 64 372                 # 选月视图首格（1月）→ 跳转
-Shot 'pick-5-aftermonth.png'
-Write-Output 'done'
+$previousDir = $env:CHINA_CLOCK_DATA_DIR
+$tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$leaf = 'tickumo-picker-' + [Guid]::NewGuid().ToString('N')
+$data = Join-Path $tempRoot $leaf
+$p = $null
+New-Item -ItemType Directory -Path $data | Out-Null
+try {
+    $env:CHINA_CLOCK_DATA_DIR = $data
+    Set-Content -LiteralPath (Join-Path $data 'settings.ini') -Encoding ASCII -Value 'AutoFetchHolidays=False'
+    Set-Content -LiteralPath (Join-Path $data 'updates.json') -Encoding ASCII -Value '{"auto":false}'
+    $p = Start-Process -FilePath (Join-Path $dir 'TaskbarChinaClock.exe') -ArgumentList '--show-panel' -PassThru
+    Start-Sleep -Milliseconds 600
+    $hw = [IntPtr]::Zero
+    foreach ($i in 1..25) { $hw = Find-Panel; if ($hw -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 200 }
+    if ($hw -eq [IntPtr]::Zero) { throw 'panel window not found' }
+
+    Shot 'pick-1-monthview.png'          # 月历 + 标题栏（未进入选择器）
+    Click-Logical 217 452                # 点标题进入选月视图
+    Shot 'pick-2-monthpick.png'
+    Click-Logical 150 510                # 点头部信息区后应收起选择器
+    Shot 'pick-3-dismiss.png'
+    Click-Logical 217 452
+    Click-Logical 217 452                # 再点标题进入选年视图
+    Shot 'pick-4-yearpick.png'
+    Click-Logical 64 114
+    Click-Logical 64 372
+    Shot 'pick-5-aftermonth.png'
+    Write-Output 'done'
+}
+finally {
+    $env:CHINA_CLOCK_DATA_DIR = $previousDir
+    if ($null -ne $p -and !$p.HasExited) {
+        Stop-Process -InputObject $p -Force
+        [void]$p.WaitForExit(5000)
+    }
+    $actual = (Resolve-Path -LiteralPath $data).ProviderPath
+    if ($actual -eq [IO.Path]::GetFullPath((Join-Path $tempRoot $leaf)) -and
+        -not ((Get-Item -LiteralPath $actual).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $actual -Recurse -Force
+    }
+}

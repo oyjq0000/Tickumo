@@ -1,6 +1,6 @@
 # Build and verify on Windows with the inbox .NET Framework compiler.
-# CalDAV and Feishu tests use loopback HTTP fixtures. Verification does not start the
-# interactive app, deploy, fetch holidays or contact external calendar services.
+# CalDAV and Feishu tests use loopback HTTP fixtures. UI tests run on a dedicated
+# desktop. Verification does not deploy or contact external calendar services.
 # ASCII source keeps this compatible with Windows PowerShell 5.1.
 param(
     [string]$ArtifactDirectory = ''
@@ -28,7 +28,11 @@ function Assert-PassingReport([string]$Label, [string]$Report, [int]$MinimumChec
     if (-not $summary.Success -or $Report -match '(?m)^\[FAIL\]') {
         throw ($Label + ' did not report ALL PASS without failures.')
     }
-    if ([int]$summary.Groups[1].Value -lt $MinimumChecks) {
+    $observed = [regex]::Matches($Report, '(?m)^\[PASS\]').Count
+    if ([int]$summary.Groups[1].Value -ne $observed) {
+        throw ($Label + ' reported an incorrect count. Observed: ' + $observed)
+    }
+    if ($observed -lt $MinimumChecks) {
         throw ($Label + ' ran fewer checks than expected: ' + $summary.Groups[1].Value)
     }
 }
@@ -50,7 +54,7 @@ function Get-IcoFrameLayout([byte[]]$Bytes) {
         $dataOff = [BitConverter]::ToUInt32($Bytes, $e + 12)
         $state = 'bad'
         if ($dataLen -ge 8 -and $dataOff -gt 0 -and ([int64]$dataOff + $dataLen) -le $Bytes.Length) {
-            if ($Bytes[$dataOff] -eq 0x89 -and $Bytes[$dataOff + 1] -eq 0x50 -and $Bytes[$dataOff + 2] -eq 0x4E -and $Bytes[$dataOff + 3] -eq 0x47) {
+            if ([BitConverter]::ToString($Bytes, $dataOff, 8) -eq '89-50-4E-47-0D-0A-1A-0A') {
                 $state = 'png'
             }
         }
@@ -72,13 +76,12 @@ try {
     }
     $regeneratedIconBytes = [IO.File]::ReadAllBytes($iconPath)
     if ($committedIconBytes -ne $null -and (Get-FileHash -InputStream ([IO.MemoryStream]::new($committedIconBytes))).Hash -ne (Get-FileHash -InputStream ([IO.MemoryStream]::new($regeneratedIconBytes))).Hash) {
-        # GDI+ 渲染随 Windows 版本/字体环境存在字节级差异（实测 Win11 26200 与
-        # windows-2022 runner 对同一 DrawMark 输出不同字节），逐字节比对会让
-        # "本机重新生成入库"与"CI 重新生成校验"永远二选一挂。改为结构校验：
-        # 帧数/每帧尺寸/PNG 签名一致视为同步；结构性漂移（丢帧/改尺寸）才失败。
+        # GDI+ bytes can differ by Windows version. Compare the frame layout
+        # and require a valid PNG signature for every frame in both files.
         $committedFrames = Get-IcoFrameLayout $committedIconBytes
         $regeneratedFrames = Get-IcoFrameLayout $regeneratedIconBytes
-        if (($committedFrames -join ',') -ne ($regeneratedFrames -join ',')) {
+        if (($committedFrames -join ',') -ne ($regeneratedFrames -join ',') -or
+            @($committedFrames | Where-Object { $_ -notmatch ':png$' }).Count -gt 0) {
             throw ('The checked-in ICO structure differs from the shared C# renderer. ' +
                 'committed=[' + ($committedFrames -join ',') + '] regenerated=[' + ($regeneratedFrames -join ',') + ']. ' +
                 'Regenerate with make-ico.ps1, commit, and rerun verification.')
@@ -99,7 +102,17 @@ try {
     $mainReport = [IO.File]::ReadAllText($mainReportPath, [Text.Encoding]::UTF8)
     Save-Report 'main-selftest.txt' $mainReport
     if ($mainTest.ExitCode -ne 0) { throw ('Main self-test exited with code ' + $mainTest.ExitCode) }
-    Assert-PassingReport 'Main self-test' $mainReport 301
+    Assert-PassingReport 'Main self-test' $mainReport 686
+
+    # Use a separate process so loading the assembly never locks it in the build shell.
+    $zoneLines = @(& powershell.exe -NoProfile -File (Join-Path $repoRoot 'tz-logic-test.ps1') -ExePath $mainExe)
+    $zoneExit = $LASTEXITCODE
+    $zoneReport = $zoneLines -join [Environment]::NewLine
+    Save-Report 'timezone-selftest.txt' $zoneReport
+    if ($zoneExit -ne 0 -or $zoneReport -notmatch '(?m)^RESULT: ALL PASS\s*$' -or
+        $zoneReport -match '(?m)^\[FAIL\]' -or [regex]::Matches($zoneReport, '(?m)^\[PASS\]').Count -lt 15) {
+        throw 'Time zone tests failed or did not run.'
+    }
 
     # Exercise actual window visibility and WinForms ticks outside the user's desktop.
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -116,7 +129,7 @@ try {
     $davReport = [IO.File]::ReadAllText($davReportPath, [Text.Encoding]::UTF8)
     Save-Report 'caldav-selftest.txt' $davReport
     if ($davTest.ExitCode -ne 0) { throw ('CalDAV self-test exited with code ' + $davTest.ExitCode) }
-    Assert-PassingReport 'CalDAV self-test' $davReport 26
+    Assert-PassingReport 'CalDAV self-test' $davReport 44
 
     $feishuReportPath = Join-Path $ArtifactDirectory 'feishu-selftest-result.txt'
     if (Test-Path -LiteralPath $feishuReportPath) { Remove-Item -LiteralPath $feishuReportPath -Force }
@@ -125,24 +138,24 @@ try {
     $feishuReport = [IO.File]::ReadAllText($feishuReportPath, [Text.Encoding]::UTF8)
     Save-Report 'feishu-selftest.txt' $feishuReport
     if ($feishuTest.ExitCode -ne 0) { throw ('Feishu self-test exited with code ' + $feishuTest.ExitCode) }
-    Assert-PassingReport 'Feishu self-test' $feishuReport 14
+    Assert-PassingReport 'Feishu self-test' $feishuReport 16
 
-    # The existing bridge self-test always returns zero; its text is the verdict.
     $bridgeLines = @(& $bridgeExe --selftest)
     $bridgeExit = $LASTEXITCODE
     $bridgeReport = $bridgeLines -join [Environment]::NewLine
     Save-Report 'bridge-selftest.txt' $bridgeReport
     if ($bridgeExit -ne 0) { throw ('Bridge self-test exited with code ' + $bridgeExit) }
-    Assert-PassingReport 'Bridge self-test' $bridgeReport 77
+    Assert-PassingReport 'Bridge self-test' $bridgeReport 81
 
     # The protocol script owns a temporary agenda directory, never the user's data.
-    # It also reports failures as text rather than setting a failing exit code.
     $protocolLines = @(& (Join-Path $repoRoot 'mcp-bridge-test.ps1') -ExePath $bridgeExe)
+    $protocolExit = $LASTEXITCODE
     $protocolReport = $protocolLines -join [Environment]::NewLine
     Save-Report 'mcp-protocol-test.txt' $protocolReport
-    Assert-PassingReport 'MCP protocol test' $protocolReport 26
+    if ($protocolExit -ne 0) { throw ('MCP protocol test exited with code ' + $protocolExit) }
+    Assert-PassingReport 'MCP protocol test' $protocolReport 43
 
-    Write-Host 'Windows build and all five verification suites plus the fullscreen clock check passed.'
+    Write-Host 'Windows build and all six verification suites plus the desktop checks passed.'
 }
 finally {
     Pop-Location

@@ -669,7 +669,9 @@ namespace ChinaClock
         // ISO-8601 周数（周一为一周起始、含首个周四的周为第 1 周）
         public static int IsoWeek(DateTime d)
         {
-            return CultureInfo.InvariantCulture.Calendar.GetWeekOfYear(d, CalendarWeekRule.FirstFourDayWeek, DayOfWeek.Monday);
+            // The Thursday determines the ISO year, including the final days of December.
+            DateTime thursday = d.Date.AddDays(3 - ((int)d.DayOfWeek + 6) % 7);
+            return (thursday.DayOfYear - 1) / 7 + 1;
         }
 
         // 解析 holiday-cn（NateScarlet/holiday-cn）年度 JSON：

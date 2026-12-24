@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using System.Threading;
 
 namespace ChinaClock
 {
@@ -154,7 +155,7 @@ namespace ChinaClock
     }
 
     // 按 ProviderKind 路由，不允许一个插件查询或提交另一个插件的实例。
-    internal sealed class QuotaPluginRegistry : IQuotaDataSource
+    internal sealed class QuotaPluginRegistry : ICancellableQuotaSource
     {
         private readonly QuotaPluginRegistration[] _plugins;
 
@@ -210,10 +211,15 @@ namespace ChinaClock
 
         public QuotaSnapshot[] Query(QuotaSourceInfo source, DateTime utcNow)
         {
+            return Query(source, utcNow, CancellationToken.None);
+        }
+
+        public QuotaSnapshot[] Query(QuotaSourceInfo source, DateTime utcNow, CancellationToken cancellation)
+        {
             if (source == null) throw new QuotaQueryException("订阅实例不存在");
             foreach (QuotaPluginRegistration plugin in _plugins)
                 if (plugin.Manifest.ProviderKind == source.ProviderKind)
-                    return plugin.LoadSource().Query(source, utcNow);
+                    return QuotaQuery.Run(plugin.LoadSource(), source, utcNow, cancellation);
             throw new QuotaQueryException("未找到该订阅对应的额度插件");
         }
     }
