@@ -1175,6 +1175,21 @@ internal static class ClockResumeTest
             if (!IsAbove(cover, widgets[0]) || !IsAbove(cover, widgets[1]) || !IsAbove(cover, widgets[2]))
                 throw new Exception("Temporary preview still occludes the original working window.");
             cover.Dispose();
+            // E1: peek 前已展开的今日小卡保持展开；只在 peek 期间展开的才随 peek 结束收起。
+            var todayCard = widgets[0];
+            var expanded = todayCard.GetType().GetField("_expanded", fields);
+            var expandToday = todayCard.GetType().GetMethod("ExpandToday", fields);
+            expandToday.Invoke(todayCard, new object[] { true });
+            SendMessage(clock.Handle, 0x312, hotkey, IntPtr.Zero);
+            SendMessage(clock.Handle, 0x312, hotkey, IntPtr.Zero);
+            if (!(bool)expanded.GetValue(todayCard))
+                throw new Exception("Ending peek collapsed an expansion made before peek started.");
+            expandToday.Invoke(todayCard, new object[] { false });
+            SendMessage(clock.Handle, 0x312, hotkey, IntPtr.Zero);
+            expandToday.Invoke(todayCard, new object[] { true });
+            SendMessage(clock.Handle, 0x312, hotkey, IntPtr.Zero);
+            if ((bool)expanded.GetValue(todayCard))
+                throw new Exception("Ending peek kept an expansion made during peek.");
             var month = widgets[2];
             var monthField = month.GetType().GetField("_month", fields);
             DateTime initial = (DateTime)monthField.GetValue(month);
@@ -1211,12 +1226,18 @@ internal static class ClockResumeTest
             hide.Checked = true;
             Rectangle work = Screen.PrimaryScreen.WorkingArea;
             var widgetType = month.GetType();
-            widgetType.GetMethod("Reposition", fields).Invoke(month, new object[] { work.Location });
+            widgetType.GetMethod("Reposition", fields).Invoke(month, new object[] { work.Location, false });
             var check = widgetType.GetMethod("CheckVisibility", fields);
             check.Invoke(month, new object[] { false, new Point(work.Right - 1, work.Bottom - 1) });
             if (LayerFrame(month).GetPixel(30, 30).A != 0) throw new Exception("Edge hide failed.");
             check.Invoke(month, new object[] { false, new Point(month.Left + 1, month.Top + month.Height / 2) });
             if (LayerFrame(month).GetPixel(30, 30).A != 255) throw new Exception("Edge reveal failed.");
+            // E5: 已折叠的贴边标签在内容高度变化触发的 Reposition 后应保持折叠，不闪现整卡。
+            check.Invoke(month, new object[] { false, new Point(work.Right - 1, work.Bottom - 1) });
+            if (LayerFrame(month).GetPixel(30, 30).A != 0) throw new Exception("Edge tab did not fold again.");
+            widgetType.GetMethod("Reposition", fields).Invoke(month, new object[] { month.Location, false });
+            if (LayerFrame(month).GetPixel(30, 30).A != 0)
+                throw new Exception("Content-height reposition unfolded the edge tab.");
             check.Invoke(month, new object[] { true, Point.Empty });
             if (month.Visible) throw new Exception("Fullscreen did not hide widget.");
             check.Invoke(month, new object[] { false, Point.Empty });
@@ -1314,7 +1335,16 @@ internal static class ClockResumeTest
             pinnedMenu.Close();
             Application.DoEvents();
             pin.Invoke(null, new[] { item });
-            if (widgets[1] != null || !File.ReadAllText(agenda).Contains(once)) throw new Exception("Unpin removed source.");
+            // E2: 月历右键的「取消桌面倒数」与卡片菜单的「取消固定」一致：保留倒数日卡片，回到节日模式。
+            var widgetOptions = app.GetType("ChinaClock.Settings").GetField("Widgets", shared).GetValue(null);
+            bool countdownOn = ((bool[])widgetOptions.GetType().GetField("Enabled", fields).GetValue(widgetOptions))[1];
+            Form countdown = widgets[1];
+            object fallback = countdown == null ? null : t.GetField("_target", fields).GetValue(countdown);
+            if (!countdownOn || countdown == null || countdown.IsDisposed || fallback == null ||
+                (string)fallback.GetType().GetField("Title", fields).GetValue(fallback) == "例会" ||
+                !File.ReadAllText(settings).Contains("WidgetCountdown=True") ||
+                !File.ReadAllText(agenda).Contains(once))
+                throw new Exception("Unpin should keep the countdown card and fall back to festivals.");
             pin.Invoke(null, new[] { item });
             var work = Screen.PrimaryScreen.WorkingArea;
             type.GetMethod("MakeColumn", fields).Invoke(clock, new object[] { card });
@@ -1401,6 +1431,21 @@ internal static class ClockResumeTest
                 if (editor == null || (DateTime)editor.GetType().GetField("_day", fields).GetValue(editor) != first.AddDays(9))
                     throw new Exception("New agenda did not use the right-clicked day.");
                 editor.Close();
+                // E4: 菜单打开期间推迟重排，菜单关闭后补做。
+                var widgetOptions = app.GetType("ChinaClock.Settings").GetField("Widgets", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+                var locations = (Point?[])widgetOptions.GetType().GetField("Locations", fields).GetValue(widgetOptions);
+                menu.Show(card, new Point(5, 4));
+                Application.DoEvents();
+                if (!menu.Visible) throw new Exception("Menu did not stay open for the layout deferral.");
+                Point steady = card.Location, relocation = new Point(work.Left + 60, work.Top + 60);
+                locations[2] = relocation;
+                type.GetMethod("LayoutWidgets", fields).Invoke(clock, null);
+                Application.DoEvents();
+                if (card.Location != steady) throw new Exception("Layout moved a card while its menu was open.");
+                menu.Close();
+                Application.DoEvents();
+                if (card.Location != relocation) throw new Exception("Deferred layout did not run after the menu closed.");
+                locations[2] = null;
                 menu.Show(card, new Point(5, 4));
                 Application.DoEvents();
                 menu.Items[5].PerformClick();
