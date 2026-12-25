@@ -13,3 +13,5 @@ preview/
 artifacts/
 
 .codegraph/
+
+/BuildVersion.g.cs

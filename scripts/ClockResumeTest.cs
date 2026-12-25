@@ -1321,7 +1321,10 @@ internal static class ClockResumeTest
             type.GetMethod("BeginWidgetDrag", fields).Invoke(clock, new object[] { card, true });
             type.GetMethod("MoveWidget", fields).Invoke(clock, new object[] { card, new Point(work.Left + 12, work.Top + 12), work, 8, true });
             type.GetMethod("FinishWidgetDrag", fields).Invoke(clock, new object[] { card, true });
-            if (card.Left > work.Left + 15 || card.Bounds.IntersectsWith(widgets[1].Bounds))
+            // 短屏放不下整列时月历卡按设计折到相邻列，最左的卡不再是被拖的卡。改为断言整组的联合区域。
+            Rectangle union = Rectangle.Union(Rectangle.Union(card.Bounds, widgets[1].Bounds), month.Bounds);
+            if (union.Left > work.Left + 15 || card.Bounds.IntersectsWith(widgets[1].Bounds) ||
+                card.Bounds.IntersectsWith(month.Bounds) || widgets[1].Bounds.IntersectsWith(month.Bounds))
                 throw new Exception("Column move failed.");
             month.WindowState = FormWindowState.Minimized;
             t.GetMethod("CheckVisibility", fields).Invoke(month, new object[] { false, Point.Empty });
