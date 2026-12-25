@@ -9,17 +9,25 @@ on:
     branches: [main]
     paths: ['macos/**', 'common/**', 'windows/Calendar/*.cs', 'windows/Core/ConfigBundle.cs', 'windows/Shared/AgendaLine.cs', 'docs/brand/**', 'LICENSE', '.github/workflows/macos.yml']
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Mac runner for manual verification
+        required: true
+        type: choice
+        default: macos-latest
+        options: [macos-latest, macos-15, macos-26-intel]
 
 permissions:
   contents: read
 
 concurrency:
-  group: macos-${{ github.ref }}
+  group: macos-${{ github.ref }}-${{ inputs.runner || 'auto' }}
   cancel-in-progress: true
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Exercise both native architectures across the branch and release builds.
+    runs-on: ${{ inputs.runner || (github.ref_type == 'tag' && 'macos-26-intel' || 'macos-15') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

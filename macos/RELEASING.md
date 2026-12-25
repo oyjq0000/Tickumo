@@ -9,6 +9,10 @@
 - 无须为每次构建生成密钥。仅在建立全新、相互独立的发行渠道时，才能在没有原公钥的独立源码副本中运行 `xcrun swift macos/scripts/sign-update.swift init`。可用 `TICKUMO_RELEASE_KEY_DIR` 指定仓库外的独立密钥目录。旧客户端会拒绝更换公钥的包。丢失密钥后须安排可信的手动升级。
 - 独立分支如要发行自己的应用，还需修改 `MacRelease.repository` 和 `MacRelease.feed`，使用独立的 Bundle ID、数据目录和签名身份。
 
+## 构建验证
+
+主线和拉取请求使用 Apple 芯片的 macOS 15，Mac 发布标签使用 Intel 的 macOS 26。两边都构建通用应用并检查挂载后的 DMG。需要提前验证另一种机型时，在 GitHub Actions 的「macOS build and calendar tests」中手动选择运行环境。该流程不发布版本。
+
 ## 本地预检
 
 在仓库根目录运行。安装 PowerShell 可同时对照 Windows 历法、备份与日程格式。
