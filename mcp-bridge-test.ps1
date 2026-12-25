@@ -26,15 +26,9 @@ $si.RedirectStandardError = $true
 $si.StandardOutputEncoding = [Text.Encoding]::UTF8
 $p = [System.Diagnostics.Process]::Start($si)
 
-# 异步收 stdout（同步 ReadLine 在"通知不回包"场景无法带超时）
-$script:lines = New-Object System.Collections.Queue
-$onOut = {
-  if ($EventArgs.Data -ne $null) { $global:lines.Enqueue($EventArgs.Data) }
-}
-$global:lines = $script:lines
-$eventName = "tickumo-stdout-$($p.Id)"
-Register-ObjectEvent -InputObject $p -SourceIdentifier $eventName -EventName OutputDataReceived -Action $onOut | Out-Null
-$p.BeginOutputReadLine()
+# 顺序读 stdout：同一时刻只挂一个 ReadLineAsync，带超时等它的结果，读完再挂下一个。
+# 不能用 OutputDataReceived 事件加队列：事件由线程池并发投递，同一帧的多行响应会乱序到达。
+$script:pending = $p.StandardOutput.ReadLineAsync()
 
 function Send-Raw([string]$s) {
   $b = [Text.Encoding]::UTF8.GetBytes($s + "`n")
@@ -43,12 +37,10 @@ function Send-Raw([string]$s) {
 }
 
 function Wait-Line([int]$ms = 8000) {
-  $deadline = [DateTime]::UtcNow.AddMilliseconds($ms)
-  while ([DateTime]::UtcNow -lt $deadline) {
-    if ($script:lines.Count -gt 0) { return [string]$script:lines.Dequeue() }
-    Start-Sleep -Milliseconds 40
-  }
-  throw '等待 bridge 响应超时'
+  if (-not $script:pending.Wait($ms)) { throw '等待 bridge 响应超时' }
+  $line = $script:pending.Result
+  $script:pending = $p.StandardOutput.ReadLineAsync()
+  return $line
 }
 
 $script:pass = 0; $script:fail = 0
@@ -342,7 +334,6 @@ $p.StandardInput.Close()
 $p.WaitForExit(5000) | Out-Null
 Check 'EOF 正常退出 ExitCode=0' ($p.HasExited -and $p.ExitCode -eq 0) ('ExitCode=' + $p.ExitCode)
 
-Unregister-Event -SourceIdentifier $eventName -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 
 Write-Output ('RESULT: ' + ($(if ($script:fail -eq 0) { 'ALL PASS' } else { "$($script:fail) FAILED" })) + " ($($script:pass) checks)")
