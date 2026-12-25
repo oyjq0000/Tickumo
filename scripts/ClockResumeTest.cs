@@ -533,6 +533,47 @@ internal static class ClockResumeTest
             if (editor == null || (DateTime)editor.GetType().GetField("_day", fields).GetValue(editor) != selected)
                 throw new Exception("Ctrl+N ignored selected date.");
             editor.Close();
+
+            // H3/H5 end to end on a real panel: agenda list hits only rows it draws, and
+            // picker arrow keys leave the selected date alone while PgDn still pages.
+            const BindingFlags owned = fields | BindingFlags.DeclaredOnly; // Control.Scale 等同名成员不参与解析
+            DateTime chosen = (DateTime)p.GetField("_selected", fields).GetValue(panel);
+            int viewportHeight = (int)p.GetField("_viewportH", fields).GetValue(panel);
+            int rowH = (int)p.GetMethod("Scale", owned).Invoke(panel, new object[] { 26 });
+            int head = (int)p.GetMethod("Scale", owned).Invoke(panel, new object[] { 6 });
+            // Synthetic viewport keeps the geometry deterministic: 5 fully drawn rows plus an 8px sliver.
+            p.GetField("_viewportH", fields).SetValue(panel, head + 5 * rowH + 8);
+            MethodInfo parse = app.GetType("ChinaClock.AgendaStore").GetMethod("ParseLine",
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            System.Collections.IList rows = (System.Collections.IList)Activator.CreateInstance(
+                p.GetField("_listItems", fields).FieldType);
+            for (int i = 1; i <= 30; i++)
+                rows.Add(parse.Invoke(null, new object[] { "2027-02-" + i.ToString("00") + "|09:30 列表条目" }));
+            p.GetField("_listItems", fields).SetValue(panel, rows);
+            p.GetField("_listScroll", fields).SetValue(panel, 0);
+            p.GetField("_pickMode", fields).SetValue(panel, 3);
+            Rectangle area = (Rectangle)p.GetMethod("PickArea", owned).Invoke(panel, null);
+            Point gap = new Point(area.Left + 10, area.Y + head + 5 * rowH + 4);
+            p.GetMethod("OnMouseClick", owned).Invoke(panel,
+                new object[] { new MouseEventArgs(MouseButtons.Left, 1, gap.X, gap.Y, 0) });
+            int hot = (int)p.GetMethod("HitHot", owned).Invoke(panel, new object[] { gap });
+            if ((DateTime)p.GetField("_selected", fields).GetValue(panel) != chosen || hot >= 200)
+                throw new Exception("Agenda list reacted below the last fully drawn row.");
+            p.GetField("_pickMode", fields).SetValue(panel, 3); // 空白点击已收起列表，重新进入
+            p.GetMethod("OnMouseClick", owned).Invoke(panel,
+                new object[] { new MouseEventArgs(MouseButtons.Left, 1, area.Left + 10, area.Y + head + 4 * rowH + rowH / 2, 0) });
+            if ((DateTime)p.GetField("_selected", fields).GetValue(panel) != new DateTime(2027, 2, 5))
+                throw new Exception("The last fully drawn agenda row is no longer clickable.");
+            p.GetMethod("OpenPickerDemo").Invoke(panel, null);
+            p.GetMethod("OnKeyDown", owned).Invoke(panel, new object[] { new KeyEventArgs(Keys.Left) });
+            if ((DateTime)p.GetField("_selected", fields).GetValue(panel) != new DateTime(2027, 2, 5))
+                throw new Exception("Picker arrow keys moved the selected date.");
+            p.GetMethod("OnKeyDown", owned).Invoke(panel, new object[] { new KeyEventArgs(Keys.PageDown) });
+            if ((int)p.GetField("_pickYear", fields).GetValue(panel) != 2028)
+                throw new Exception("Picker lost PageDown paging.");
+            p.GetField("_viewportH", fields).SetValue(panel, viewportHeight);
+            p.GetField("_pickMode", fields).SetValue(panel, 0);
+            panel.Invalidate();
             clock.Close();
         }
         Console.WriteLine("PASS calendar toolbar, themed menus, overflow, widget toggles, Ctrl+N, selected date, persistence and compact clock.");
