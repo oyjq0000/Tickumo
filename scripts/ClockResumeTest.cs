@@ -17,6 +17,8 @@ internal static class ClockResumeTest
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetThreadDesktop(IntPtr desktop);
     [DllImport("user32.dll")]
+    private static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")]
     private static extern bool GetCaretPos(out Point point);
@@ -44,6 +46,9 @@ internal static class ClockResumeTest
             IntPtr desktop = CreateDesktop(id, IntPtr.Zero, IntPtr.Zero, 0, 0x1ff, IntPtr.Zero);
             if (desktop == IntPtr.Zero || !SetThreadDesktop(desktop))
                 throw new System.ComponentModel.Win32Exception();
+            // Program.Main is never run here, so declare DPI awareness the way the product does
+            // (Core/Program.cs) or Windows virtualizes this process to 96 DPI.
+            SetProcessDPIAware();
             Assembly app = Assembly.LoadFrom(args[0]);
             if (args.Length > 1 && args[1] == "--panel-startup") { CheckPanelStartup(app, data, true); return 0; }
             if (args.Length > 1 && args[1] == "--agenda-actions") { CheckAgendaActions(app, data); return 0; }
@@ -1674,8 +1679,12 @@ internal static class ClockResumeTest
             if (month.Bounds != home || File.ReadAllText(settings).Contains("WidgetMonthDimensions="))
                 throw new Exception("Capture loss should cancel resizing.");
             DragBorder(month, new Point(5, 5), -68, -33, false);
-            if (month.Right != home.Right || month.Bottom != home.Bottom || month.Width < home.Width + 66 ||
-                month.Height < home.Height + 31 || !File.ReadAllText(settings).Contains("WidgetMonthDimensions="))
+            // 手动尺寸按整 DIP 保存。150% 这类非整数缩放下，松手后对侧边缘最多偏移一个设备像素。
+            float dpi = (float)t.GetField("_dpi", fields).GetValue(month);
+            int slack = dpi == 1f ? 0 : (int)Math.Floor(dpi / 2 + 0.5);
+            if (Math.Abs(month.Right - home.Right) > slack || Math.Abs(month.Bottom - home.Bottom) > slack ||
+                month.Width < home.Width + 66 - slack || month.Height < home.Height + 31 - slack ||
+                !File.ReadAllText(settings).Contains("WidgetMonthDimensions="))
                 throw new Exception("Top-left resize failed: " + home + " -> " + month.Bounds);
             Size manual = month.Size;
             Snapshot(month, "month-resized");
@@ -1697,11 +1706,13 @@ internal static class ClockResumeTest
             }
             var beforeToday = today.Size;
             DragBorder(today, new Point(today.Width - 2, today.Height / 2), 84, 24, false);
-            if (today.Height != beforeToday.Height || today.Width <= beforeToday.Width) throw new Exception("Horizontal-only resize failed.");
+            // 单轴拉伸同理，另一轴只允许同样的取整误差。
+            if (Math.Abs(today.Height - beforeToday.Height) > slack || today.Width <= beforeToday.Width)
+                throw new Exception("Horizontal-only resize failed.");
             Snapshot(today, "today-wide");
             var beforeCountdown = countdown.Size;
             DragBorder(countdown, new Point(countdown.Width / 2, countdown.Height - 2), 45, 34, false);
-            if (countdown.Width != beforeCountdown.Width || countdown.Height <= beforeCountdown.Height)
+            if (Math.Abs(countdown.Width - beforeCountdown.Width) > slack || countdown.Height <= beforeCountdown.Height)
                 throw new Exception("Vertical-only resize failed.");
             Snapshot(countdown, "countdown-tall");
             var saved = month.Bounds;
