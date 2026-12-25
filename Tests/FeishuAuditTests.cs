@@ -21,6 +21,7 @@ namespace ChinaClock
             TestPagination(check);
             TestMoves(check);
             TestDeleteProtection(check);
+            TestHeldDeletesAndUnreadable(check);
             TestAnnualAndRecovery(check);
         }
 
@@ -189,6 +190,41 @@ namespace ChinaClock
             check("飞书保留重复主事件、例外、自定义颜色和未知属性，且识别删前时段变化",
                 samePlainEvent && changedTime && !FeishuCalMap.CanDelete(master) && !FeishuCalMap.CanDelete(child)
                 && !FeishuCalMap.CanDelete(custom) && !FeishuCalMap.CanDelete(customField), "");
+        }
+
+        // D2: a local deletion withheld only because of unrelated new rows in the same round
+        // must be counted for the status text, without expanding remote deletion.
+        // D1: a remote resource that cannot be parsed stays a protected placeholder:
+        // local rows and state are kept as-is, nothing is deleted or re-imported.
+        private static void TestHeldDeletesAndUnreadable(Action<string, bool, string> check)
+        {
+            const string original = "2027-02-01|08:00 原日程";
+            const string fresh = "2027-02-01|09:00 同轮新增";
+            const string locallyDeleted = "2027-02-02|08:00 已在本地删除";
+            var remoteRows = new List<CalendarReconciler.RemoteEvent> {
+                new CalendarReconciler.RemoteEvent { Id = "e1", Line = original } };
+            var baseline = new Dictionary<string, string> { { "e1", original } };
+            var pure = CalendarReconciler.Reconcile(new List<string>(), remoteRows, baseline);
+            var held = CalendarReconciler.Reconcile(new List<string> { fresh }, remoteRows, baseline);
+            check("本地删除遇同轮无关新增时暂缓传播并计数提示，不撤销远端数据",
+                pure.DeleteIds.Count == 1 && pure.HeldLocalDeletes == 0
+                && held.DeleteIds.Count == 0 && held.HeldLocalDeletes == 1
+                && held.AddLocal.Contains(original) && held.NewState["e1"] == original
+                && held.CreateLines.Contains(fresh), "");
+
+            var deferred = CalendarReconciler.Reconcile(new List<string> { original },
+                new List<CalendarReconciler.RemoteEvent> { new CalendarReconciler.RemoteEvent { Id = "e3", Line = "", Unreadable = true } },
+                new Dictionary<string, string> { { "e3", locallyDeleted } });
+            var mixed = CalendarReconciler.Reconcile(new List<string> { original },
+                new List<CalendarReconciler.RemoteEvent> {
+                    new CalendarReconciler.RemoteEvent { Id = "e1", Line = original },
+                    new CalendarReconciler.RemoteEvent { Id = "e2", Line = "", Unreadable = true } },
+                baseline);
+            check("无法解析的远端资源按受保护占位保留：状态与本地行不动，不导入也不删除",
+                deferred.NewState["e3"] == locallyDeleted && deferred.DeleteIds.Count == 0
+                && deferred.AddLocal.Count == 0 && deferred.RemoveLocal.Count == 0
+                && mixed.NewState["e1"] == original && mixed.NewState["e2"] == ""
+                && mixed.CreateLines.Count == 0 && mixed.PatchIds.Count == 0, "");
         }
 
         private static void TestAnnualAndRecovery(Action<string, bool, string> check)

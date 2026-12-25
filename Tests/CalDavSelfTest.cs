@@ -203,6 +203,7 @@ namespace ChinaClock
                 WriteAgenda(new string[0]);
 
                 TestEmptyAgendaGuard(service, client, calendar, directory, report);
+                TestUnreadableAndHeldDelete(service, client, calendar, directory, report);
                 TestWriterZone(service, client, calendar, report);
                 TestSubscription(service, client, calendar, report);
                 TestTimeZones(report);
@@ -253,6 +254,105 @@ namespace ChinaClock
             Check(report, "CalDAV 过期确认失效后原日程及远端属性仍保留",
                 service.WriteCount == writes && ICalendar.Parse(service.GetEvent(file), TimeZoneInfo.Utc).Uid == id
                 && service.GetEvent(file).Contains("DESCRIPTION:Added note"));
+            service.ClearEvents();
+            WriteAgenda(new string[0]);
+        }
+
+        // D1: a single malformed remote resource must not abort the round or be treated as
+        // deleted - it stays as a protected, read-only placeholder and the status names it.
+        // D2: a local deletion withheld because of unrelated new rows in the same round must
+        // be stated in the result message instead of silently re-imported.
+        private static void TestUnreadableAndHeldDelete(DavFixture service, CalDavClient client, CalDavCalendar calendar,
+            string directory, List<string> report)
+        {
+            service.Offline = false;
+            string state = Path.Combine(directory, "unreadable-state.txt");
+            string binding = CalendarSyncState.Fingerprint(new[] { Account, calendar.Url });
+            const string ordinary = "2030-07-01|10:00 普通日程";
+            const string simpleLine = "2030-07-05|08:00 简单日程";
+            const string added = "2030-07-02|09:00 同轮新增";
+            const string fixedLine = "2030-07-01|10:00 恢复事件";
+            string simple = CalendarBody("BEGIN:VEVENT", "UID:simple@fixture", "DTSTAMP:20300701T000000Z",
+                "SUMMARY:简单日程", "DTSTART:20300705T080000Z", "DTEND:20300705T090000Z", "END:VEVENT");
+            // Missing DTSTART: EventTimes rejects it with FormatException.
+            string broken = CalendarBody("BEGIN:VEVENT", "UID:broken@fixture", "DTSTAMP:20300701T000000Z",
+                "SUMMARY:缺开始时间", "DTEND:20300701T110000Z", "END:VEVENT");
+            // No UID: the document itself is rejected, only the summary can identify it.
+            string noUid = CalendarBody("BEGIN:VEVENT", "DTSTAMP:20300701T000000Z",
+                "SUMMARY:无标识事件", "DTSTART:20300703T080000Z", "DTEND:20300703T090000Z", "END:VEVENT");
+            string duplicate = CalendarBody("BEGIN:VEVENT", "UID:dup@fixture", "DTSTAMP:20300701T000000Z",
+                "SUMMARY:重复", "DTSTART:20300704T080000Z", "DTEND:20300704T090000Z", "END:VEVENT");
+            string fixedBody = CalendarBody("BEGIN:VEVENT", "UID:broken@fixture", "DTSTAMP:20300701T000000Z",
+                "SUMMARY:恢复事件", "DTSTART:20300701T100000Z", "DTEND:20300701T110000Z", "END:VEVENT");
+            var adapter = new CalDavAdapter(client, calendar.Url, TimeZoneInfo.Utc);
+            Dictionary<string, CalendarSyncEntry> entries = null;
+            string message = "";
+            Func<string, string> sync = delegate(string approval)
+            {
+                bool changed;
+                return CalendarSyncRound.Run(adapter, state, binding, approval, out changed, out entries);
+            };
+            WriteAgenda(new[] { ordinary });
+            int writes = service.WriteCount;
+
+            service.SetEvent("dup1.ics", duplicate);
+            service.SetEvent("dup2.ics", duplicate);
+            InvalidOperationException paused = Expect<InvalidOperationException>(() => message = sync(null));
+            Check(report, "远端重复 UID 仍整体暂停并保留专用提示", paused.Message.Contains("重复 UID")
+                && paused.Message.Contains("已暂停同步") && !File.Exists(state) && AgendaEquals(ordinary));
+
+            service.SetEvent("dup1.ics", RichBody("保留地址"));
+            service.SetEvent("dup2.ics", simple);
+            service.SetEvent("broken.ics", broken);
+            service.SetEvent("nouid.ics", noUid);
+            message = sync(null);
+            List<CalDavResource> wire = client.ReadAll(calendar.Url);
+            Check(report, "缺 DTSTART 或 UID 的资源不中止整轮，其余事件正常同步且本地行不减",
+                message.Contains("已同步") && message.Contains("2 条日程无法读取")
+                && message.Contains("UID: broken@fixture") && message.Contains("SUMMARY「无标识事件」")
+                && AgendaEquals(ordinary, RichEvent, simpleLine) && service.WriteCount == writes + 1
+                && wire.Any(row => row.Body.Contains("UID:broken@fixture")) && wire.Any(row => row.Href.EndsWith("nouid.ics", StringComparison.Ordinal))
+                && entries["broken@fixture"].Line.Length == 0 && !entries["broken@fixture"].CanDelete
+                && !entries["broken@fixture"].CanUpdate && entries["broken@fixture"].Unreadable
+                && entries.Keys.Any(key => key.StartsWith("\0unreadable:", StringComparison.Ordinal)));
+            Check(report, "坏资源进入映射状态为空行占位，普通事件保持受管",
+                CalendarSyncState.Read(state, binding).Count == 5
+                && entries["broken@fixture"].Revision.Length > 0);
+
+            message = sync(null);
+            Check(report, "坏资源第二轮保持只读占位且提示稳定，无新增远端写入",
+                message.Contains("无法读取") && service.WriteCount == writes + 1
+                && AgendaEquals(ordinary, RichEvent, simpleLine)
+                && CalendarSyncState.Read(state, binding).Count == 5);
+
+            // D2: delete a synced row locally while adding an unrelated row in the same round.
+            WriteAgenda(new[] { ordinary, simpleLine, added });
+            message = sync(null);
+            wire = client.ReadAll(calendar.Url);
+            Check(report, "本地删除遇同轮新增被暂缓：结果明确提示，远端保留，行重新导回",
+                message.Contains("1 条本地删除未同步，已保留，请核对") && message.Contains("无法读取")
+                && AgendaEquals(ordinary, RichEvent, simpleLine, added) && service.WriteCount == writes + 2
+                && wire.Any(row => row.Body.Contains("SUMMARY:外部日程")));
+
+            // With no new rows in the round, the withheld deletion propagates through the
+            // normal guarded flow while the unreadable resources are never touched.
+            WriteAgenda(new[] { ordinary });
+            var guard = Expect<CalendarDeleteGuardException>(() => message = sync(null));
+            message = sync(guard.Approval);
+            wire = client.ReadAll(calendar.Url);
+            Check(report, "确认后暂缓的删除照常传播，无法读取的资源原样保留",
+                message.Contains("删除 3 条远端日程") && message.Contains("无法读取")
+                && AgendaEquals(ordinary) && wire.Count == 3
+                && wire.Any(row => row.Href.EndsWith("broken.ics", StringComparison.Ordinal))
+                && wire.Any(row => row.Href.EndsWith("nouid.ics", StringComparison.Ordinal)));
+
+            // Once the source event is fixed, the placeholder returns to normal management.
+            service.SetEvent("broken.ics", fixedBody);
+            message = sync(null);
+            Check(report, "坏资源修复后照常导入，剩余坏资源继续单独提示",
+                message.Contains("1 条日程无法读取") && message.Contains("SUMMARY「无标识事件」")
+                && AgendaEquals(ordinary, fixedLine) && entries["broken@fixture"].Line == fixedLine
+                && !entries["broken@fixture"].Unreadable);
             service.ClearEvents();
             WriteAgenda(new string[0]);
         }
