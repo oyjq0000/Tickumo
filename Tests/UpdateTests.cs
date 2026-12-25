@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
@@ -122,6 +123,8 @@ namespace ChinaClock
             check("暂存清单被改动时不替换任何程序", Swap(dir, true, true, false, "tampered"), "");
             check("清单被占用时恢复桥接程序且不启动新版", Swap(dir, true, true, false, "locked"), "");
             CheckLegacyRepair(dir, check);
+            CheckCheckTimeDisplay(check);
+            CheckStageSweep(dir, check);
         }
 
         private static void Write(ZipArchive archive, string name, byte[] data)
@@ -160,6 +163,50 @@ namespace ChinaClock
             return Hash(Encoding.ASCII.GetBytes(main)) + "  " + UpdateJob.MainFile + "\n" +
                 Hash(Encoding.ASCII.GetBytes(bridge)) + "  " + UpdateJob.Bridge + "\n" +
                 Hash(Encoding.ASCII.GetBytes(sample)) + "  " + sample + "\n";
+        }
+
+        private static void CheckCheckTimeDisplay(Action<string, bool, string> check)
+        {
+            DateTime utc = new DateTime(2026, 1, 2, 3, 4, 0, DateTimeKind.Utc);
+            string expected = TimeZoneInfo.ConvertTimeFromUtc(utc, MainClock.Zone)
+                .ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+            string bySystem = utc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+            check("上次检查时间按主时区显示，与界面其他时间戳一致，无记录或越界时仍显示未检查",
+                AppUpdates.FormatCheckTime(utc.Ticks) == expected &&
+                (MainClock.Zone.Id == TimeZoneInfo.Local.Id || expected != bySystem) &&
+                AppUpdates.FormatCheckTime(0) == "尚未检查" && AppUpdates.FormatCheckTime(-1) == "尚未检查" &&
+                AppUpdates.FormatCheckTime(long.MaxValue) == "尚未检查", "");
+        }
+
+        // Stage directories left by a process killed before the helper could act must be
+        // swept, while committed jobs, recovery backups and live helpers stay untouched.
+        private static void CheckStageSweep(string dir, Action<string, bool, string> check)
+        {
+            string root = Directory.CreateDirectory(Path.Combine(dir, "sweep")).FullName;
+            string[] payload = { UpdateJob.MainFile, UpdateJob.Bridge, UpdateJob.Manifest, UpdateJob.Helper, "package.zip" };
+            string leftover = NewStage(root), committed = NewStage(root), backedMain = NewStage(root),
+                backedManifest = NewStage(root), busy = NewStage(root), discarded = NewStage(root);
+            string foreign = Directory.CreateDirectory(Path.Combine(root, ".tickumo-update-not-hex")).FullName;
+            foreach (string path in new[] { leftover, committed, backedMain, backedManifest, busy, discarded })
+                foreach (string name in payload) File.WriteAllText(Path.Combine(path, name), "staged");
+            File.WriteAllText(Path.Combine(committed, "commit"), "ok");
+            File.WriteAllText(Path.Combine(backedMain, UpdateJob.MainFile + ".bak"), "old");
+            File.WriteAllText(Path.Combine(backedManifest, UpdateJob.Manifest + ".bak"), "old");
+            File.WriteAllText(Path.Combine(discarded, "discard"), "ok");
+            using (File.Open(Path.Combine(busy, UpdateJob.Helper), FileMode.Open, FileAccess.Read, FileShare.None))
+                UpdateJob.CleanCompleted(root);
+            check("更新残留：无标记、无备份且未被占用的暂存目录启动时清除，带 discard 的正常清理不变",
+                !Directory.Exists(leftover) && !Directory.Exists(discarded) && Directory.Exists(foreign), "");
+            check("更新残留：待提交、带恢复备份或辅助程序占用中的目录一律保留",
+                Directory.Exists(committed) && File.Exists(Path.Combine(committed, UpdateJob.MainFile)) &&
+                Directory.Exists(backedMain) && File.Exists(Path.Combine(backedMain, UpdateJob.MainFile + ".bak")) &&
+                Directory.Exists(backedManifest) && File.Exists(Path.Combine(backedManifest, UpdateJob.Manifest + ".bak")) &&
+                Directory.Exists(busy) && File.Exists(Path.Combine(busy, UpdateJob.MainFile)), "");
+        }
+
+        private static string NewStage(string root)
+        {
+            return Directory.CreateDirectory(Path.Combine(root, ".tickumo-update-" + Guid.NewGuid().ToString("N"))).FullName;
         }
 
         private static void CheckLegacyRepair(string dir, Action<string, bool, string> check)

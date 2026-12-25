@@ -17,7 +17,8 @@ namespace ChinaClock
         internal const string MainFile = "TaskbarChinaClock.exe", Bridge = "ChinaClockMcpBridge.exe";
         internal const string Manifest = "SHA256SUMS.txt";
         private const string Sample = "mcp-config-sample.json";
-        private const string Helper = "Apply.exe", Prefix = ".tickumo-update-";
+        internal const string Helper = "Apply.exe";
+        private const string Prefix = ".tickumo-update-";
         private static readonly string[] Payload = { MainFile, Bridge, Sample };
 
         internal static void CheckDirectory(string dir)
@@ -192,17 +193,34 @@ namespace ChinaClock
         private void Clean()
         {
             CheckDirectory(stage);
-            if (!File.Exists(At("discard"))) return;
-            foreach (string name in new[] { MainFile, Bridge, Manifest, MainFile + ".bak", Bridge + ".bak", Manifest + ".bak",
-                "package.zip", "commit", Helper, "discard" }) File.Delete(At(name));
+            if (File.Exists(At("discard")))
+            {
+                foreach (string name in new[] { MainFile, Bridge, Manifest, MainFile + ".bak", Bridge + ".bak", Manifest + ".bak",
+                    "package.zip", "commit", Helper, "discard" }) File.Delete(At(name));
+                Directory.Delete(stage, false);
+                return;
+            }
+            // A process killed between staging and commit leaves no marker behind. The
+            // helper acts only on committed jobs, so such leftovers are inert; still keep
+            // anything uncertain: a commit the helper may yet act on, and .bak files kept
+            // for manual recovery after a failed restore. Deleting the helper image first
+            // leaves directories alone while a live helper still runs from them.
+            if (File.Exists(At("commit")) || File.Exists(At(MainFile + ".bak")) ||
+                File.Exists(At(Bridge + ".bak")) || File.Exists(At(Manifest + ".bak"))) return;
+            foreach (string name in new[] { Helper, MainFile, Bridge, Manifest, "package.zip" }) File.Delete(At(name));
             Directory.Delete(stage, false);
         }
 
         internal static void CleanCompleted()
         {
+            CleanCompleted(Application.StartupPath);
+        }
+
+        internal static void CleanCompleted(string root)
+        {
             try
             {
-                foreach (string path in Directory.GetDirectories(Application.StartupPath, Prefix + "*"))
+                foreach (string path in Directory.GetDirectories(root, Prefix + "*"))
                 {
                     if (!Regex.IsMatch(Path.GetFileName(path), @"\A\.tickumo-update-[0-9a-f]{32}\z")) continue;
                     try { new UpdateJob(path).Clean(); } catch (Exception) { }

@@ -156,12 +156,14 @@ namespace ChinaClock
 
         internal string CheckTime
         {
-            get
-            {
-                long t = State.CheckedAt;
-                if (t <= 0 || t > DateTime.MaxValue.Ticks) return "尚未检查";
-                return new DateTime(t, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
-            }
+            get { return FormatCheckTime(State.CheckedAt); }
+        }
+
+        // Shown in the main time zone like every other timestamp, not the system zone.
+        internal static string FormatCheckTime(long t)
+        {
+            if (t <= 0 || t > DateTime.MaxValue.Ticks) return "尚未检查";
+            return MainClock.ConvertFromUtc(new DateTime(t, DateTimeKind.Utc)).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
         }
 
         internal static bool Editing()
