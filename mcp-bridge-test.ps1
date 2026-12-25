@@ -296,11 +296,46 @@ $add = Test-Tool 'agenda_add' @{ date = '2027-01-11'; text = $badTitle }
 $update = Test-Tool 'agenda_update' @{ ref = $row; text = $badTitle }
 Check 'MCP 拒绝改写无 BOM 的 UTF-16 文件及含空字符的标题' ($unchanged -and $add.isError -and $update.isError -and (Get-AgendaBytes) -ceq $before) ''
 
+# ---- C1/C2 regression: lunar window out of supported range, whitespace-only query ----
+[IO.File]::WriteAllLines($agendaPath, [string[]]@('# Fixture', 'lunar 08-15|MidAutumn'), $reviewUtf8)
+$reply = Test-Tool 'agenda_list' @{ from = '1890-01-01'; to = '1890-01-31' }
+Check 'C1 lunar agenda in a window before 1901 answers without error' (-not $reply.isError) ($reply.content[0].text)
+$reply = Test-Tool 'agenda_list' @{ from = '2101-06-01' }
+Check 'C1 lunar agenda in a window after 2101 answers without error' (-not $reply.isError) ($reply.content[0].text)
+$reply = Test-Tool 'agenda_list' @{ from = '2026-09-20'; to = '2026-09-30' }
+Check 'C1 lunar agenda still expands inside the supported range' (-not $reply.isError -and $reply.content[0].text.Contains('MidAutumn')) ($reply.content[0].text)
+$reply = Test-Tool 'agenda_search' @{ query = '   ' }
+Check 'C2 whitespace-only query is rejected as a parameter error' ($reply.isError) ($reply.content[0].text)
+$reply = Test-Tool 'agenda_search' @{ query = 'MidAutumn' }
+Check 'C2 normal query still matches' (-not $reply.isError -and $reply.content[0].text.Contains('MidAutumn')) ($reply.content[0].text)
+
 Send-Raw ('x' * (1024 * 1024 + 1))
 $oversize = ConvertFrom-Json -InputObject (Wait-Line)
 Send-Raw '{"jsonrpc":"2.0","id":900,"method":"ping"}'
 $ping = ConvertFrom-Json -InputObject (Wait-Line)
 Check '拒绝超长输入后继续服务下一帧' ($oversize.error.code -eq -32700 -and $oversize.error.message.Contains('1 MiB') -and $ping.id -eq 900) ''
+
+# ---- C3 regression: batch array (protocol 2025-03-26) and non-object frames ----
+Send-Raw '[{"jsonrpc":"2.0","id":800,"method":"ping"},{"jsonrpc":"2.0","id":801,"method":"ping"}]'
+$b1 = Wait-Line; $b2 = Wait-Line
+Check 'batch of two requests answers each in order' ($b1 -match '"id":800' -and $b2 -match '"id":801') ($b1 + ' | ' + $b2)
+
+Send-Raw '[{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":802,"method":"ping"}]'
+$b1 = Wait-Line
+Check 'batch notification stays silent and next response follows' ($b1 -match '"id":802') $b1
+
+Send-Raw '[1,"x",{"jsonrpc":"2.0","id":803,"method":"ping"}]'
+$b1 = Wait-Line; $b2 = Wait-Line; $b3 = Wait-Line
+Check 'batch invalid elements each get -32600, valid one answered' ($b1.Contains('-32600') -and $b2.Contains('-32600') -and $b3 -match '"id":803') ($b1 + ' | ' + $b2 + ' | ' + $b3)
+
+Send-Raw '42'
+Send-Raw '{"jsonrpc":"2.0","id":804,"method":"ping"}'
+$b1 = Wait-Line; $b2 = Wait-Line
+Check 'valid JSON that is not object or array gets -32600' ($b1.Contains('-32600') -and $b1.Contains('"id":null') -and $b2 -match '"id":804') ($b1 + ' | ' + $b2)
+
+Send-Raw '[{"jsonrpc":"2.0","id":805,"method":"ping"}]'
+$b1 = Wait-Line
+Check 'single-element batch behaves like a single request' ($b1 -match '"id":805') $b1
 
 # ---- 6. EOF：关 stdin → 进程退出码 0 ----
 $p.StandardInput.Close()
