@@ -34,25 +34,25 @@
 | [mark-dark.svg](mark-dark.svg) | 深紫单色标志，适合浅色背景 |
 | [mark-light.svg](mark-light.svg) | 米白单色标志，适合深色背景 |
 | [brand-board.png](brand-board.png) | 已确认的品牌方向展示，包含字标、角色与表情延展 |
-| [TaskbarChinaClock.ico](../../TaskbarChinaClock.ico) | Windows 可执行文件图标 |
+| [TaskbarChinaClock.ico](../../windows/TaskbarChinaClock.ico) | Windows 可执行文件图标 |
 
 保持原始比例，周围留出空白，不拉伸、不添加额外文字或阴影。展示板用于说明整体视觉方向；
 程序与文档使用对应的独立图标资产。
 
 托盘 16/20px 图标单独简化细节，保留橙色主体、黄色折角和表情；较大尺寸显示完整角色。
-`UI/AppIcon.cs` 的 `AppIcon.DrawMark` 是 Windows 图标的唯一绘制实现，运行时托盘/窗体直接使用，
-`make-ico.ps1` 复用同一实现生成编译期 ICO，避免两份绘制逻辑发生偏差。
+`windows/UI/AppIcon.cs` 的 `AppIcon.DrawMark` 是 Windows 图标的唯一绘制实现，运行时托盘/窗体直接使用，
+`windows/tools/make-ico.ps1` 复用同一实现生成编译期 ICO，避免两份绘制逻辑发生偏差。
 
 在 Windows 项目根目录运行：
 
 ```powershell
-powershell -File make-ico.ps1
+powershell -File windows/tools/make-ico.ps1
 ```
 
 如需检查各档尺寸，可加 `-PreviewDirectory artifacts/icon-preview` 输出 16–256px PNG。
 Windows 验证还会检查仓库中的 ICO 与同一渲染器输出一致；修改图形后需一并提交重新生成的 ICO。
 
-随后按根目录 README 的命令重新编译；已部署的程序还需运行 `update-deploy.ps1` 更新副本。
+随后按根目录 README 的命令重新编译；已部署的程序还需运行 `windows/tools/update-deploy.ps1` 更新副本。
 
 ## 升级兼容
 

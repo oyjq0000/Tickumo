@@ -1,6 +1,8 @@
-# 刻豆开发指南
+# Windows 开发指南
 
-刻豆使用 C#、WinForms 和 .NET Framework 4.8。主程序和 MCP Bridge 分别编译，共享的日程校验、JSON 解析和文件锁会编入两个程序。
+[项目结构](architecture.md) · [macOS 构建与测试](../macos/README.md)
+
+Windows 版使用 C#、WinForms 和 .NET Framework 4.8。主程序和 MCP Bridge 分别编译，共享的日程校验、JSON 解析和文件锁会编入两个程序。
 
 ## 编译与验证
 
@@ -18,8 +20,8 @@ powershell -File scripts/verify.ps1
 | `.\TaskbarChinaClock.exe --feishu-selftest` | 飞书日历同步与错误恢复 |
 | `.\TaskbarChinaClock.exe --caldav-selftest` | CalDAV 服务发现、认证、冲突、删除保护、时区与 ICS 缓存 |
 | `.\ChinaClockMcpBridge.exe --selftest` | MCP 查询、写入、文件锁和读取失败 |
-| `.\mcp-bridge-test.ps1` | 通过标准输入输出调用 MCP 工具 |
-| `.\tz-logic-test.ps1` | 主时区解析、跟随系统、回退与配置读写 |
+| `.\windows\tools\mcp-bridge-test.ps1` | 通过标准输入输出调用 MCP 工具 |
+| `.\windows\tools\tz-logic-test.ps1` | 主时区解析、跟随系统、回退与配置读写 |
 
 完整验证结束后，可在 `artifacts/windows/` 目录单独运行 `.\ClockResumeTest.exe .\TaskbarChinaClock.exe --resize`，在隔离桌面上检查四边四角缩放、日期命中、尺寸恢复和吸附排列。将环境变量 `TICKUMO_TEST_SHOTS` 指向已有目录可输出测试截图。
 
@@ -47,7 +49,7 @@ powershell -File scripts/verify.ps1
 
 ```powershell
 powershell -File scripts/build.ps1
-powershell -File update-deploy.ps1
+powershell -File windows/tools/update-deploy.ps1
 ```
 
 若 AI 客户端占用 Bridge，脚本会跳过该文件并提示。关闭客户端后重新运行部署脚本。开机自启记录的是启用时的程序路径，变更路径后请重新勾选。MCP 配置也应指向正在使用的副本。
@@ -87,8 +89,8 @@ powershell -File update-deploy.ps1
 
 ## 图标、截图与官网
 
-- 修改 `AppIcon.DrawMark` 后运行 `powershell -File make-ico.ps1` 并重新编译。详见[品牌与图标](brand/README.md)。
-- 使用 `scripts/site-shots.ps1` 在隔离目录生成示例截图。旧版 `oss-shots.ps1` 已停用。
+- 修改 `AppIcon.DrawMark` 后运行 `powershell -File windows/tools/make-ico.ps1` 并重新编译。详见[品牌与图标](brand/README.md)。
+- 使用 `scripts/site-shots.ps1` 在隔离目录生成示例截图。旧版 `windows/tools/oss-shots.ps1` 已停用。
 - [官网](https://oyjq0000.github.io/Tickumo/)由 GitHub Pages 发布 `main` 分支的 `docs/` 目录。源码为 `index.html` 和 `site.css`。
 
 ## 参考资料

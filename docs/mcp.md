@@ -1,5 +1,7 @@
 # 用 MCP 读写本地日程
 
+Mac 版使用 `Tickumo --mcp`，设置默认复制带 `--read-only` 的只读配置。下文的接入步骤面向 Windows。Mac 版用 `query` 修改和删除时要求完整标题且唯一匹配。关键词可用于搜索或 `dry_run` 预览，核对目标后用原行 `ref` 写入。参见 [Mac 配置与工具范围](../macos/README.md#本地日程-mcp)。
+
 刻豆随 Windows 发布包提供 `ChinaClockMcpBridge.exe`。支持 MCP 的 AI 客户端可以通过它查询和修改本地 `agenda.txt`，即使刻豆没有运行也能使用。只读日历订阅不在查询范围内。
 
 ## 接入
@@ -34,7 +36,7 @@
 | `agenda_update` | 用 `ref` 或唯一匹配的 `query` 定位，只传需要修改的字段。 |
 | `agenda_delete` | 用 `ref` 或唯一匹配的 `query` 删除日程。 |
 
-- 日期用 `yyyy-MM-dd`，时间用 `HH:mm`。需要定时提醒时，将时间单独填入 `time`。提前天数为 1 至 30。
+- 日期用 `yyyy-MM-dd`，时间可用 `H:mm` 或 `HH:mm`。需要定时提醒时，将时间单独填入 `time`。提前天数为 1 至 30。
 - `kind` 可选 `all`、`once`、`yearly`、`lunar`、`countdown`。新增或更新时，`recurrence` 可选 `none`、`solar_yearly`、`lunar_yearly`。
 - 写入前可设置 `dry_run: true` 预览。更新时传空字符串可清除 `time` 或 `end_date`，传 `advance_days: 0` 可清除提前提醒。重复日程转倒数日需指定目标日期。
 - 修改或删除时建议用上一步查询返回的 `ref`。若原行已变更，请重新查询。程序会检查重复日程，并与主程序共用文件锁。运行中的刻豆通常在 15 秒内重新加载。

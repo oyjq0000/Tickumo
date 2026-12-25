@@ -1,0 +1,60 @@
+name: macOS build and calendar tests
+
+on:
+  push:
+    branches: [main]
+    tags: ['macos-v*']
+    paths: ['macos/**', 'common/**', 'windows/Calendar/*.cs', 'windows/Core/ConfigBundle.cs', 'windows/Shared/AgendaLine.cs', 'docs/brand/**', 'LICENSE', '.github/workflows/macos.yml']
+  pull_request:
+    branches: [main]
+    paths: ['macos/**', 'common/**', 'windows/Calendar/*.cs', 'windows/Core/ConfigBundle.cs', 'windows/Shared/AgendaLine.cs', 'docs/brand/**', 'LICENSE', '.github/workflows/macos.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare lunar and almanac results with Windows and run calendar tests
+        run: |
+          command -v pwsh
+          TICKUMO_SOAK=1 ./macos/scripts/test.sh
+          if [[ "$(uname -m)" == arm64 && -f /Library/Apple/usr/libexec/oah/libRosettaRuntime ]]; then
+            TICKUMO_TEST_ARCH=x86_64 TICKUMO_SOAK=1 ./macos/scripts/test.sh
+          fi
+      - name: Exercise a temporary CalDAV account on loopback
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dav"
+          "$RUNNER_TEMP/dav/bin/python" -m pip install 'Radicale==3.9.4'
+          PATH="$RUNNER_TEMP/dav/bin:$PATH" ./macos/scripts/test-integrations.sh dav
+      - name: Verify signed Mac update and rollback in isolation
+        run: ./macos/scripts/test-update.sh
+      - name: Verify Xcode scheme
+        run: |
+          python3 macos/Tests/check-sources.py
+          xcodebuild -project macos/Tickumo.xcodeproj -scheme Tickumo -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" -destination 'generic/platform=macOS' build
+      - name: Build universal preview and verify disk image
+        run: |
+          ./macos/scripts/build.sh
+          ./macos/scripts/package.sh
+          ./macos/scripts/verify-preview.sh
+          ./macos/scripts/prepare-release.sh --rehearse artifacts/macos/Tickumo.app
+          ./macos/scripts/prepare-release.sh --preview artifacts/macos/Tickumo.app
+      # Keep the Windows update feed at releases/latest unchanged.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tickumo-macos-${{ github.sha }}
+          path: artifacts/macos/*.dmg*
+          if-no-files-found: error
+          retention-days: 7

@@ -1,10 +1,27 @@
 # <img src="docs/brand/icon.svg" alt="" width="36" height="36"> 刻豆 · Tickumo
 
-刻豆是一款 Windows 任务栏时钟，默认显示北京时间。点击时钟就能查农历、看调休、记日程。
+刻豆是一款桌面时钟和日历，默认显示北京时间。点击时钟就能查农历、看调休、记日程、设提醒。
 
-**[下载 Windows 版](https://github.com/oyjq0000/Tickumo/releases/latest)** · [官网](https://oyjq0000.github.io/Tickumo/) · [使用指南](docs/guide.md) · [反馈问题](https://github.com/oyjq0000/Tickumo/issues)
+**[下载 Windows 版](https://github.com/oyjq0000/Tickumo/releases/latest)** · **[下载 macOS 预览版](https://github.com/oyjq0000/Tickumo/releases/tag/macos-v0.11.0-preview)** · [官网](https://oyjq0000.github.io/Tickumo/) · [反馈问题](https://github.com/oyjq0000/Tickumo/issues)
 
-## 安装与使用
+| 平台 | 从哪里打开 | 使用指南 |
+| --- | --- | --- |
+| Windows 10 / 11 | 任务栏时钟或 `Ctrl+Alt+C` | [安装与使用](docs/guide.md) |
+| macOS 13 及以上，Apple 芯片和 Intel | 菜单栏日期图标或 `⌃⌥C` | [首次使用](macos/README.md#首次使用与软件更新) · [显示与时区](macos/README.md#菜单栏显示) · [从 Windows 导入](macos/README.md#从-windows-导入) |
+
+## macOS 预览版
+
+**0.11.0** 支持 Apple 芯片和 Intel。预览包使用临时签名，未经 Apple 公证，macOS 可能阻止打开。也可以[在本机从源码构建](macos/README.md#在本机运行)。
+
+刻豆会省去与系统时钟重复的时间。北京与本地跨日时，菜单栏会标出北京日期。也可以只显示动态日期图标。
+
+<img src="macos/screenshots/light.png" alt="刻豆 macOS 月历和日期详情" width="350"> <img src="macos/screenshots/dark.png" alt="刻豆 macOS 深色月历" width="350">
+
+- 查看[月历与黄历](macos/README.md#月历与黄历)，用中文快记添加日程，设置重复和[跨天提醒](macos/README.md#通知)。
+- 按需开启[桌面组件](macos/README.md#桌面组件)、[桌面伙伴与订阅额度](macos/README.md#桌面伙伴与订阅额度)。
+- [连接第三方日历](macos/README.md#日历连接)，通过 [MCP 管理本机日程](macos/README.md#本地日程-mcp)，或[备份和还原](macos/README.md#数据与备份)。新安装时可分别选择是否自动检查软件更新和更新中国节假日。
+
+## Windows 版安装与使用
 
 支持 Windows 10 / 11，需要 .NET Framework 4.8，无需管理员权限。
 
@@ -18,7 +35,7 @@
 
 从 v1.14 起，设置左下角显示当前版本。点击「检查更新」即可查看更新日志，有新版时在弹窗里确认更新。v1.13 及更早版本请先[手动升级](docs/guide.md#升级与备份)。
 
-## 更多功能
+## Windows 版更多功能
 
 - **[生肖与农历年](docs/picker.png)**　月历和桌面组件显示干支生肖年。点击月份标题，再点「选择年份」，可以查到各年正月初一的公历日期。
 - **月历工具栏**　默认显示「近期日程」和「…」。选好日期，点「… → 新建日程」或按 Ctrl+N 快速记录。「生日与倒数日」和「桌面组件」也在「…」里。翻月或选中其他日期后，点月份旁的「今天」或按 T 返回今天。点「… → 自定义工具栏」调整顺序和显隐。
@@ -31,5 +48,7 @@
 
 ## 开发与许可
 
+- [项目结构与共享数据](docs/architecture.md) · [Mac 日历对比与用户反馈](docs/macos-comparison.md)
+- 在 Mac 上运行 `./macos/scripts/test.sh` 自测，运行 `./macos/scripts/build.sh` 生成应用。详见 [Mac 指南](macos/README.md)和[发布说明](macos/RELEASING.md)。
 - 在 Windows 上运行 `powershell -File scripts/verify.ps1` 编译并自测。详见[开发指南](docs/development.md)。
 - 代码采用 [MIT 许可](LICENSE)。假日数据来自 [holiday-cn](https://github.com/NateScarlet/holiday-cn)，节气日期整理自 [ChineseZodiac.com v1.0.0](https://chinesezodiac.com/data/chinese-calendar)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）。

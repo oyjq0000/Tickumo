@@ -1,17 +1,52 @@
-# Tickumo 架构调整和验证
+# Tickumo 项目结构
 
-## 源码与构建
+在仓库根目录执行构建命令。Windows 和 macOS 各自编译和发布，安装包名称、应用标识和本机数据目录保持独立。
+
+| 位置 | 开发入口 | 验证与发布 |
+| --- | --- | --- |
+| [windows/](../windows/) | C#、WinForms、MCP Bridge，使用根目录的 [scripts/](../scripts/) 构建 | [Windows 开发指南](development.md) · [Windows CI](../.github/workflows/windows.yml) |
+| [macos/](../macos/) | SwiftUI、AppKit，可用 Xcode 或命令行构建 | [Mac 指南](../macos/README.md) · [发布流程](../macos/RELEASING.md) · [Mac CI](../.github/workflows/macos.yml) |
+| [common/](../common/) | 伙伴素材、额度插件清单、历法和假日文件 | 修改共用资源后验证两个平台 |
+| [docs/](./) | 用户指南、官网、协议、[品牌素材](brand/README.md)和[产品对比](macos-comparison.md) | 本机构建结果放在 `artifacts/windows/` 和 `artifacts/macos/`，不提交 |
+
+Windows 使用根目录的 [VERSION](../VERSION) 和 `v*` 标签。Mac 使用 [Info.plist](../macos/Tickumo/Info.plist) 和 `macos-v*` 标签。发布 Mac 版时保留 Windows 的 Latest 指向。
+
+## 数据从哪里来
+
+- **共用素材**  两端构建都读取 [伙伴动画](../common/companion/animations.json)及 [CC Switch 清单](../common/quota-plugins/cc-switch/plugin.json)。打包时保持各自的资源名称。
+- **历法**  Windows 从 .NET 计算农历，Mac 读取 [离线表](../common/lunar.csv)。可用 [导出脚本](../common/export-lunar.ps1)重新生成。Mac 的[资源脚本](../macos/scripts/resources.sh)从 [Windows 历法源码](../windows/Calendar/)提取节气和黄历表。Mac 另打包 [holiday-cn 假日文件](../common/holidays/)。构建时保留这些目录。
+- **格式兼容**  Mac 测试在装有 PowerShell 时编译 Windows 的 [AgendaLine.cs](../windows/Shared/AgendaLine.cs) 和 [ConfigBundle.cs](../windows/Core/ConfigBundle.cs)，验证日程往返及 Windows 备份导入。改变字段时同步更新两端测试。
+
+## macOS 源码
+
+[Tickumo.swift](../macos/Tickumo/Tickumo.swift) 负责启动菜单栏应用、MCP 或更新辅助进程。其余 Swift 文件放在 `macos/Tickumo/` 下的功能目录。Xcode 分组与磁盘目录一致，新增文件时也要加入 Tickumo 构建目标。
+
+| 目录 | 职责 |
+| --- | --- |
+| `App/` | 应用状态、菜单栏、主辅时区和设置 |
+| `Calendar/` | 月历、黄历、节气、休班和翻月 |
+| `Agenda/` | 本地记录、快记、提醒和 MCP 工具 |
+| `Connections/` | Apple 日历、ICS、CalDAV、飞书和同步 |
+| `Desktop/` | 桌面卡片、窗口及全局快捷键 |
+| `Companion/`、`Quota/` | 桌面伙伴、动画、额度来源与缓存 |
+| `Backup/`、`Updates/` | 备份还原、Windows 导入、首次引导、安装和回滚 |
+
+[测试和样例](../macos/Tests/)与[构建脚本](../macos/scripts/)不参与应用目标编译。[Updates/](../macos/Updates/) 只放发布验证用的公钥，更新实现放在 [Tickumo/Updates/](../macos/Tickumo/Updates/)。
+
+## Windows 源码
+
+主程序与 [MCP 桥接入口](../windows/ChinaClockMcpBridge.cs)共用部分 C# 代码。[辅助工具](../windows/tools/)用于图标生成、专项验证、截图和本机部署。下面的同步、任务栏和历史验证记录针对 Windows 版。
 
 | 目录 | 职责 |
 |---|---|
-| `Core/` | 启动、兼容性设置、文本配置备份和主时区 |
-| `Calendar/` | 历法、节气、黄历、节假日数据 |
-| `Agenda/` | 日程行、文件事务、日期展开和提醒查询 |
-| `Sync/` | 通用对账、同步协调、飞书及 CalDAV 适配 |
-| `Quota/` | 订阅实例身份、内置插件清单与路由、CC Switch 只读适配、额度快照、查询调度与故障隔离 |
-| `UI/` | 日历面板、设置与各业务弹窗 |
-| `Taskbar/`、`Interop/` | 覆盖窗、定位和绘制，Windows API 与 DPAPI |
-| `Shared/`、`Tests/` | 主程序和 Bridge 共用的 JSON、日程锁及日程行写入校验，以及主程序自测 |
+| `windows/Core/` | 启动、兼容性设置、文本配置备份和主时区 |
+| `windows/Calendar/` | 历法、节气、黄历、节假日数据 |
+| `windows/Agenda/` | 日程行、文件事务、日期展开和提醒查询 |
+| `windows/Sync/` | 通用对账、同步协调、飞书及 CalDAV 适配 |
+| `windows/Quota/` | 订阅实例身份、内置插件清单与路由、CC Switch 只读适配、额度快照、查询调度与故障隔离 |
+| `windows/UI/` | 日历面板、设置与各业务弹窗 |
+| `windows/Taskbar/`、`windows/Interop/` | 覆盖窗、定位和绘制，Windows API 与 DPAPI |
+| `windows/Shared/`、`windows/Tests/` | 主程序和 Bridge 共用的 JSON、日程锁及日程行写入校验，以及主程序自测 |
 
 构建使用 Windows 内置 C# 编译器。主程序、MCP Bridge 各自编译，共用源码编进两个可执行文件。
 安装、启动和数据目录沿用 `ChinaClock`，旧设置键、日程格式、飞书映射文件和 MCP 标识沿用原格式。
@@ -44,7 +79,7 @@ CalDAV 通过 WebDAV 发现账号目录和日历，支持直接填日历地址�
 
 桌面伙伴和订阅额度在设置与主时钟菜单中独立启停，共用一个可组合分层悬浮窗；人物单开不加载额度服务，额度单开不加载角色资源，双关时两者都释放。角色仅 `idle` 为必需动作，其余内置或外部动作缺图时不进入播放队列；刷新与预警缺图回落待机，互动轮播跳过不可用项，外部清单可用 `enabled: false` 主动停用可选动作。`idle / working / warning` 三组在首屏前常驻，其余动作在窗口显示后由线程池逐组预热并保留缓存，避免互动时同步解码和重复加载；重新加载自定义形象时整体替换缓存。`drag / sleep` 是持续状态，拖动期间的单次动作最多暂存一个；日程提醒、用户保存日程和打开人物入口的日历分别触发独立动作，系统功能不依赖图片是否可用。内置翻日历第 8–10 帧按 `fit` 等比叠加主时钟当天日期；进入拖动立即重绘，避免沿用上一待机帧。
 额度查询以严格规范的 `ProviderInstanceID` 区分具体订阅实例，另用 `ConfigRevision` 和操作号隔离换 Key／Base URL 及停用后的在途结果；设置勾选、快照和失败缓存不以显示名称或列表下标作为身份。
-CC Switch 是可信内置只读插件：`Resources/QuotaPlugins/cc-switch/plugin.json` 在构建时嵌入程序，注册表校验清单、按 `ProviderKind` 路由，并只在发现或查询时创建适配器。首次使用自动发现已启用查询的来源，当前使用优先且最多三个，无需填写 Token 或接口地址；重新扫描只读本地配置，不发起额度请求。默认每分钟定时查询已选来源，用户可调整频率或立即手动刷新，不监控 Token 文件变化。重置时间与更新时间统一经 `MainClock.ConvertFromUtc()` 转换为第一时区。第三方扩展拟采用受限 JavaScript 和独立宿主进程，人物形象继续使用纯资源包。当前并未开放第三方 JS 插件安装或网络执行。
+CC Switch 是可信内置只读插件：`common/quota-plugins/cc-switch/plugin.json` 在构建时嵌入程序，注册表校验清单、按 `ProviderKind` 路由，并只在发现或查询时创建适配器。首次使用自动发现已启用查询的来源，当前使用优先且最多三个，无需填写 Token 或接口地址；重新扫描只读本地配置，不发起额度请求。默认每分钟定时查询已选来源，用户可调整频率或立即手动刷新，不监控 Token 文件变化。重置时间与更新时间统一经 `MainClock.ConvertFromUtc()` 转换为第一时区。第三方扩展拟采用受限 JavaScript 和独立宿主进程，人物形象继续使用纯资源包。当前并未开放第三方 JS 插件安装或网络执行。
 主程序不引入 JS 引擎或第三方运行 DLL。内置清单格式、统一快照、第三方插件的网络安全、不可变批准对象、严格 IPC、引擎验证和开放前阻断条件见
 [额度插件协议 v1 设计草案](quota-plugin-protocol-v1.md)。
 

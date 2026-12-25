@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>io.github.oyjq0000.Tickumo</string>
+    <key>CFBundleName</key><string>Tickumo</string>
+    <key>CFBundleDisplayName</key><string>刻豆</string>
+    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>CFBundleExecutable</key><string>Tickumo</string>
+    <key>CFBundleIconFile</key><string>Tickumo.icns</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.11.0</string>
+    <key>CFBundleVersion</key><string>13</string>
+    <key>NSCalendarsFullAccessUsageDescription</key><string>在月历和近期日程中显示系统日历事件。刻豆只读取事件，不会修改或上传。</string>
+    <key>NSCalendarsUsageDescription</key><string>在刻豆中只读显示系统日历事件。</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSUIElement</key><true/>
+    <key>LSMultipleInstancesProhibited</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+</dict>
+</plist>
