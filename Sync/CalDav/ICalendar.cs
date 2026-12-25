@@ -777,6 +777,49 @@ namespace ChinaClock
             return sb.ToString();
         }
 
+        // A resource the parser rejected usually still names its item. Scan the raw body
+        // leniently so the sync status can point the user at the offending UID or summary.
+        internal static string DescribeUnreadable(string body)
+        {
+            string uid = null, summary = null;
+            if (!string.IsNullOrEmpty(body))
+            {
+                string line = null;
+                foreach (string raw in body.TrimStart('\uFEFF').Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+                {
+                    if (raw.Length > 0 && (raw[0] == ' ' || raw[0] == '\t'))
+                    {
+                        if (line != null) line += raw.Substring(1);
+                        continue;
+                    }
+                    if (line != null) ScanUnreadableLabel(line, ref uid, ref summary);
+                    line = raw;
+                }
+                if (line != null) ScanUnreadableLabel(line, ref uid, ref summary);
+            }
+            if (uid != null) return "UID: " + uid;
+            if (summary != null) return "SUMMARY「" + summary + "」";
+            return null;
+        }
+
+        private static void ScanUnreadableLabel(string line, ref string uid, ref string summary)
+        {
+            int colon = line.IndexOf(':');
+            if (colon <= 0) return;
+            string name = line.Substring(0, colon);
+            int semi = name.IndexOf(';');
+            if (semi >= 0) name = name.Substring(0, semi);
+            name = name.Trim().ToUpperInvariant();
+            if (name != "UID" && name != "SUMMARY") return;
+            string value = Unescape(line.Substring(colon + 1)).Trim();
+            foreach (char c in value)
+                if (c < ' ') return;
+            if (value.Length == 0) return;
+            if (value.Length > 100) value = value.Substring(0, 100) + "…";
+            if (name == "UID") { if (uid == null) uid = value; }
+            else if (summary == null) summary = value;
+        }
+
         private static string FormatUtc(DateTime value) { return value.ToString(TimePattern, Invariant) + "Z"; }
     }
 }
