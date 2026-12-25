@@ -103,7 +103,7 @@ namespace ChinaClock
             if (parts.Length < 2 || (parts[0] != "休" && parts[0] != "班") || !ReadDate(parts[1], out start))
                 return false;
             if (parts.Length < 3 || !ReadDate(parts[2], out end)) end = start;
-            if (end < start || (end - start).TotalDays > 60) return false;
+            if (end < start || end > start.AddYears(10)) return false;
             badge = parts[0];
             start = start.Date;
             end = end.Date;
@@ -112,8 +112,9 @@ namespace ChinaClock
 
         private static bool ReadDate(string text, out DateTime date)
         {
-            return DateTime.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date)
-                || DateTime.TryParse(text, out date);
+            // Only ISO dates. The locale-dependent fallback once turned "班 09/27"
+            // into a silent override of the current year.
+            return DateTime.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
         }
 
         private static string FormatRange(string badge, DateTime first, DateTime last)

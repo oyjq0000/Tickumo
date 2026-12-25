@@ -16,6 +16,7 @@ namespace ChinaClock
             try
             {
                 CheckHolidayEdits(dir, check);
+                CheckHolidayRanges(dir, check);
                 CheckBundleRestore(dir, check);
                 CheckVerifiedBackups(dir, check);
                 CheckSettingsSafety(dir, check);
@@ -219,6 +220,36 @@ namespace ChinaClock
             check("A06 目标日期已有新版本时保留文件并返回最新标记",
                 !HolidayOverrides.TrySet(path, shown, day, null, out latest) && latest.Badge(day) == "班"
                 && File.ReadAllText(path) == merged, "");
+        }
+
+        // 手写 holidays.txt 的长范围要生效，区域式日期写法必须被拒绝而不是猜测。
+        private static void CheckHolidayRanges(string dir, Action<string, bool, string> check)
+        {
+            string path = Path.Combine(dir, "holidays-ranges.txt");
+            File.WriteAllText(path, "休 2026-10-01 2026-12-01\r\n班 09/26\r\n休 2020-01-01 2031-01-02\r\n班 2026-09-27\r\n");
+            var snap = HolidayOverrides.Read(path);
+            DateTime first = new DateTime(2026, 10, 1), last = new DateTime(2026, 12, 1);
+            check("J1 手动休班范围放宽到十年内均生效，斜杠等区域式日期不再被猜成日期",
+                snap.Badge(first) == "休" && snap.Badge(last) == "休" && snap.Badge(new DateTime(2026, 11, 15)) == "休" &&
+                snap.Badge(new DateTime(2026, 9, 26)) == null && snap.Badge(new DateTime(2026, 9, 27)) == "班" &&
+                snap.Badge(new DateTime(2020, 6, 1)) == null, "");
+
+            string badge; DateTime start, end;
+            check("J1 起止颠倒和超过十年的范围仍拒绝，整十年可接受",
+                !HolidayOverrides.ReadRange("休 2026-10-08 2026-10-01", out badge, out start, out end) &&
+                !HolidayOverrides.ReadRange("休 2020-01-01 2031-01-02", out badge, out start, out end) &&
+                HolidayOverrides.ReadRange("休 2026-01-01 2036-01-01", out badge, out start, out end), "");
+
+            string splitPath = Path.Combine(dir, "holidays-split.txt");
+            File.WriteAllText(splitPath, "休 2026-10-01 2026-12-01\r\n");
+            HolidayOverrides.Snapshot latest2;
+            bool saved = HolidayOverrides.TrySet(splitPath, HolidayOverrides.Read(splitPath), new DateTime(2026, 11, 5), "班", out latest2);
+            var reread = HolidayOverrides.Read(splitPath);
+            check("J1 单天改动仍把长范围拆成三段，写回文件可完整再解析",
+                saved && latest2.Badge(new DateTime(2026, 11, 5)) == "班" &&
+                latest2.Badge(new DateTime(2026, 11, 4)) == "休" && latest2.Badge(new DateTime(2026, 11, 6)) == "休" &&
+                latest2.Badge(first) == "休" && latest2.Badge(last) == "休" &&
+                reread.Badge(new DateTime(2026, 11, 5)) == "班", "");
         }
 
         private static void CheckBundleRestore(string dir, Action<string, bool, string> check)
