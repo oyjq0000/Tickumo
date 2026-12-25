@@ -22,11 +22,15 @@ namespace ChinaClock
 
         private const string Number = @"(?:[0-9]{1,3}|[零〇一二两三四五六七八九十]{1,3})";
         private static readonly Regex Relative = new Regex(@"^(?:(?<n>[0-9]+|[零〇一二两三四五六七八九十]{1,3})\s*(?<unit>分钟|小时)|半小时)后", RegexOptions.Compiled);
-        private static readonly Regex DatePrefix = new Regex(@"^(?:今天|明天|后天|下(?:周|星期)(?<dow>[一二三四五六日天]))", RegexOptions.Compiled);
+        private static readonly Regex DatePrefix = new Regex(@"^(?:今天|明天|后天|大后天|(?<next>下)?(?:周|星期)(?<dow>[一二三四五六日天]))", RegexOptions.Compiled);
         private static readonly Regex Clock = new Regex(
             @"^(?<period>凌晨|早上|上午|中午|下午|晚上)?\s*(?:(?<hour>[0-9]{1,2}):(?<minute>[0-9]{2})(?![0-9:])|(?<hour>" +
             Number + @")点(?!心|点)(?:钟|(?<half>半)|(?<minute>" + Number + @")分|(?<minute>[0-9]{2})(?![0-9号楼人月日年组次张]))?)", RegexOptions.Compiled);
         private static readonly Regex InvalidClock = new Regex(@"^(?:凌晨|早上|上午|中午|下午|晚上)?\s*[0-9]{1,2}\s*:(?:\s*[0-9]|$)", RegexOptions.Compiled);
+        // 行内出现时段词或带分钟的时间（如 下午3点、9点30分、15:00）却没有被行首消费，说明日期写法无法识别，报错而不是静默存成全天。
+        private static readonly Regex LooseClock = new Regex(
+            @"(?:凌晨|早上|上午|中午|下午|晚上)\s*(?:[0-9]{1,2}:[0-9]{2}|" + Number + @"点(?:半|" + Number + @"分)?)"
+            + @"|[0-9]{1,2}:[0-9]{2}|" + Number + @"点(?:半|" + Number + @"分)", RegexOptions.Compiled);
 
         internal static QuickAgenda Parse(DateTime day, IList<string> lines, HashSet<string> baseline, DateTime utc, TimeZoneInfo zone, bool recognize = true)
         {
@@ -117,8 +121,14 @@ namespace ChinaClock
                 {
                     string dow = date.Groups["dow"].Value;
                     if (dow.Length > 0)
-                        day = today.AddDays(7 - ((int)today.DayOfWeek + 6) % 7 + "一二三四五六日".IndexOf(dow == "天" ? "日" : dow, StringComparison.Ordinal));
-                    else day = today.AddDays(date.Value == "明天" ? 1 : date.Value == "后天" ? 2 : 0);
+                    {
+                        int index = "一二三四五六日".IndexOf(dow == "天" ? "日" : dow, StringComparison.Ordinal);
+                        // 下周X 指下一个日历周的 X；周X、星期X 取包括今天在内最近的一天。
+                        day = date.Groups["next"].Success
+                            ? today.AddDays(7 - ((int)today.DayOfWeek + 6) % 7 + index)
+                            : today.AddDays((index + 1 - (int)today.DayOfWeek + 7) % 7);
+                    }
+                    else day = today.AddDays(date.Value == "明天" ? 1 : date.Value == "后天" ? 2 : date.Value == "大后天" ? 3 : 0);
                     consumed = input.Length - rest.Length;
                 }
                 if (clock.Success)
@@ -132,6 +142,8 @@ namespace ChinaClock
                         day = day.AddDays(1);
                         h = 0;
                     }
+                    else if (period == "中午" && h >= 3 && h <= 10)
+                        return "的中午只用于 11 点、12 点和下午 1、2 点，其他时间请改用 24 小时制，例如 15:30。";
                     else if (period == "下午" || period == "晚上" || (period == "中午" && h < 11))
                     {
                         if (h < 12) h += 12;
@@ -141,6 +153,9 @@ namespace ChinaClock
                     time = new DateTime(1, 1, 1, h, m, 0).ToString("HH:mm", CultureInfo.InvariantCulture);
                     consumed = input.Length - rest.Length + clock.Length;
                 }
+                // 日期和时间都没识别出来，但行内带着可识别的时间：不允许静默存成当天的全天日程。
+                else if (consumed == 0 && LooseClock.IsMatch(input))
+                    return "的日期或时间写法未能识别，为避免时间丢失请改写，例如：明天下午3点开会。";
             }
             string title = row.Substring(consumed).Trim();
             if (title.Length == 0) return "缺少日程内容，请在时间后填写内容，或清空该行以删除。";

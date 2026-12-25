@@ -23,6 +23,7 @@ namespace ChinaClock
                 CheckRestoreUsesAgendaLock(dir, check);
                 CheckQuickEditValidation(check);
                 CheckQuickCapture(check);
+                CheckQuickDateRecognition(check);
                 CheckAgendaView(check);
                 CheckManagerWriteValidation(check);
                 CheckAnnualFeed(dir, check);
@@ -123,6 +124,47 @@ namespace ChinaClock
                 RestoreOptional(path, original);
                 AgendaStore.Reload();
             }
+        }
+
+        private static void CheckQuickDateRecognition(Action<string, bool, string> check)
+        {
+            var zone = TimeZoneInfo.FindSystemTimeZoneById("China Standard Time");
+            var utc = new DateTime(2026, 12, 19, 15, 45, 42, DateTimeKind.Utc); // 主时区 2026-12-20（周日）23:45，选中日 2027-01-10
+            var day = new DateTime(2027, 1, 10);
+            var noon = QuickAgenda.Parse(day, new[] { "中午12点吃饭", "中午11点半午饭", "中午1点集合", "中午2点上课" }, null, utc, zone);
+            check("快记中午只接受 11、12 点和下午 1、2 点",
+                noon.Error == null && noon.Items.Select(AgendaStore.BuildLine).SequenceEqual(new[] {
+                    "2027-01-10|12:00 吃饭", "2027-01-10|11:30 午饭", "2027-01-10|13:00 集合", "2027-01-10|14:00 上课" }), noon.Error);
+            var night = QuickAgenda.Parse(day, new[] { "晚上12点睡觉", "凌晨12点起床" }, null, utc, zone);
+            check("快记晚上 12 点归次日零点，凌晨 12 点归当天零点",
+                night.Error == null && night.Items.Select(AgendaStore.BuildLine).SequenceEqual(new[] {
+                    "2027-01-11|00:00 睡觉", "2027-01-10|00:00 起床" }), night.Error);
+            var noonBad = new[] { "中午10点半取外卖", "中午9点开会", "中午8点跑步" };
+            check("快记中午配其他小时数报错并指明中午",
+                noonBad.All(s => {
+                    var draft = QuickAgenda.Parse(day, new[] { "正常", "", s }, null, utc, zone);
+                    return draft.ErrorLine == 3 && draft.Error != null && draft.Error.Contains("中午");
+                }), "");
+            var dates = QuickAgenda.Parse(day, new[] {
+                "周五下午3点开会", "星期三下午4点复诊", "周六上午10点买菜", "大后天上午9点体检", "周日下午2点散步", "下周一9点交报告" }, null, utc, zone);
+            check("快记认识大后天和不带下的周几，取包括今天在内最近的一天",
+                dates.Error == null && dates.Items.Select(AgendaStore.BuildLine).SequenceEqual(new[] {
+                    "2026-12-25|15:00 开会", "2026-12-23|16:00 复诊", "2026-12-19|10:00 买菜",
+                    "2026-12-22|09:00 体检", "2026-12-20|14:00 散步", "2026-12-21|09:00 交报告" }), dates.Error);
+            var allday = QuickAgenda.Parse(day, new[] { "大后天 体检", "星期三 值班" }, null, utc, zone);
+            check("快记独立的日期词代表目标日的全天日程",
+                allday.Error == null && allday.Items.Select(AgendaStore.BuildLine).SequenceEqual(new[] {
+                    "2026-12-22|体检", "2026-12-23|值班" }), allday.Error);
+            var hiddenTime = new[] { "3号下午3点交报告", "月底上午10:30 汇报", "记得下午3点开会" };
+            check("快记识别不了的日期带时间时报错请改写",
+                hiddenTime.All(s => {
+                    var draft = QuickAgenda.Parse(day, new[] { "正常", "", s }, null, utc, zone);
+                    return draft.ErrorLine == 3 && draft.Error != null && draft.Error.Contains("改写");
+                }), "");
+            var titles = QuickAgenda.Parse(day, new[] { "3号交报告", "明天会更好", "星期三开会", "周五开会" }, null, utc, zone);
+            check("快记不带时间的普通标题仍存为所选日期的全天",
+                titles.Error == null && titles.Items.Select(AgendaStore.BuildLine).SequenceEqual(new[] {
+                    "2027-01-10|3号交报告", "2027-01-10|明天会更好", "2027-01-10|星期三开会", "2027-01-10|周五开会" }), titles.Error);
         }
 
         private static void CheckAgendaView(Action<string, bool, string> check)
