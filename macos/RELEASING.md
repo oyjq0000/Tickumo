@@ -11,7 +11,7 @@
 
 ## 构建验证
 
-主线和拉取请求使用 Apple 芯片的 macOS 15，Mac 发布标签使用 Intel 的 macOS 26。两边都构建通用应用并检查挂载后的 DMG。需要提前验证另一种机型时，在 GitHub Actions 的「macOS build and calendar tests」中手动选择运行环境。该流程不发布版本。
+主线、拉取请求和 Mac 发布标签默认使用 Intel 的 macOS 26，并行执行两组检查。一组运行日历、CalDAV 和升级回滚测试，另一组验证 Xcode 工程，构建通用应用并检查挂载后的 DMG。在 GitHub Actions 的「macOS build and calendar tests」中手动选择 `macos-15` 或 `macos-latest`，可在 Apple 芯片上运行相同检查。该流程不发布版本。
 
 ## 本地预检
 
