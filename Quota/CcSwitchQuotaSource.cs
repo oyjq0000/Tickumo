@@ -401,8 +401,17 @@ namespace ChinaClock
             DateTime parsed;
             if (text != null && DateTime.TryParse(text, CultureInfo.InvariantCulture,
                 DateTimeStyles.RoundtripKind | DateTimeStyles.AllowWhiteSpaces, out parsed))
-                return parsed.ToUniversalTime();
+                return NormalizeResetTime(parsed);
             return DateTime.MinValue;
+        }
+
+        // 带 Z 或偏移量的重置时间按其自带时区换算；不带时区的按主时区墙钟理解——
+        // 界面统一经 MainClock 展示，系统时区与主时区不同时不能借用系统口径。
+        private static DateTime NormalizeResetTime(DateTime parsed)
+        {
+            if (parsed.Kind != DateTimeKind.Unspecified) return parsed.ToUniversalTime();
+            try { return TimeZoneInfo.ConvertTimeToUtc(parsed, MainClock.Zone); }
+            catch (ArgumentException) { return DateTime.MinValue; } // 恰逢夏令时缺口或歧义时刻，按未提供处理
         }
     }
 

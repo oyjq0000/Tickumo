@@ -32,7 +32,7 @@ namespace ChinaClock
         private LayeredNative.Surface _layeredSurface;
         private PanelPalette _palette;
         private bool _expanded;
-        private bool _dragging, _dragged, _togglePending, _pendingHeadClick;
+        private bool _dragging, _dragged, _togglePending, _pendingHeadClick, _pendingAvatarClick;
         private bool _resourcesDisposed;
         private Point _dragCursor, _dragWindow;
         private DateTime _lastAvatarClickUtc = DateTime.MinValue;
@@ -113,19 +113,7 @@ namespace ChinaClock
                 SyncAnimationTimer();
             };
             _clickTimer.Interval = SystemInformation.DoubleClickTime + 30;
-            _clickTimer.Tick += delegate
-            {
-                _clickTimer.Stop();
-                if (!_togglePending) return;
-                _togglePending = false;
-                // 第一击先等待双击窗口；确认不是双击后才执行摸头/身体互动。
-                if (HasCompanion && _playback.Action != CompanionAction.Reminder)
-                {
-                    if (!_pendingHeadClick || !PlayCue(CompanionAction.Pet, "", "", 0)) PlayInteraction();
-                }
-                _pendingHeadClick = false;
-                ToggleExpanded();
-            };
+            _clickTimer.Tick += delegate { ResolvePendingClick(); };
             if (_service != null) _service.Changed += ServiceChanged;
             BuildMenu();
         }
@@ -444,6 +432,7 @@ namespace ChinaClock
                 return;
             }
             if (!Visible) Show();
+            RepairTopmostOrder();
             // 启动招手完整播放后再开始首次自动查询；纯额度模式可立即按周期查询。
             if (HasQuota && (!HasCompanion || _playback.Action != CompanionAction.Greeting)) _service.MaybeRefresh();
             TryNightReminder();
@@ -468,6 +457,40 @@ namespace ChinaClock
             base.OnVisibleChanged(e);
             if (Visible && IsHandleCreated) SyncAnimation();
             else _animationTimer.Stop();
+        }
+
+        // F3：对照时钟窗口的置顶自愈（ClockForm.NeedsTopmostRepair / KeepTopLoop）。
+        // WS_EX_TOPMOST 只是层级标记，其他应用的置顶窗口随时可能压到悬浮窗上面，
+        // 而悬浮窗自己不会再被抬回来。这里每次节拍做同样的检查：仅当上方存在与本窗
+        // 重叠的外来可见窗口时才重新置顶，避免平白改写本进程窗口（时钟、月历面板、
+        // 桌面组件）各自管理的层级，也不与拖动中的连续移动互相干扰。
+        private void RepairTopmostOrder()
+        {
+            if (!Visible || !IsHandleCreated || _dragging || _dragged) return;
+            if ((GetWindowLong(Handle, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0)
+            {
+                SetWindowPos(Handle, HwndTopmost, 0, 0, 0, 0, TopmostFlags);
+                return;
+            }
+            RECT self;
+            if (!GetWindowRect(Handle, out self)) return;
+            IntPtr above = GetWindow(Handle, GW_HWNDPREV);
+            for (int count = 0; above != IntPtr.Zero; count++, above = GetWindow(above, GW_HWNDPREV))
+            {
+                // 枚举期间 Z 序可能变化；与时钟窗口一致，范围过大或成环时按需置顶。
+                if (count == 64 || above == Handle) break;
+                if (!IsWindowVisible(above)) continue;
+                if (Control.FromHandle(above) != null) continue; // 本进程窗口的层级由各自逻辑负责
+                RECT other;
+                if (!GetWindowRect(above, out other)) continue;
+                if (other.Left >= self.Right || other.Right <= self.Left
+                    || other.Top >= self.Bottom || other.Bottom <= self.Top) continue;
+                int cloaked;
+                if (DwmGetWindowAttribute(above, DWMWA_CLOAKED, out cloaked, sizeof(int)) == 0 && cloaked != 0) continue;
+                break;
+            }
+            if (above == IntPtr.Zero) return;
+            SetWindowPos(Handle, HwndTopmost, 0, 0, 0, 0, TopmostFlags);
         }
 
         internal void ApplySettings()
@@ -624,7 +647,7 @@ namespace ChinaClock
             if (_togglePending)
             {
                 _clickTimer.Stop();
-                _togglePending = _pendingHeadClick = false;
+                _togglePending = _pendingHeadClick = _pendingAvatarClick = false;
             }
             if (e.Button == MouseButtons.Right)
             {
@@ -719,6 +742,7 @@ namespace ChinaClock
                 _lastAvatarClickUtc = now;
                 _pendingHeadClick = e.Location.Y - _avatarRect.Top >= 0
                     && e.Location.Y - _avatarRect.Top <= (int)(_avatarRect.Height * 0.42);
+                _pendingAvatarClick = true;
                 _togglePending = true;
                 _clickTimer.Start();
                 return;
@@ -726,9 +750,30 @@ namespace ChinaClock
             _lastAvatarClickUtc = DateTime.MinValue;
             if (e.Clicks == 1 && _summaryRect.Contains(e.Location))
             {
+                _pendingAvatarClick = false;
                 _togglePending = true;
                 _clickTimer.Start();
             }
+        }
+
+        // 第一击先等待双击窗口；确认不是双击后按落点区域各司其职（F1）：
+        // 点人物只触发摸头/身体互动，点能量条只展开或收起额度面板，互不带动。
+        private void ResolvePendingClick()
+        {
+            _clickTimer.Stop();
+            if (!_togglePending) return;
+            bool avatarClick = _pendingAvatarClick;
+            bool headClick = _pendingHeadClick;
+            _togglePending = false;
+            _pendingHeadClick = false;
+            _pendingAvatarClick = false;
+            if (!avatarClick)
+            {
+                ToggleExpanded();
+                return;
+            }
+            if (!HasCompanion || _playback.Action == CompanionAction.Reminder) return;
+            if (!headClick || !PlayCue(CompanionAction.Pet, "", "", 0)) PlayInteraction();
         }
 
         private string DetailSourceAt(Point point)
@@ -1217,6 +1262,17 @@ namespace ChinaClock
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after,
             int x, int y, int cx, int cy, uint flags);
-        private const uint SWP_NOSIZE = 0x0001, SWP_NOACTIVATE = 0x0010, SWP_NOZORDER = 0x0004;
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+        [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hWnd, int nCmd);
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hWnd, int attribute, out int value, int size);
+        private const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010, SWP_NOZORDER = 0x0004;
+        private const int GWL_EXSTYLE = -20, WS_EX_TOPMOST = 0x0008, GW_HWNDPREV = 3, DWMWA_CLOAKED = 14;
+        private const uint TopmostFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        private static readonly IntPtr HwndTopmost = new IntPtr(-1);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT { public int Left, Top, Right, Bottom; }
     }
 }
