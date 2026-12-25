@@ -339,6 +339,35 @@ namespace ChinaClock
                 Click(panel, monthX, viewport.Y + shift + heading / 2);
                 check("B05 向前滚动停驻后可点击移动后的标题",
                     Read<int>(panel, "_pickMode") == 1 && Read<int>(panel, "_pickYear") == 2026, "");
+
+                // H5：近期日程列表的命中与绘制一致——整行放得下才可点、可悬停
+                var rows = new List<AgendaItem>();
+                for (int i = 1; i <= 40; i++)
+                    rows.Add(AgendaStore.ParseLine("2027-01-" + (i < 10 ? "0" + i : i.ToString()) + "|09:30 条目"));
+                Write(panel, "_listItems", rows);
+                Write(panel, "_listScroll", 0);
+                Write(panel, "_pickMode", 3);
+                Rectangle list = InvokeRectangle(panel, "PickArea");
+                int rowH = (int)scale.Invoke(panel, new object[] { 26 });
+                int head = (int)scale.Invoke(panel, new object[] { 6 });
+                int shown = (list.Height - head) / rowH; // 与 DrawAgendaList 相同的整行容量
+                DateTime anchor = new DateTime(2026, 12, 11);
+                Write(panel, "_selected", anchor);
+                Click(panel, list.Left + 10, list.Y + head + shown * rowH + rowH / 2);
+                bool gapSafe = Read<DateTime>(panel, "_selected") == anchor;
+                Write(panel, "_pickMode", 3);
+                Write(panel, "_selected", anchor);
+                Click(panel, list.Left + 10, list.Y + head + (shown - 1) * rowH + rowH / 2);
+                bool lastHits = Read<DateTime>(panel, "_selected") == rows[shown - 1].Date;
+                Write(panel, "_pickMode", 3);
+                MethodInfo hitHot = panel.GetType().GetMethod("HitHot", PrivateInstance);
+                object[] onRow = { new Point(list.Left + 10, list.Y + head + (shown - 1) * rowH + rowH / 2) };
+                object[] onGap = { new Point(list.Left + 10, list.Y + head + shown * rowH + rowH / 2) };
+                object[] below = { new Point(list.Left + 10, list.Bottom + 10) };
+                bool hover = (int)hitHot.Invoke(panel, onRow) == 200 + shown - 1 &&
+                    (int)hitHot.Invoke(panel, onGap) == -1 && (int)hitHot.Invoke(panel, below) == -1;
+                check("H5 列表最后一个可见行可点可悬停，行下缝隙与工具栏空隙不命中",
+                    gapSafe && lastHits && hover, shown + " rows");
             }
         }
 
@@ -418,6 +447,23 @@ namespace ChinaClock
                 Click(panel, last.Left + last.Width / 2, last.Top + last.Height / 2);
                 check("年份上限和 2090 年代共用一页，翻回末页可点 2100 年",
                     previous && Read<int>(panel, "_pickMode") == 1 && Read<int>(panel, "_pickYear") == 2100, "");
+
+                // H3：选择器打开时方向键不移动背后的选中日期；PgUp/PgDn 仍翻页
+                panel.SelectDate(new DateTime(2027, 3, 15));
+                panel.OpenPickerDemo();
+                MethodInfo keyDown = panel.GetType().GetMethod("OnKeyDown", PrivateInstance);
+                DateTime picked = Read<DateTime>(panel, "_selected");
+                keyDown.Invoke(panel, new object[] { new KeyEventArgs(Keys.Left) });
+                keyDown.Invoke(panel, new object[] { new KeyEventArgs(Keys.Down) });
+                bool monthKept = Read<int>(panel, "_pickMode") == 1 && Read<DateTime>(panel, "_selected") == picked;
+                Click(panel, x, y); // 点标题上钻到选年
+                keyDown.Invoke(panel, new object[] { new KeyEventArgs(Keys.Up) });
+                bool yearKept = Read<int>(panel, "_pickMode") == 2 && Read<DateTime>(panel, "_selected") == picked;
+                keyDown.Invoke(panel, new object[] { new KeyEventArgs(Keys.PageDown) });
+                bool paging = Read<int>(panel, "_pickYear") == 2037 && Read<DateTime>(panel, "_selected") == picked;
+                check("H3 年月选择器打开时方向键不移动选中日期，PgUp/PgDn 仍翻页",
+                    monthKept && yearKept && paging,
+                    Read<DateTime>(panel, "_selected").ToString("yyyy-MM-dd") + " " + Read<int>(panel, "_pickYear"));
             }
         }
 
@@ -599,7 +645,56 @@ namespace ChinaClock
                 Color outline = Read<PanelPalette>(panel, "P").WindowBorder;
                 check("月历和详情卡的外框都在可见区域内",
                     HasWindowBorder(panel, bitmap, calendar, outline) && HasWindowBorder(panel, bitmap, card, outline), "");
+
+                // H4：按钮文案与编辑框实际预填一致——只有重复类日程的一天显示「＋ 添加」
+                string agendaPath = AgendaStore.FilePath;
+                byte[] agendaBackup = System.IO.File.Exists(agendaPath) ? System.IO.File.ReadAllBytes(agendaPath) : null;
+                try
+                {
+                    DateTime only = new DateTime(2027, 1, 4);
+                    System.IO.File.WriteAllText(agendaPath, "每天 2027-01-04|09:30 例会\r\n", System.Text.Encoding.UTF8);
+                    AgendaStore.Reload();
+                    panel.OpenCard(only);
+                    panel.DrawToBitmap(bitmap, panel.ClientRectangle);
+                    int recurring = CardEditInkWidth(panel, bitmap);
+                    bool recurringExcluded = AgendaStore.ForEditable(only).Count == 0;
+                    System.IO.File.WriteAllText(agendaPath, "2027-01-04|09:30 例会\r\n", System.Text.Encoding.UTF8);
+                    AgendaStore.Reload();
+                    panel.DrawToBitmap(bitmap, panel.ClientRectangle);
+                    int plain = CardEditInkWidth(panel, bitmap);
+                    bool plainEditable = AgendaStore.ForEditable(only).Count > 0;
+                    check("H4 仅重复日程的详情卡显示添加入口，普通日程显示编辑",
+                        recurringExcluded && plainEditable && recurring > plain, recurring + " vs " + plain);
+                }
+                finally
+                {
+                    if (agendaBackup == null) System.IO.File.Delete(agendaPath);
+                    else System.IO.File.WriteAllBytes(agendaPath, agendaBackup);
+                    AgendaStore.Reload();
+                }
             }
+        }
+
+        // H4：详情卡「编辑 / ＋ 添加」按钮的文字宽度。按钮底色和圆角统一，只统计
+        // 既非窗体背景也非选中底色的像素，向内收边避开圆角抗锯齿。
+        private static int CardEditInkWidth(CalendarPanel panel, Bitmap bitmap)
+        {
+            Rectangle button = Read<Rectangle>(panel, "_btnCardEdit");
+            int inset = Math.Max(3, button.Width / 8);
+            Rectangle area = Rectangle.FromLTRB(button.Left + inset, button.Top + inset,
+                button.Right - inset, button.Bottom - inset);
+            int background = panel.BackColor.ToArgb();
+            int fill = Read<PanelPalette>(panel, "P").SelBg.ToArgb();
+            int left = area.Right, right = area.Left;
+            for (int y = area.Top; y < area.Bottom; y++)
+                for (int x = area.Left; x < area.Right; x++)
+                {
+                    int c = bitmap.GetPixel(x, y).ToArgb();
+                    if (c == background || c == fill) continue;
+                    left = Math.Min(left, x);
+                    right = Math.Max(right, x + 1);
+                }
+            return left < right ? right - left : 0;
         }
 
         private static void CalendarMonthRows(Action<string, bool, string> check)
@@ -958,6 +1053,51 @@ namespace ChinaClock
                     if (button == null || !button.Primary) rounded = false;
                 check("订阅阈值输入框和三种状态配色按钮使用统一圆角控件", rounded, "");
             }
+
+            // H1：列表外的提前量（如 7 分钟）原值保留、下拉如实显示，改同页其他设置不写回。
+            int savedAdv = Settings.RemindAdvanceMinutes;
+            bool savedHotkey = Settings.HotkeyEnabled;
+            try
+            {
+                Settings.RemindAdvanceMinutes = 7;
+                using (var form = new SettingsForm(null, 2))
+                {
+                    ComboBox adv = Read<ComboBox>(form, "_cboAdv");
+                    bool truthy = adv.SelectedItem as string == "7 分钟" && adv.Items.Count == 8;
+                    Read<CheckBox>(form, "_cbHotkey").Checked = !savedHotkey;
+                    bool untouched = Settings.RemindAdvanceMinutes == 7;
+                    Read<CheckBox>(form, "_cbHotkey").Checked = savedHotkey;
+                    int plain = adv.Items.IndexOf("5 分钟");
+                    adv.SelectedIndex = plain;
+                    bool rechosen = plain >= 0 && Settings.RemindAdvanceMinutes == 5;
+                    check("H1 列表外提前量原值保留且如实显示，改其他设置不写回", truthy && untouched && rechosen,
+                        adv.SelectedItem as string);
+                }
+            }
+            finally
+            {
+                Settings.RemindAdvanceMinutes = savedAdv;
+                Settings.HotkeyEnabled = savedHotkey;
+                Settings.Save();
+            }
+
+            // H6：主题模式越界读入归一到 0（跟随系统），外观页单选不再全部落空。
+            int savedTheme = Settings.ThemeMode;
+            try
+            {
+                Settings.ApplyLine("ThemeMode", "2");
+                bool dark = Settings.ThemeMode == 2;
+                Settings.ApplyLine("ThemeMode", "9");
+                bool high = Settings.ThemeMode == 0;
+                Settings.ApplyLine("ThemeMode", "-1");
+                bool negative = Settings.ThemeMode == 0;
+                Settings.ApplyLine("ThemeMode", "5");
+                using (var look = new SettingsForm(null, 0))
+                    check("H6 主题模式越界读入回退跟随系统且单选如实选中",
+                        dark && high && negative && Read<RadioButton>(look, "_rbFollow").Checked,
+                        Settings.ThemeMode.ToString());
+            }
+            finally { Settings.ThemeMode = savedTheme; }
         }
 
         private static void HolidayHeaderLayout(Action<string, bool, string> check)
