@@ -91,6 +91,28 @@ namespace ChinaClock
                 for (int j = 0; j < i; j++) if (r.IntersectsWith(new Rectangle(pos[j], sizes[j]))) fits = false;
             }
             check("短屏展开、放大后分列显示，不遮挡下一卡", fits && pos[1].Y == pos[0].Y + 227, "");
+            // E3: 卡片宽超过工作区一半时，折行不得被钳回第一列的 x 上。
+            var half = new Rectangle(0, 0, 1000, 700);
+            var wide = new[] { new Size(600, 213), new Size(600, 179), new Size(600, 490) };
+            var spread = ClockForm.ArrangeColumn(new Point(400, 0), half, wide, 14);
+            bool disjoint = true;
+            for (int i = 0; i < wide.Length; i++)
+                for (int j = 0; j < i; j++)
+                    if (new Rectangle(spread[i], wide[i]).IntersectsWith(new Rectangle(spread[j], wide[j]))) disjoint = false;
+            check("E3 宽卡两侧都放不下时保持单列向下溢出，不与已放置的卡重叠",
+                disjoint && spread[0] == new Point(400, 0) && spread[1] == new Point(400, 227) &&
+                spread[2] == new Point(400, 420) && new Rectangle(spread[2], wide[2]).Bottom > half.Bottom,
+                string.Join(";", spread));
+            var midSizes = new[] { new Size(450, 213), new Size(450, 179), new Size(450, 490) };
+            var middle = ClockForm.ArrangeColumn(new Point(0, 0), half, midSizes, 14);
+            bool sideClean = true;
+            for (int i = 0; i < midSizes.Length; i++)
+                for (int j = 0; j < i; j++)
+                    if (new Rectangle(middle[i], midSizes[i]).IntersectsWith(new Rectangle(middle[j], midSizes[j]))) sideClean = false;
+            check("E3 右邻列放得下时仍折行，且不与第一列相交",
+                sideClean && middle[0] == new Point(0, 0) && middle[1] == new Point(0, 227) &&
+                middle[2] == new Point(464, 0) && half.Contains(new Rectangle(middle[2], midSizes[2])),
+                string.Join(";", middle));
             var original = new Rectangle(-900, 60, 360, 300);
             Size minimum = new Size(245, 215);
             int verified = 0;

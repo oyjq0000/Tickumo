@@ -204,9 +204,10 @@ namespace ChinaClock
             if (!AgendaStore.AllItems().Any(i => WidgetCountdown.Key(i) == target)) return;
             if (w.Enabled[1] && w.Target == target && !w.ImportantList)
             {
-                w.Enabled[1] = false;
+                // 与卡片菜单的「取消固定」一致：保留倒数日卡片，回到节日模式。
+                w.Previous = w.Target;
                 w.Target = "festival";
-                w.Previous = "";
+                w.ImportantList = false;
             }
             else
             {
