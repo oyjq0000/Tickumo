@@ -44,6 +44,8 @@ namespace ChinaClock
         private volatile bool _keepTopRunning;
         private IntPtr _keepTopHwnd;
         private int _topmostRepairPending;
+        // G1：本窗自己作为所有者的模态框打开期间 >0，暂停上面的 C6 自愈（见 RunOwnedModal）
+        private int _ownedModalPause;
 
         private volatile bool _nativeClockHidden; // Windows 已关闭时钟，原位置可能已被托盘图标占用
         private Rectangle _nativeRect;   // 系统时钟区域（物理像素）
@@ -245,8 +247,13 @@ namespace ChinaClock
             // "没反应"。v1 用 Control.Enabled 判断失效：那是 WinForms 内部缓存位，
             // 感知不到 Win32 层的外部禁用——必须查真实禁用位 IsWindowEnabled。
             // 非输入消息（WM_TIMER/WM_PAINT，时钟每秒重绘）仍会送达禁用窗，
-            // 借它们检测恢复，延迟最多约 1 秒
-            if (!IsWindowEnabled(Handle) && !IsDisposed && !Disposing)
+            // 借它们检测恢复，延迟最多约 1 秒。
+            // 例外（G1）：本窗自己作为所有者打开的模态框（RunOwnedModal 的两个调用点：
+            // 稍后提醒选择框、悬浮窗失败提示框）打开期间 _ownedModalPause > 0，跳过自愈——
+            // 模态机制此刻禁用本窗是刻意的，自愈会把对话框变成假模态（时钟仍可点开
+            // 月历/菜单，对话框被压到下面）。对话框关闭后 WinForms 会恢复本窗启用位，
+            // 暂停计数同时归零，外部禁用照常在约 1 秒内自愈。
+            if (_ownedModalPause == 0 && !IsWindowEnabled(Handle) && !IsDisposed && !Disposing)
             {
                 EnableWindow(Handle, true);
             }
@@ -444,7 +451,9 @@ namespace ChinaClock
             }
 
             if (!Visible) Show();
-            if (!IsWindowEnabled(hwnd)) EnableWindow(hwnd, true);
+            // G1：与 WndProc 的 C6 自愈同步暂停，否则本窗自己的模态框一激活
+            // （前台切换 WinEvent）就会被这里重新启用，模态性仍旧失效。
+            if (_ownedModalPause == 0 && !IsWindowEnabled(hwnd)) EnableWindow(hwnd, true);
             if (!IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             // Show() 的 VisibleChanged 可能早于原生窗口可见，此时 RefreshClock 会提前返回。
             // 两条显示路径都结束后再检查计时器，避免停在全屏前的时间，也不打断正常节拍。
@@ -614,6 +623,16 @@ namespace ChinaClock
             ShowReminder(title, ReminderSchedule.Summary(batch), true);
         }
 
+        // G1：以本窗为所有者的模态框打开期间暂停 C6 自愈，保住对话框的真模态性
+        //（见 WndProc 例外说明）。计数器允许嵌套（模态框开着时再弹一层）；finally
+        // 保证异常路径一定复位，暂停结束后外部禁用照常自愈。
+        private TResult RunOwnedModal<TResult>(Func<TResult> show)
+        {
+            Interlocked.Increment(ref _ownedModalPause);
+            try { return show(); }
+            finally { Interlocked.Decrement(ref _ownedModalPause); }
+        }
+
         private void SnoozeReminder()
         {
             if (_choosingReminder || _recentNotices.Count == 0) return;
@@ -625,7 +644,7 @@ namespace ChinaClock
                 {
                     using (var dialog = new ReminderChoiceDialog(choices))
                     {
-                        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                        if (RunOwnedModal(() => dialog.ShowDialog(this)) != DialogResult.OK) return;
                         choices = dialog.Choices;
                     }
                 }
@@ -1739,8 +1758,8 @@ namespace ChinaClock
             string module = companion ? "桌面伙伴" : "订阅额度";
             try
             {
-                MessageBox.Show(this, module + "初始化失败，已自动停用该模块。\n日历与时钟会继续正常运行；请检查自定义资源或额度来源后重新开启。",
-                    Brand.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                RunOwnedModal(() => MessageBox.Show(this, module + "初始化失败，已自动停用该模块。\n日历与时钟会继续正常运行；请检查自定义资源或额度来源后重新开启。",
+                    Brand.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning));
             }
             catch { }
         }

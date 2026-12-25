@@ -22,6 +22,15 @@ internal static class ClockResumeTest
     private static extern bool GetCaretPos(out Point point);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    private static extern bool EnableWindow(IntPtr hwnd, bool enable);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string className, string windowName);
+
+    private const int GW_OWNER = 4;
+    private const int WM_CLOSE = 0x0010;
 
     private static int Main(string[] args)
     {
@@ -42,8 +51,10 @@ internal static class ClockResumeTest
             if (args.Length > 1 && args[1] == "--widget-menu") { CheckWidgetMenu(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--resize") { CheckWidgetResizing(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--about") { CheckUpdateDialog(app, data); return 0; }
+            if (args.Length > 1 && args[1] == "--owned-modal") { CheckOwnedModal(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--toolbar") { CheckToolbar(app, data); return 0; }
             Check(app);
+            CheckOwnedModal(app, data);
             CheckAgendaFocus(app);
             CheckFirstRun(app, data);
             CheckQuotaDemo(app);
@@ -139,6 +150,129 @@ internal static class ClockResumeTest
                 Console.WriteLine("PASS hidden native clock releases tray slot and resumes after restore.");
             }
             CheckClockMenu(app, clock);
+        }
+    }
+
+    // G1: while the clock itself owns a modal dialog (reminder choice, overlay
+    // failure box) the C6 self-heal must pause so the clock stays disabled and the
+    // dialog is truly modal; after both close, an external disable must still
+    // self-heal within about a second.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckOwnedModal(Assembly app, string data)
+    {
+        File.WriteAllText(Path.Combine(data, "settings.ini"),
+            "AutoFetchHolidays=False\r\nHotkeyEnabled=False\r\nShowSeconds=True\r\nCustomTimeFormat=HH:mm:ss\r\n");
+        const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = app.GetType("ChinaClock.ClockForm", true);
+        var noticeType = app.GetType("ChinaClock.ReminderNotice", true);
+        using (var clock = (Form)Activator.CreateInstance(type, false, -1, false, false, false, false, false, false, false))
+        {
+            clock.Show();
+            Application.DoEvents();
+            if (!IsWindowEnabled(clock.Handle))
+                throw new Exception("Clock should start enabled.");
+
+            // Two pending notices make SnoozeReminder open its owned choice dialog.
+            var notices = (System.Collections.IList)type.GetField("_recentNotices", f).GetValue(clock);
+            for (int i = 0; i < 2; i++)
+            {
+                var notice = Activator.CreateInstance(noticeType);
+                noticeType.GetField("Id", f).SetValue(notice, "g1-" + i);
+                noticeType.GetField("Title", f).SetValue(notice, "提醒 G1-" + i);
+                noticeType.GetField("Text", f).SetValue(notice, "regression");
+                noticeType.GetField("Time", f).SetValue(notice, "10:0" + i);
+                notices.Add(notice);
+            }
+
+            Exception failure = null;
+            Form dialog = null;
+            var watch = Stopwatch.StartNew();
+            using (var timer = new System.Windows.Forms.Timer { Interval = 100 })
+            {
+                timer.Tick += delegate
+                {
+                    try
+                    {
+                        if (dialog == null)
+                        {
+                            Form[] owned = clock.OwnedForms;
+                            if (owned.Length > 0)
+                            {
+                                dialog = owned[0];
+                                if (dialog.GetType().Name != "ReminderChoiceDialog")
+                                    throw new Exception("Unexpected owned dialog: " + dialog.GetType().Name);
+                            }
+                            return;
+                        }
+                        if (!dialog.Modal)
+                            throw new Exception("Reminder choice dialog is not modal.");
+                        if (IsWindowEnabled(clock.Handle))
+                            throw new Exception("Clock must stay disabled while its own dialog is open.");
+                        if (watch.ElapsedMilliseconds < 1800) return;
+                    }
+                    catch (Exception ex) { failure = ex; }
+                    timer.Stop();
+                    if (dialog != null) dialog.Close();
+                };
+                timer.Start();
+                type.GetMethod("SnoozeReminder", f).Invoke(clock, null);
+            }
+            if (failure != null) throw failure;
+            if (dialog == null || !dialog.IsDisposed)
+                throw new Exception("The owned reminder dialog never closed.");
+
+            var resumed = Stopwatch.StartNew();
+            while (!IsWindowEnabled(clock.Handle) && resumed.ElapsedMilliseconds < 1500)
+            {
+                Application.DoEvents();
+                Thread.Sleep(20);
+            }
+            if (!IsWindowEnabled(clock.Handle))
+                throw new Exception("Clock should be enabled again after its dialog closed.");
+
+            // Same pause contract for the owned failure MessageBox. On this private
+            // desktop the only window of the native dialog class is that message box.
+            Exception boxFailure = null;
+            IntPtr box = IntPtr.Zero;
+            var boxWatch = Stopwatch.StartNew();
+            using (var timer = new System.Windows.Forms.Timer { Interval = 100 })
+            {
+                timer.Tick += delegate
+                {
+                    try
+                    {
+                        if (box == IntPtr.Zero)
+                        {
+                            box = FindWindow("#32770", null);
+                            if (box != IntPtr.Zero && GetWindow(box, GW_OWNER) != clock.Handle)
+                                throw new Exception("Failure message box is not owned by the clock.");
+                            return;
+                        }
+                        if (IsWindowEnabled(clock.Handle))
+                            throw new Exception("Clock must stay disabled while its owned message box is open.");
+                        if (boxWatch.ElapsedMilliseconds < 1800) return;
+                    }
+                    catch (Exception ex) { boxFailure = ex; }
+                    timer.Stop();
+                    if (box != IntPtr.Zero) SendMessage(box, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                };
+                timer.Start();
+                type.GetMethod("NotifyOverlayFailure", f).Invoke(clock, new object[] { true });
+            }
+            if (boxFailure != null) throw boxFailure;
+            if (box == IntPtr.Zero) throw new Exception("Failure message box never appeared.");
+
+            // With both owned dialogs gone the self-heal must be active again.
+            EnableWindow(clock.Handle, false);
+            var recover = Stopwatch.StartNew();
+            while (!IsWindowEnabled(clock.Handle) && recover.ElapsedMilliseconds < 3500)
+            {
+                Application.DoEvents();
+                Thread.Sleep(20);
+            }
+            if (!IsWindowEnabled(clock.Handle))
+                throw new Exception("External disable did not self-heal after the owned dialogs closed.");
+            Console.WriteLine("PASS owned modal dialogs pause the C6 self-heal and external disable still recovers.");
         }
     }
 
