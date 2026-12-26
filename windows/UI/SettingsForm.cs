@@ -629,7 +629,7 @@ namespace ChinaClock
             Panel pn = new Panel();
             pn.BackColor = P.Back;
             pn.Size = new Size(Scale(318), Scale(30));
-            string[] swatches = { Settings.DefaultAccent, "#4472C4", "#C94F4F", "#2E8B57", "#7A5FB5", "#0F8A8A" };
+            string[] swatches = { Settings.DefaultAccent, "#D97941", "#4472C4", "#C94F4F", "#2E8B57", "#7A5FB5", "#0F8A8A" };
             _swatchHtml = swatches;
             _swatchBtns = new Button[swatches.Length];
             for (int i = 0; i < swatches.Length; i++)
@@ -651,7 +651,7 @@ namespace ChinaClock
             RoundButton custom = new RoundButton();
             custom.Text = "自定义…";
             custom.Size = new Size(Scale(76), Scale(28));
-            custom.Location = new Point(6 * Scale(34) + Scale(2), Scale(1));
+            custom.Location = new Point(swatches.Length * Scale(34) + Scale(2), Scale(1));
             custom.Primary = false;
             custom.Accent = P.Accent;
             custom.TextC = P.Sub;
