@@ -11,6 +11,9 @@ namespace ChinaClock
     internal interface ICalendarSyncAdapter
     {
         Dictionary<string, CalendarSyncEntry> Read();
+        // null when every resource was readable; otherwise a short status line
+        // naming the resources the last Read had to keep as protected placeholders.
+        string ReadNotice { get; }
         Action PrepareCreate(string id, string line);
         Action PrepareUpdate(string id, string line);
         void Delete(string id);
@@ -23,6 +26,7 @@ namespace ChinaClock
         public DateTime? StartUtc;
         public bool CanUpdate;
         public bool CanDelete;
+        public bool Unreadable; // 远端资源本轮无法解析：失败即关闭的占位，不可写不可删
     }
 
     internal sealed class CalendarDeleteGuardException : InvalidOperationException
@@ -61,7 +65,7 @@ namespace ChinaClock
                 CalendarSyncEntry old;
                 input.Add(new CalendarReconciler.RemoteEvent {
                     Id = row.Key, Line = row.Value.Line, PreventUpdate = !row.Value.CanUpdate,
-                    PreventDelete = !row.Value.CanDelete,
+                    PreventDelete = !row.Value.CanDelete, Unreadable = row.Value.Unreadable,
                     RevisionChanged = previous.TryGetValue(row.Key, out old) && old.Revision != row.Value.Revision
                 });
             }
@@ -172,8 +176,13 @@ namespace ChinaClock
                 return context.Length != 0 && AgendaReminderTimes.Publish(agenda,
                     AgendaReminderSource.CalDav(binding, statePath), context, starts);
             }, out localChanged);
-            return "已同步，上载 " + uploaded + " 条，更新 " + (touched.Count - uploaded) + " 条，导入 "
+            string message = "已同步，上载 " + uploaded + " 条，更新 " + (touched.Count - uploaded) + " 条，导入 "
                 + plan.AddLocal.Count + " 条，删除 " + plan.DeleteIds.Count + " 条远端日程。";
+            if (plan.HeldLocalDeletes > 0)
+                message += " " + plan.HeldLocalDeletes + " 条本地删除未同步，已保留，请核对。";
+            string notice = adapter.ReadNotice;
+            if (!string.IsNullOrEmpty(notice)) message += " " + notice;
+            return message;
         }
 
         private static bool Matches(Dictionary<string, CalendarSyncEntry> first, Dictionary<string, CalendarSyncEntry> second)

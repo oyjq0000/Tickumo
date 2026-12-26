@@ -25,7 +25,7 @@
 
 支持 Windows 10 / 11，需要 .NET Framework 4.8，无需管理员权限。
 
-1. 下载 `tickumo-windows-v*.zip`，解压后双击 `TaskbarChinaClock.exe`。首次启动时「开机自启」默认勾选，可取消后再点「开始使用」。
+1. 下载 `tickumo-windows-v*.zip`，解压后双击 `TaskbarChinaClock.exe`。首次启动时「开机自启（推荐）」默认勾选，可取消后再点「开始使用」。
 2. 左键点击任务栏时钟或按 `Ctrl+Alt+C` 打开月历。点击日期可查看详情、添加日程。
 3. 右键点击时钟可新建日程或打开设置。选择「退出刻豆」会移除刻豆表盘，保留 Windows 的时钟设置。
 

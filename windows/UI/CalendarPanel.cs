@@ -380,6 +380,7 @@ namespace ChinaClock
                     return;
                 default: return;
             }
+            if (_pickMode != 0) return; // 年月选择器打开时方向键不动背后的选中日期（Esc 逐级收起不变）
             DateTime t = _selected.AddDays(dx + dy * 7);
             if (t.Year < 1901 || t.Year > 2100) return;
             _selected = t;
@@ -488,11 +489,8 @@ namespace ChinaClock
             if (_pickMode == 3)
             {
                 // 列表：点条目跳转那天；点空白收起
-                Rectangle a = PickArea();
-                int row = (p.Y - a.Y - Scale(6)) / Scale(26);
-                int idx = row + _listScroll;
-                if (row >= 0 && idx >= 0 && idx < _listItems.Count &&
-                    p.X >= a.X && p.X <= a.Right && a.Y + Scale(6) + row * Scale(26) + Scale(26) <= a.Bottom + Scale(26))
+                int idx = ListRowAt(p);
+                if (idx >= 0)
                 {
                     DateTime d = _listItems[idx].Date;
                     StopAnim();
@@ -834,6 +832,18 @@ namespace ChinaClock
             Cursor = Cursors.Default;
         }
 
+        // 列表行命中：与 DrawAgendaList 的绘制一致，整行落在列表区域内才算可点/可悬停；
+        // 最后一个可见行下方的缝隙与工具栏空隙不再命中没显示出来的条目。
+        private int ListRowAt(Point p)
+        {
+            Rectangle a = PickArea();
+            int row = (p.Y - a.Y - Scale(6)) / Scale(26);
+            int idx = row + _listScroll;
+            if (row < 0 || idx < 0 || idx >= _listItems.Count) return -1;
+            if (p.X < a.X || p.X > a.Right) return -1;
+            return a.Y + Scale(6) + (row + 1) * Scale(26) <= a.Bottom ? idx : -1;
+        }
+
         // 按钮 / 选择器格子 / 列表行 的悬停命中（驱动手型光标与高亮）；日格悬停走 _hotDate（HitDayCell）
         private int HitHot(Point p)
         {
@@ -842,12 +852,8 @@ namespace ChinaClock
             if (TodayButtonAt(p)) return 9;
             if (_pickMode == 3)
             {
-                Rectangle a = PickArea();
-                int row = (p.Y - a.Y - Scale(6)) / Scale(26);
-                int idx = row + _listScroll;
-                if (row >= 0 && idx >= 0 && idx < _listItems.Count && p.X >= a.X && p.X <= a.Right)
-                    return 200 + idx;
-                return -1;
+                int idx = ListRowAt(p);
+                return idx >= 0 ? 200 + idx : -1;
             }
             if (_pickMode == 0)
             {

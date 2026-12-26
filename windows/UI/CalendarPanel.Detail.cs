@@ -112,7 +112,9 @@ namespace ChinaClock
             int y = body.Top + inset, buttonH = Scale(tight ? 26 : 28);
             var items = AgendaView.Day(day);
             int next = AgendaView.NextIndex(items, now);
-            bool editable = items.Any(it => it.SourceLine != null);
+            // 按钮文案与编辑框实际预填一致：ForEditable 排除重复/农历/跨天/倒数/提前提醒，
+            // 只有这类条目的一天打开是空编辑框，应显示「＋ 添加」而不是「编辑」。
+            bool editable = AgendaStore.ForEditable(day).Count > 0;
             _btnCardEdit = new Rectangle(right - Scale(64), y, Scale(64), buttonH);
             using (var b = new SolidBrush(_cardHot == 4 ? _cHover : _cSelBg))
                 FillRounded(g, b, _btnCardEdit, Scale(7));

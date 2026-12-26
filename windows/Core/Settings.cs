@@ -303,7 +303,10 @@ namespace ChinaClock
                     CalendarFontSize = calendarFontSize >= 0 && calendarFontSize <= MaxCalendarFontSize ? calendarFontSize : 0;
                     break;
                 case "ShowLocalClock": ShowLocalClock = GetBool(v, ShowLocalClock); break;
-                case "ThemeMode": ThemeMode = GetInt(v, ThemeMode); break;
+                case "ThemeMode":
+                    int theme = GetInt(v, ThemeMode);
+                    ThemeMode = theme >= 0 && theme <= 2 ? theme : 0; // 越界回退「跟随系统」，与 PanelPalette 一致
+                    break;
                 case "Accent": if (v.Length > 0) Accent = v; break;
                 case "AutoFetchHolidays": AutoFetchHolidays = GetBool(v, AutoFetchHolidays); break;
                 case "HolidaysFetchedAt": HolidaysFetchedAt = v; break;

@@ -120,6 +120,8 @@ namespace ChinaClock
             FailureIsolationTests(check);
             ConfigurationLifecycleTests(check);
             OverlayLifecycleTests(check);
+            OverlayClickRegionTests(check);
+            OverlayTopmostRepairTests(check);
             HttpSecurityTests(check);
             CompanionAnimations(check);
             SettingsReloadTests(check);
@@ -579,6 +581,43 @@ namespace ChinaClock
                 Settings.MainTzFollowSystem = oldFollowSystem;
                 MainClock.ResetForTest();
             }
+            // F2 回归：不带时区的重置时间按主时区墙钟理解，而不是系统时区；带 Z 的保持原行为。
+            string oldResetZone = Settings.MainTzId;
+            bool oldResetFollow = Settings.MainTzFollowSystem;
+            try
+            {
+                // 系统时区与候选主时区同偏移时换另一个固定偏移时区，保证口径确实来自主时区。
+                string resetZone = "China Standard Time";
+                try
+                {
+                    TimeZoneInfo candidate = TimeZoneInfo.FindSystemTimeZoneById(resetZone);
+                    if (candidate.GetUtcOffset(DateTime.UtcNow) == TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow))
+                        resetZone = "India Standard Time";
+                }
+                catch { }
+                Settings.MainTzFollowSystem = false;
+                Settings.MainTzId = resetZone;
+                MainClock.ResetForTest();
+                string wallJson = "{\"limits\":[{\"detail\":{\"limit\":\"100\",\"remaining\":25,\"resetTime\":\"2027-01-10T08:00:00\"}}]}";
+                QuotaSnapshot[] wall = CcSwitchQuotaSource.ParseKimi(kimi, wallJson, utc);
+                DateTime expectedWallUtc = resetZone == "China Standard Time"
+                    ? new DateTime(2027, 1, 10, 0, 0, 0, DateTimeKind.Utc)
+                    : new DateTime(2027, 1, 10, 2, 30, 0, DateTimeKind.Utc);
+                check("不带时区的重置时间按主时区墙钟换算且与界面展示一致",
+                    wall.Length == 1 && wall[0].ResetAtUtc == expectedWallUtc
+                    && wall[0].ResetTimeText(utc) == "2027/01/10 08:00 重置",
+                    resetZone + " -> " + wall[0].ResetAtUtc.ToString("O", CultureInfo.InvariantCulture));
+                QuotaSnapshot[] zulu = CcSwitchQuotaSource.ParseKimi(kimi,
+                    wallJson.Replace("resetTime\":\"2027-01-10T08:00:00", "resetTime\":\"2027-01-10T08:00:00Z"), utc);
+                check("带 Z 的重置时间仍按 UTC 直读",
+                    zulu.Length == 1 && zulu[0].ResetAtUtc == new DateTime(2027, 1, 10, 8, 0, 0, DateTimeKind.Utc), "");
+            }
+            finally
+            {
+                Settings.MainTzId = oldResetZone;
+                Settings.MainTzFollowSystem = oldResetFollow;
+                MainClock.ResetForTest();
+            }
             QuotaSnapshot[] invalidKimi = CcSwitchQuotaSource.ParseKimi(kimi,
                 kimiJson.Replace("\"remaining\":25", "\"remaining\":\"unknown\"")
                     .Replace("2027-01-10T00:00:00.611831Z", "not-a-time"), utc);
@@ -993,6 +1032,106 @@ namespace ChinaClock
                 typeof(QuotaService).GetField("Changed", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(service) == null, "");
             service.Dispose();
         }
+
+        // F1 回归：伙伴与额度同开时，单击人物只触发互动，单击能量条只切换额度面板。
+        private static void OverlayClickRegionTests(Action<string, bool, string> check)
+        {
+            using (var demo = new QuotaService(true))
+            using (var combined = new DesktopOverlayForm(DesktopOverlayLayout.Combined, demo))
+            {
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                Type overlay = typeof(DesktopOverlayForm);
+                var playback = (CompanionPlayback)overlay.GetField("_playback", flags).GetValue(combined);
+                // 不显示窗口：点击路由只依赖两个区域矩形，按收起布局的绘制坐标直接注入。
+                overlay.GetField("_avatarRect", flags).SetValue(combined, new Rectangle(4, 6, 122, 202));
+                overlay.GetField("_summaryRect", flags).SetValue(combined, new Rectangle(122, 38, 160, 130));
+                MethodInfo mouseUp = overlay.GetMethod("OnMouseUp", flags);
+                MethodInfo resolve = overlay.GetMethod("ResolvePendingClick", flags);
+
+                mouseUp.Invoke(combined, new object[] { new System.Windows.Forms.MouseEventArgs(System.Windows.Forms.MouseButtons.Left, 1, 160, 60, 0) });
+                bool barPending = (bool)overlay.GetField("_togglePending", flags).GetValue(combined)
+                    && !(bool)overlay.GetField("_pendingAvatarClick", flags).GetValue(combined);
+                resolve.Invoke(combined, null);
+                bool expanded = (bool)overlay.GetField("_expanded", flags).GetValue(combined);
+                check("单击能量条只展开额度面板且不触发人物互动",
+                    barPending && expanded && playback.Action == CompanionAction.Idle, playback.Action.ToString());
+
+                // 头部阈值是头像矩形顶部起 42% 高度；身体单击走互动池并保持面板展开。
+                mouseUp.Invoke(combined, new object[] { new System.Windows.Forms.MouseEventArgs(System.Windows.Forms.MouseButtons.Left, 1, 60, 100, 0) });
+                bool avatarPending = (bool)overlay.GetField("_togglePending", flags).GetValue(combined)
+                    && (bool)overlay.GetField("_pendingAvatarClick", flags).GetValue(combined)
+                    && !(bool)overlay.GetField("_pendingHeadClick", flags).GetValue(combined);
+                resolve.Invoke(combined, null);
+                check("单击人物身体只播放互动且不收起已展开的额度面板",
+                    avatarPending && playback.Action == CompanionAction.Happy && expanded
+                    && (bool)overlay.GetField("_expanded", flags).GetValue(combined), playback.Action.ToString());
+
+                // 身体单击留下了"上一次头像点击"时间戳，清掉它以模拟真实间隔之后的另一次单击。
+                overlay.GetField("_lastAvatarClickUtc", flags).SetValue(combined, DateTime.MinValue);
+                for (int i = 0; playback.IsPlayingOnce && i < 64; i++) playback.Advance(playback.NextAtUtcTicks);
+                mouseUp.Invoke(combined, new object[] { new System.Windows.Forms.MouseEventArgs(System.Windows.Forms.MouseButtons.Left, 1, 65, 30, 0) });
+                resolve.Invoke(combined, null);
+                check("单击头部摸头且同样不切换额度面板展开状态",
+                    playback.Action == CompanionAction.Pet
+                    && (bool)overlay.GetField("_expanded", flags).GetValue(combined), playback.Action.ToString());
+            }
+        }
+
+        // F3 回归：外来置顶窗口盖住悬浮窗后，节拍自愈应把悬浮窗抬回上层。
+        private static void OverlayTopmostRepairTests(Action<string, bool, string> check)
+        {
+            using (var demo = new QuotaService(true))
+            using (var overlay = new DesktopOverlayForm(DesktopOverlayLayout.QuotaOnly, demo))
+            {
+                overlay.Show(); // NOACTIVATE 分层窗口，测试结束立即隐藏。
+                IntPtr blocker = CreateTopmostTestWindow(new Rectangle(
+                    overlay.Left + 8, overlay.Top + 8, Math.Min(96, overlay.Width), Math.Min(64, overlay.Height)));
+                try
+                {
+                    bool covered = ZOrderContainsWindowAbove(overlay.Handle, blocker);
+                    typeof(DesktopOverlayForm).GetMethod("Tick", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .Invoke(overlay, null);
+                    bool repaired = !ZOrderContainsWindowAbove(overlay.Handle, blocker);
+                    check("外来置顶窗口盖住悬浮窗时节拍自愈恢复层级顺序", covered && repaired, covered + "/" + repaired);
+                }
+                finally
+                {
+                    if (blocker != IntPtr.Zero) DestroyWindow(blocker);
+                    overlay.Hide();
+                }
+            }
+        }
+
+        // 原生素窗模拟其他应用的置顶窗口。本进程的 WinForms 窗口（时钟、月历面板、桌面
+        // 组件）在自愈检查里被视作自己人、不会触发抬升，因此这里的假窗口不能经过
+        // WinForms 创建，否则它自己就会挡住自愈路径。
+        private static IntPtr CreateTopmostTestWindow(Rectangle bounds)
+        {
+            const int WS_POPUP = unchecked((int)0x80000000), WS_VISIBLE = 0x10000000;
+            const int WS_EX_TOPMOST = 0x8, WS_EX_NOACTIVATE = 0x08000000;
+            return CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, "STATIC", "",
+                WS_POPUP | WS_VISIBLE, bounds.X, bounds.Y, bounds.Width, bounds.Height,
+                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        private static bool ZOrderContainsWindowAbove(IntPtr hwnd, IntPtr target)
+        {
+            const int GW_HWNDPREV = 3;
+            for (int count = 0; count < 256; count++)
+            {
+                IntPtr above = GetWindow(hwnd, GW_HWNDPREV);
+                if (above == IntPtr.Zero) return false;
+                if (above == target) return true;
+                hwnd = above;
+            }
+            return false;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr CreateWindowExW(int exStyle, string className, string windowName, int style,
+            int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+        [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h, int relation);
 
         private static void SettingsReloadTests(Action<string, bool, string> check)
         {

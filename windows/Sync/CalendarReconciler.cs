@@ -15,6 +15,7 @@ namespace ChinaClock
             public bool RevisionChanged;
             public bool PreventUpdate;
             public bool PreventDelete;
+            public bool Unreadable; // 资源无法解析：失败即关闭，按受保护占位保留
         }
 
         // 对账计划。执行顺序（引擎职责）：CreateLines 远端新建（幂等键）→
@@ -32,6 +33,7 @@ namespace ChinaClock
             public bool GuardTripped;   // ⑩ 误删守卫：拒绝执行本轮
             public int Imported;        // ⑦ 远端导入条数（状态文本）
             public int Uploaded;        // ⑧ 新建上传条数
+            public int HeldLocalDeletes; // ⑤' 删除仅因同轮新增暂缓：远端保留、行重新导回（状态文本提示）
             public int DeletedCount { get { return DeleteIds.Count; } }
         }
 
@@ -99,6 +101,13 @@ namespace ChinaClock
                     string id = kv.Key, sv = kv.Value;
                     RemoteEvent entry;
                     bool remoteExists = remoteById.TryGetValue(id, out entry);
+                    if (remoteExists && entry.Unreadable)
+                    {
+                        // 资源本轮无法解析：失败即关闭。状态与本地行原样保留，不导入也不删除，
+                        // 绝不因读不出来而当作已删除；删除传播推迟到资源恢复可读之后。
+                        plan.NewState[id] = sv;
+                        continue;
+                    }
                     string rv = entry.Line;
                     if (!remoteExists)
                     {
@@ -157,6 +166,10 @@ namespace ChinaClock
                                 // represent all remote properties. Retain both versions.
                                 plan.NewState[id] = rv;
                                 if (known.Add(rv)) plan.AddLocal.Add(rv);
+                                // ⑤'：删除传播仅被同轮无关新增拦下时，明确计数提示，
+                                // 不扩大远端删除，也不收紧改名判定。
+                                if (localHasNewRows && !entry.RevisionChanged && !entry.PreventDelete && !ambiguous)
+                                    plan.HeldLocalDeletes++;
                             }
                         }
                     }

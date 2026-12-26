@@ -26,15 +26,9 @@ $si.RedirectStandardError = $true
 $si.StandardOutputEncoding = [Text.Encoding]::UTF8
 $p = [System.Diagnostics.Process]::Start($si)
 
-# 异步收 stdout（同步 ReadLine 在"通知不回包"场景无法带超时）
-$script:lines = New-Object System.Collections.Queue
-$onOut = {
-  if ($EventArgs.Data -ne $null) { $global:lines.Enqueue($EventArgs.Data) }
-}
-$global:lines = $script:lines
-$eventName = "tickumo-stdout-$($p.Id)"
-Register-ObjectEvent -InputObject $p -SourceIdentifier $eventName -EventName OutputDataReceived -Action $onOut | Out-Null
-$p.BeginOutputReadLine()
+# 顺序读 stdout：同一时刻只挂一个 ReadLineAsync，带超时等它的结果，读完再挂下一个。
+# 不能用 OutputDataReceived 事件加队列：事件由线程池并发投递，同一帧的多行响应会乱序到达。
+$script:pending = $p.StandardOutput.ReadLineAsync()
 
 function Send-Raw([string]$s) {
   $b = [Text.Encoding]::UTF8.GetBytes($s + "`n")
@@ -43,12 +37,10 @@ function Send-Raw([string]$s) {
 }
 
 function Wait-Line([int]$ms = 8000) {
-  $deadline = [DateTime]::UtcNow.AddMilliseconds($ms)
-  while ([DateTime]::UtcNow -lt $deadline) {
-    if ($script:lines.Count -gt 0) { return [string]$script:lines.Dequeue() }
-    Start-Sleep -Milliseconds 40
-  }
-  throw '等待 bridge 响应超时'
+  if (-not $script:pending.Wait($ms)) { throw '等待 bridge 响应超时' }
+  $line = $script:pending.Result
+  $script:pending = $p.StandardOutput.ReadLineAsync()
+  return $line
 }
 
 $script:pass = 0; $script:fail = 0
@@ -296,18 +288,52 @@ $add = Test-Tool 'agenda_add' @{ date = '2027-01-11'; text = $badTitle }
 $update = Test-Tool 'agenda_update' @{ ref = $row; text = $badTitle }
 Check 'MCP 拒绝改写无 BOM 的 UTF-16 文件及含空字符的标题' ($unchanged -and $add.isError -and $update.isError -and (Get-AgendaBytes) -ceq $before) ''
 
+# ---- C1/C2 regression: lunar window out of supported range, whitespace-only query ----
+[IO.File]::WriteAllLines($agendaPath, [string[]]@('# Fixture', 'lunar 08-15|MidAutumn'), $reviewUtf8)
+$reply = Test-Tool 'agenda_list' @{ from = '1890-01-01'; to = '1890-01-31' }
+Check 'C1 lunar agenda in a window before 1901 answers without error' (-not $reply.isError) ($reply.content[0].text)
+$reply = Test-Tool 'agenda_list' @{ from = '2101-06-01' }
+Check 'C1 lunar agenda in a window after 2101 answers without error' (-not $reply.isError) ($reply.content[0].text)
+$reply = Test-Tool 'agenda_list' @{ from = '2026-09-20'; to = '2026-09-30' }
+Check 'C1 lunar agenda still expands inside the supported range' (-not $reply.isError -and $reply.content[0].text.Contains('MidAutumn')) ($reply.content[0].text)
+$reply = Test-Tool 'agenda_search' @{ query = '   ' }
+Check 'C2 whitespace-only query is rejected as a parameter error' ($reply.isError) ($reply.content[0].text)
+$reply = Test-Tool 'agenda_search' @{ query = 'MidAutumn' }
+Check 'C2 normal query still matches' (-not $reply.isError -and $reply.content[0].text.Contains('MidAutumn')) ($reply.content[0].text)
+
 Send-Raw ('x' * (1024 * 1024 + 1))
 $oversize = ConvertFrom-Json -InputObject (Wait-Line)
 Send-Raw '{"jsonrpc":"2.0","id":900,"method":"ping"}'
 $ping = ConvertFrom-Json -InputObject (Wait-Line)
 Check '拒绝超长输入后继续服务下一帧' ($oversize.error.code -eq -32700 -and $oversize.error.message.Contains('1 MiB') -and $ping.id -eq 900) ''
 
+# ---- C3 regression: batch array (protocol 2025-03-26) and non-object frames ----
+Send-Raw '[{"jsonrpc":"2.0","id":800,"method":"ping"},{"jsonrpc":"2.0","id":801,"method":"ping"}]'
+$b1 = Wait-Line; $b2 = Wait-Line
+Check 'batch of two requests answers each in order' ($b1 -match '"id":800' -and $b2 -match '"id":801') ($b1 + ' | ' + $b2)
+
+Send-Raw '[{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":802,"method":"ping"}]'
+$b1 = Wait-Line
+Check 'batch notification stays silent and next response follows' ($b1 -match '"id":802') $b1
+
+Send-Raw '[1,"x",{"jsonrpc":"2.0","id":803,"method":"ping"}]'
+$b1 = Wait-Line; $b2 = Wait-Line; $b3 = Wait-Line
+Check 'batch invalid elements each get -32600, valid one answered' ($b1.Contains('-32600') -and $b2.Contains('-32600') -and $b3 -match '"id":803') ($b1 + ' | ' + $b2 + ' | ' + $b3)
+
+Send-Raw '42'
+Send-Raw '{"jsonrpc":"2.0","id":804,"method":"ping"}'
+$b1 = Wait-Line; $b2 = Wait-Line
+Check 'valid JSON that is not object or array gets -32600' ($b1.Contains('-32600') -and $b1.Contains('"id":null') -and $b2 -match '"id":804') ($b1 + ' | ' + $b2)
+
+Send-Raw '[{"jsonrpc":"2.0","id":805,"method":"ping"}]'
+$b1 = Wait-Line
+Check 'single-element batch behaves like a single request' ($b1 -match '"id":805') $b1
+
 # ---- 6. EOF：关 stdin → 进程退出码 0 ----
 $p.StandardInput.Close()
 $p.WaitForExit(5000) | Out-Null
 Check 'EOF 正常退出 ExitCode=0' ($p.HasExited -and $p.ExitCode -eq 0) ('ExitCode=' + $p.ExitCode)
 
-Unregister-Event -SourceIdentifier $eventName -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 
 Write-Output ('RESULT: ' + ($(if ($script:fail -eq 0) { 'ALL PASS' } else { "$($script:fail) FAILED" })) + " ($($script:pass) checks)")

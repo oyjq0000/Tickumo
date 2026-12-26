@@ -7,7 +7,8 @@
 //   Reload——全程无 IPC，Windows/macOS 语义一致（macOS 数据目录 ~/Library/Application Support/ChinaClock）。
 //
 // 协议实现为 MCP 最小子集：initialize / notifications/*（忽略）/ tools/list / tools/call / ping，
-// JSON-RPC 2.0，按行分帧（\n），UTF-8 无 BOM。未知方法回 -32601，坏帧回 -32700 后继续服务。
+// JSON-RPC 2.0，按行分帧（\n），UTF-8 无 BOM。未知方法回 -32601，坏帧回 -32700 后继续服务；
+// 2025-03-26 批量数组逐条回包，非对象/数组的合法 JSON 回 -32600（ResponsesFor）。
 // 工具入参一律结构化（yyyy-MM-dd / HH:mm），不接受自然语言日期——解析交给调用方 AI。
 //
 // 使用 scripts/build.ps1 编译主程序、共用代码和 Bridge。
@@ -58,57 +59,81 @@ internal static class Program
             if (line.Length == 0) continue;
 
             object msg = Json.Parse(line);
-            var d = Json.Obj(msg);
-            bool hasId = d != null && d.ContainsKey("id");
-            object id = hasId ? d["id"] : null;
-            if (d == null)
-            {
-                if (line.Length > 0) Send(stdout, ErrResp(null, -32700, "Parse error: 不是合法的 JSON"));
-                continue;
-            }
-
-            string method = Json.Str(d, "method");
-            if (method == null) { if (hasId) Send(stdout, ErrResp(id, -32600, "Invalid Request: 缺少 method")); continue; }
-
-            // 通知（无 id）不回包；未知通知静默忽略（协议要求向前兼容）
-            if (!hasId) continue;
-
-            var p = Json.Obj(Json.Val(d, "params"));
-            switch (method)
-            {
-                case "initialize":
-                    string want = Json.Str(p, "protocolVersion");
-                    string ver = Array.IndexOf(KnownProtocolVersions, want) >= 0 ? want : LatestProtocolVersion;
-                    var result = new Dictionary<string, object>();
-                    result["protocolVersion"] = ver;
-                    result["capabilities"] = P("tools", P("listChanged", false));
-                    var info = new Dictionary<string, object>();
-                    info["name"] = ServerName;
-                    info["version"] = ServerVersion;
-                    result["serverInfo"] = info;
-                    result["instructions"] = "刻豆（Tickumo）托盘时钟日程桥：读侧工具查询 agenda.txt 里的日程/倒数日；"
-                        + "行格式 日期|内容，支持 每年/农历/倒数/提前N 前缀与 HH:mm 时间前缀（详见各工具描述）";
-                    Send(stdout, OkResp(id, result));
-                    break;
-
-                case "ping":
-                    Send(stdout, OkResp(id, new Dictionary<string, object>()));
-                    break;
-
-                case "tools/list":
-                    Send(stdout, OkResp(id, P("tools", AgendaTools.Descriptors())));
-                    break;
-
-                case "tools/call":
-                    Send(stdout, OkResp(id, AgendaTools.Call(p)));
-                    break;
-
-                default:
-                    Send(stdout, ErrResp(id, -32601, "Method not found: " + method));
-                    break;
-            }
+            if (msg == null) { Send(stdout, ErrResp(null, -32700, "Parse error: 不是合法的 JSON")); continue; }
+            foreach (string resp in ResponsesFor(msg)) Send(stdout, resp);
         }
         return 0;
+    }
+
+    // 一帧已解析的 JSON → 依次输出的响应列表（自测直调入口）。
+    // C3：initialize 已声明支持协议版本 2025-03-26，该版本允许批量——数组逐条处理，
+    // 每个元素按普通消息回包（通知无 id 不回包，协议禁止对通知回包）；批量元素本身
+    // 不是请求对象时按 JSON-RPC 2.0 逐条回 -32600；空数组回单条 -32600；
+    // 合法 JSON 但既非对象也非数组（字符串/数字/布尔）回单条 -32600。
+    internal static List<string> ResponsesFor(object msg)
+    {
+        var responses = new List<string>();
+        if (msg == null) { responses.Add(ErrResp(null, -32700, "Parse error: 不是合法的 JSON")); return responses; }
+        var batch = msg as List<object>;
+        if (batch == null)
+        {
+            var single = Json.Obj(msg);
+            if (single == null)
+            { responses.Add(ErrResp(null, -32600, "Invalid Request: 请求必须是 JSON-RPC 对象或批量数组")); return responses; }
+            AddResponse(responses, ResponseFor(single));
+            return responses;
+        }
+        if (batch.Count == 0) { responses.Add(ErrResp(null, -32600, "Invalid Request: 批量数组不能为空")); return responses; }
+        foreach (object elem in batch)
+        {
+            var d = Json.Obj(elem);
+            AddResponse(responses, d != null ? ResponseFor(d)
+                : ErrResp(null, -32600, "Invalid Request: 批量元素必须是 JSON-RPC 请求对象"));
+        }
+        return responses;
+    }
+
+    private static void AddResponse(List<string> responses, string resp) { if (resp != null) responses.Add(resp); }
+
+    // 单条消息 → 响应；通知（无 id）不回包，未知通知静默忽略（协议要求向前兼容）→ null
+    private static string ResponseFor(Dictionary<string, object> d)
+    {
+        bool hasId = d.ContainsKey("id");
+        object id = hasId ? d["id"] : null;
+
+        string method = Json.Str(d, "method");
+        if (method == null) return hasId ? ErrResp(id, -32600, "Invalid Request: 缺少 method") : null;
+        if (!hasId) return null;
+
+        var p = Json.Obj(Json.Val(d, "params"));
+        switch (method)
+        {
+            case "initialize":
+                string want = Json.Str(p, "protocolVersion");
+                string ver = Array.IndexOf(KnownProtocolVersions, want) >= 0 ? want : LatestProtocolVersion;
+                var result = new Dictionary<string, object>();
+                result["protocolVersion"] = ver;
+                result["capabilities"] = P("tools", P("listChanged", false));
+                var info = new Dictionary<string, object>();
+                info["name"] = ServerName;
+                info["version"] = ServerVersion;
+                result["serverInfo"] = info;
+                result["instructions"] = "刻豆（Tickumo）托盘时钟日程桥：读侧工具查询 agenda.txt 里的日程/倒数日；"
+                    + "行格式 日期|内容，支持 每年/农历/倒数/提前N 前缀与 HH:mm 时间前缀（详见各工具描述）";
+                return OkResp(id, result);
+
+            case "ping":
+                return OkResp(id, new Dictionary<string, object>());
+
+            case "tools/list":
+                return OkResp(id, P("tools", AgendaTools.Descriptors()));
+
+            case "tools/call":
+                return OkResp(id, AgendaTools.Call(p));
+
+            default:
+                return ErrResp(id, -32601, "Method not found: " + method);
+        }
     }
 
     // 按行读 stdin：MCP stdio = 行分帧 JSON，UTF-8。手动按字节读再解码，
@@ -302,7 +327,14 @@ internal static class Program
             return AgendaLine.Parse<Item>(line, false);
         }
 
-        // 农历换算（与主程序 CalendarData.ToLunar 同语义，BCL 实现）
+        // 日期是否在底层农历支持范围内（1901-02-19 ~ 2101-01-28 附近，以 BCL 实例常量为准）。
+        // 与主程序 CalendarData.InLunarRange 同语义：范围外日期不换算农历
+        public static bool InLunarRange(DateTime d)
+        {
+            return d >= Lunar.MinSupportedDateTime.Date && d <= Lunar.MaxSupportedDateTime.Date;
+        }
+
+        // 农历换算（与主程序 CalendarData.ToLunar 同语义，BCL 实现；调用方须先确认 InLunarRange）
         public static void LunarOf(DateTime d, out int y, out int m, out bool leap, out int day)
         {
             y = Lunar.GetYear(d);
@@ -332,6 +364,7 @@ internal static class Program
             if (it.Yearly)
             {
                 if (it.SolarMonth > 0) return d.Month == it.SolarMonth && d.Day == it.SolarDay;
+                if (!InLunarRange(d)) return false; // 农历支持范围外视为不发生（C1，与主程序 OccursOn 一致）
                 int ly, lm, ld; bool leap;
                 LunarOf(d, out ly, out lm, out leap, out ld);
                 return !leap && lm == it.LunarMonth && ld == it.LunarDay;
@@ -810,18 +843,18 @@ internal static class Program
         private static string ToolSearch(Dictionary<string, object> args, out bool err)
         {
             err = false;
-            string q = Json.Str(args, "query");
-            if (string.IsNullOrEmpty(q))
-            {
-                err = true;
-                return "参数错误：query 必填（关键词）。";
-            }
+            // C2：query 与 agenda_delete/agenda_update 的选择器同语义——缺省报必填，
+            // 去除首尾空白后为空报参数错误（此前纯空白会匹配全部标题返回整表）
+            string selErr;
+            string q;
+            if (!Selector(args, "query", out q, out selErr)) { err = true; return selErr; }
+            if (q == null) { err = true; return "参数错误：query 必填（关键词）。"; }
             List<AgendaCore.Item> items = AgendaCore.LoadAll();
             var sb = new StringBuilder();
             int n = 0;
             foreach (AgendaCore.Item it in items)
             {
-                if (it.Text.IndexOf(q.Trim(), StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (it.Text.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) continue;
                 n++;
                 if (it.Countdown)
                 {
@@ -1594,6 +1627,50 @@ internal static class Program
             string conflictOk = AgendaTools.CallText("agenda_update",
                 Multi("ref", "2027-02-01 2027-02-05|出差", "date", "2027-02-10", "end_date", "2027-02-12"));
             Check(ref fails, "显式给 end_date 时正常更新", conflictOk.Contains("已更新") && conflictOk.Contains("新行：2027-02-10 2027-02-12|出差"), conflictOk);
+
+            // ---- C 组复查回归（C1 农历范围 / C2 空白 query / C3 批量帧）----
+
+            // C1：农历每年条目在底层支持范围（1901-02-19 ~ 2101-01-28）外的日期视为不发生，
+            // agenda_list 超范围窗口不再回传 .NET 原始异常文本（与主程序 OccursOn 同语义）
+            File.WriteAllLines(Path.Combine(tmp3, "agenda.txt"), new[] { "# 日程备忘", "lunar 08-15|中秋团聚" });
+            {
+                var farPast = (Dictionary<string, object>)AgendaTools.Call(Multi("name", "agenda_list",
+                    "arguments", Multi("from", "1890-01-01", "to", "1890-01-31")));
+                var farFuture = (Dictionary<string, object>)AgendaTools.Call(Multi("name", "agenda_list",
+                    "arguments", Obj("from", "2101-06-01")));
+                Check(ref fails, "C1 agenda_list 农历范围外窗口不抛异常",
+                    !(bool)farPast["isError"] && !(bool)farFuture["isError"], "");
+            }
+            Check(ref fails, "C1 农历条目支持范围内仍正常展开",
+                AgendaTools.CallText("agenda_list", Multi("from", "2026-09-20", "to", "2026-09-30")).Contains("中秋团聚"), "");
+            Check(ref fails, "C1 InLunarRange 以 BCL 常量为边界",
+                AgendaCore.InLunarRange(new DateTime(1901, 2, 19)) && AgendaCore.InLunarRange(new DateTime(2101, 1, 28))
+                && !AgendaCore.InLunarRange(new DateTime(1901, 2, 18)) && !AgendaCore.InLunarRange(new DateTime(2101, 1, 29)), "");
+
+            // C2：agenda_search 的 query 与 agenda_delete/agenda_update 选择器同语义——
+            // 缺省报必填，纯空白报参数错误（此前纯空白会匹配全部标题返回整表）
+            Check(ref fails, "C2 agenda_search 纯空白 query 报参数错误",
+                AgendaTools.CallText("agenda_search", Obj("query", "   ")).Contains("去除首尾空白"), "");
+            Check(ref fails, "C2 agenda_search 缺 query 仍报必填",
+                AgendaTools.CallText("agenda_search", new Dictionary<string, object>()).Contains("必填"), "");
+
+            // C3：2025-03-26 批量数组逐条回包（通知不回包）；合法 JSON 但非对象/数组
+            // 回单条 -32600；空数组回单条 -32600；坏 JSON 仍是 -32700；单对象行为不变
+            List<string> batch2 = ResponsesFor(Json.Parse(
+                "[{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}]"));
+            Check(ref fails, "C3 批量两请求依次回包",
+                batch2.Count == 2 && batch2[0].Contains("\"id\":6") && batch2[1].Contains("\"id\":7"), batch2.Count + "");
+            Check(ref fails, "C3 批量内通知不回包",
+                ResponsesFor(Json.Parse("[{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}]")).Count == 0, "");
+            Check(ref fails, "C3 批量非法元素逐条回 -32600",
+                ResponsesFor(Json.Parse("[1,{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ping\"}]")).Count == 2, "");
+            Check(ref fails, "C3 顶层字符串/数字回 -32600",
+                ResponsesFor(Json.Parse("\"str\"")).Count == 1 && ResponsesFor(Json.Parse("42"))[0].Contains("-32600"), "");
+            Check(ref fails, "C3 空批量数组回单条 -32600",
+                ResponsesFor(Json.Parse("[]")).Count == 1 && ResponsesFor(Json.Parse("[]"))[0].Contains("-32600"), "");
+            Check(ref fails, "C3 单对象消息行为不变",
+                ResponsesFor(Json.Parse("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}")).Count == 1, "");
+            Check(ref fails, "C3 坏 JSON 仍回 -32700", ResponsesFor(Json.Parse("{\"a\":}"))[0].Contains("-32700"), "");
 
             Environment.SetEnvironmentVariable("CHINA_CLOCK_DATA_DIR", tmp);
             try { Directory.Delete(tmp3, true); } catch { }

@@ -17,11 +17,22 @@ internal static class ClockResumeTest
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetThreadDesktop(IntPtr desktop);
     [DllImport("user32.dll")]
+    private static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")]
     private static extern bool GetCaretPos(out Point point);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    private static extern bool EnableWindow(IntPtr hwnd, bool enable);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string className, string windowName);
+
+    private const int GW_OWNER = 4;
+    private const int WM_CLOSE = 0x0010;
 
     private static int Main(string[] args)
     {
@@ -35,6 +46,9 @@ internal static class ClockResumeTest
             IntPtr desktop = CreateDesktop(id, IntPtr.Zero, IntPtr.Zero, 0, 0x1ff, IntPtr.Zero);
             if (desktop == IntPtr.Zero || !SetThreadDesktop(desktop))
                 throw new System.ComponentModel.Win32Exception();
+            // Program.Main is never run here, so declare DPI awareness the way the product does
+            // (windows/Core/Program.cs) or Windows virtualizes this process to 96 DPI.
+            SetProcessDPIAware();
             Assembly app = Assembly.LoadFrom(args[0]);
             if (args.Length > 1 && args[1] == "--panel-startup") { CheckPanelStartup(app, data, true); return 0; }
             if (args.Length > 1 && args[1] == "--agenda-actions") { CheckAgendaActions(app, data); return 0; }
@@ -42,8 +56,10 @@ internal static class ClockResumeTest
             if (args.Length > 1 && args[1] == "--widget-menu") { CheckWidgetMenu(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--resize") { CheckWidgetResizing(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--about") { CheckUpdateDialog(app, data); return 0; }
+            if (args.Length > 1 && args[1] == "--owned-modal") { CheckOwnedModal(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--toolbar") { CheckToolbar(app, data); return 0; }
             Check(app);
+            CheckOwnedModal(app, data);
             CheckAgendaFocus(app);
             CheckFirstRun(app, data);
             CheckQuotaDemo(app);
@@ -139,6 +155,129 @@ internal static class ClockResumeTest
                 Console.WriteLine("PASS hidden native clock releases tray slot and resumes after restore.");
             }
             CheckClockMenu(app, clock);
+        }
+    }
+
+    // G1: while the clock itself owns a modal dialog (reminder choice, overlay
+    // failure box) the C6 self-heal must pause so the clock stays disabled and the
+    // dialog is truly modal; after both close, an external disable must still
+    // self-heal within about a second.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckOwnedModal(Assembly app, string data)
+    {
+        File.WriteAllText(Path.Combine(data, "settings.ini"),
+            "AutoFetchHolidays=False\r\nHotkeyEnabled=False\r\nShowSeconds=True\r\nCustomTimeFormat=HH:mm:ss\r\n");
+        const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = app.GetType("ChinaClock.ClockForm", true);
+        var noticeType = app.GetType("ChinaClock.ReminderNotice", true);
+        using (var clock = (Form)Activator.CreateInstance(type, false, -1, false, false, false, false, false, false, false))
+        {
+            clock.Show();
+            Application.DoEvents();
+            if (!IsWindowEnabled(clock.Handle))
+                throw new Exception("Clock should start enabled.");
+
+            // Two pending notices make SnoozeReminder open its owned choice dialog.
+            var notices = (System.Collections.IList)type.GetField("_recentNotices", f).GetValue(clock);
+            for (int i = 0; i < 2; i++)
+            {
+                var notice = Activator.CreateInstance(noticeType);
+                noticeType.GetField("Id", f).SetValue(notice, "g1-" + i);
+                noticeType.GetField("Title", f).SetValue(notice, "提醒 G1-" + i);
+                noticeType.GetField("Text", f).SetValue(notice, "regression");
+                noticeType.GetField("Time", f).SetValue(notice, "10:0" + i);
+                notices.Add(notice);
+            }
+
+            Exception failure = null;
+            Form dialog = null;
+            var watch = Stopwatch.StartNew();
+            using (var timer = new System.Windows.Forms.Timer { Interval = 100 })
+            {
+                timer.Tick += delegate
+                {
+                    try
+                    {
+                        if (dialog == null)
+                        {
+                            Form[] owned = clock.OwnedForms;
+                            if (owned.Length > 0)
+                            {
+                                dialog = owned[0];
+                                if (dialog.GetType().Name != "ReminderChoiceDialog")
+                                    throw new Exception("Unexpected owned dialog: " + dialog.GetType().Name);
+                            }
+                            return;
+                        }
+                        if (!dialog.Modal)
+                            throw new Exception("Reminder choice dialog is not modal.");
+                        if (IsWindowEnabled(clock.Handle))
+                            throw new Exception("Clock must stay disabled while its own dialog is open.");
+                        if (watch.ElapsedMilliseconds < 1800) return;
+                    }
+                    catch (Exception ex) { failure = ex; }
+                    timer.Stop();
+                    if (dialog != null) dialog.Close();
+                };
+                timer.Start();
+                type.GetMethod("SnoozeReminder", f).Invoke(clock, null);
+            }
+            if (failure != null) throw failure;
+            if (dialog == null || !dialog.IsDisposed)
+                throw new Exception("The owned reminder dialog never closed.");
+
+            var resumed = Stopwatch.StartNew();
+            while (!IsWindowEnabled(clock.Handle) && resumed.ElapsedMilliseconds < 1500)
+            {
+                Application.DoEvents();
+                Thread.Sleep(20);
+            }
+            if (!IsWindowEnabled(clock.Handle))
+                throw new Exception("Clock should be enabled again after its dialog closed.");
+
+            // Same pause contract for the owned failure MessageBox. On this private
+            // desktop the only window of the native dialog class is that message box.
+            Exception boxFailure = null;
+            IntPtr box = IntPtr.Zero;
+            var boxWatch = Stopwatch.StartNew();
+            using (var timer = new System.Windows.Forms.Timer { Interval = 100 })
+            {
+                timer.Tick += delegate
+                {
+                    try
+                    {
+                        if (box == IntPtr.Zero)
+                        {
+                            box = FindWindow("#32770", null);
+                            if (box != IntPtr.Zero && GetWindow(box, GW_OWNER) != clock.Handle)
+                                throw new Exception("Failure message box is not owned by the clock.");
+                            return;
+                        }
+                        if (IsWindowEnabled(clock.Handle))
+                            throw new Exception("Clock must stay disabled while its owned message box is open.");
+                        if (boxWatch.ElapsedMilliseconds < 1800) return;
+                    }
+                    catch (Exception ex) { boxFailure = ex; }
+                    timer.Stop();
+                    if (box != IntPtr.Zero) SendMessage(box, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                };
+                timer.Start();
+                type.GetMethod("NotifyOverlayFailure", f).Invoke(clock, new object[] { true });
+            }
+            if (boxFailure != null) throw boxFailure;
+            if (box == IntPtr.Zero) throw new Exception("Failure message box never appeared.");
+
+            // With both owned dialogs gone the self-heal must be active again.
+            EnableWindow(clock.Handle, false);
+            var recover = Stopwatch.StartNew();
+            while (!IsWindowEnabled(clock.Handle) && recover.ElapsedMilliseconds < 3500)
+            {
+                Application.DoEvents();
+                Thread.Sleep(20);
+            }
+            if (!IsWindowEnabled(clock.Handle))
+                throw new Exception("External disable did not self-heal after the owned dialogs closed.");
+            Console.WriteLine("PASS owned modal dialogs pause the C6 self-heal and external disable still recovers.");
         }
     }
 
@@ -533,6 +672,47 @@ internal static class ClockResumeTest
             if (editor == null || (DateTime)editor.GetType().GetField("_day", fields).GetValue(editor) != selected)
                 throw new Exception("Ctrl+N ignored selected date.");
             editor.Close();
+
+            // H3/H5 end to end on a real panel: agenda list hits only rows it draws, and
+            // picker arrow keys leave the selected date alone while PgDn still pages.
+            const BindingFlags owned = fields | BindingFlags.DeclaredOnly; // Control.Scale 等同名成员不参与解析
+            DateTime chosen = (DateTime)p.GetField("_selected", fields).GetValue(panel);
+            int viewportHeight = (int)p.GetField("_viewportH", fields).GetValue(panel);
+            int rowH = (int)p.GetMethod("Scale", owned).Invoke(panel, new object[] { 26 });
+            int head = (int)p.GetMethod("Scale", owned).Invoke(panel, new object[] { 6 });
+            // Synthetic viewport keeps the geometry deterministic: 5 fully drawn rows plus an 8px sliver.
+            p.GetField("_viewportH", fields).SetValue(panel, head + 5 * rowH + 8);
+            MethodInfo parse = app.GetType("ChinaClock.AgendaStore").GetMethod("ParseLine",
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            System.Collections.IList rows = (System.Collections.IList)Activator.CreateInstance(
+                p.GetField("_listItems", fields).FieldType);
+            for (int i = 1; i <= 30; i++)
+                rows.Add(parse.Invoke(null, new object[] { "2027-02-" + i.ToString("00") + "|09:30 列表条目" }));
+            p.GetField("_listItems", fields).SetValue(panel, rows);
+            p.GetField("_listScroll", fields).SetValue(panel, 0);
+            p.GetField("_pickMode", fields).SetValue(panel, 3);
+            Rectangle area = (Rectangle)p.GetMethod("PickArea", owned).Invoke(panel, null);
+            Point gap = new Point(area.Left + 10, area.Y + head + 5 * rowH + 4);
+            p.GetMethod("OnMouseClick", owned).Invoke(panel,
+                new object[] { new MouseEventArgs(MouseButtons.Left, 1, gap.X, gap.Y, 0) });
+            int hot = (int)p.GetMethod("HitHot", owned).Invoke(panel, new object[] { gap });
+            if ((DateTime)p.GetField("_selected", fields).GetValue(panel) != chosen || hot >= 200)
+                throw new Exception("Agenda list reacted below the last fully drawn row.");
+            p.GetField("_pickMode", fields).SetValue(panel, 3); // 空白点击已收起列表，重新进入
+            p.GetMethod("OnMouseClick", owned).Invoke(panel,
+                new object[] { new MouseEventArgs(MouseButtons.Left, 1, area.Left + 10, area.Y + head + 4 * rowH + rowH / 2, 0) });
+            if ((DateTime)p.GetField("_selected", fields).GetValue(panel) != new DateTime(2027, 2, 5))
+                throw new Exception("The last fully drawn agenda row is no longer clickable.");
+            p.GetMethod("OpenPickerDemo").Invoke(panel, null);
+            p.GetMethod("OnKeyDown", owned).Invoke(panel, new object[] { new KeyEventArgs(Keys.Left) });
+            if ((DateTime)p.GetField("_selected", fields).GetValue(panel) != new DateTime(2027, 2, 5))
+                throw new Exception("Picker arrow keys moved the selected date.");
+            p.GetMethod("OnKeyDown", owned).Invoke(panel, new object[] { new KeyEventArgs(Keys.PageDown) });
+            if ((int)p.GetField("_pickYear", fields).GetValue(panel) != 2028)
+                throw new Exception("Picker lost PageDown paging.");
+            p.GetField("_viewportH", fields).SetValue(panel, viewportHeight);
+            p.GetField("_pickMode", fields).SetValue(panel, 0);
+            panel.Invalidate();
             clock.Close();
         }
         Console.WriteLine("PASS calendar toolbar, themed menus, overflow, widget toggles, Ctrl+N, selected date, persistence and compact clock.");
@@ -1175,6 +1355,21 @@ internal static class ClockResumeTest
             if (!IsAbove(cover, widgets[0]) || !IsAbove(cover, widgets[1]) || !IsAbove(cover, widgets[2]))
                 throw new Exception("Temporary preview still occludes the original working window.");
             cover.Dispose();
+            // E1: peek 前已展开的今日小卡保持展开；只在 peek 期间展开的才随 peek 结束收起。
+            var todayCard = widgets[0];
+            var expanded = todayCard.GetType().GetField("_expanded", fields);
+            var expandToday = todayCard.GetType().GetMethod("ExpandToday", fields);
+            expandToday.Invoke(todayCard, new object[] { true });
+            SendMessage(clock.Handle, 0x312, hotkey, IntPtr.Zero);
+            SendMessage(clock.Handle, 0x312, hotkey, IntPtr.Zero);
+            if (!(bool)expanded.GetValue(todayCard))
+                throw new Exception("Ending peek collapsed an expansion made before peek started.");
+            expandToday.Invoke(todayCard, new object[] { false });
+            SendMessage(clock.Handle, 0x312, hotkey, IntPtr.Zero);
+            expandToday.Invoke(todayCard, new object[] { true });
+            SendMessage(clock.Handle, 0x312, hotkey, IntPtr.Zero);
+            if ((bool)expanded.GetValue(todayCard))
+                throw new Exception("Ending peek kept an expansion made during peek.");
             var month = widgets[2];
             var monthField = month.GetType().GetField("_month", fields);
             DateTime initial = (DateTime)monthField.GetValue(month);
@@ -1211,12 +1406,18 @@ internal static class ClockResumeTest
             hide.Checked = true;
             Rectangle work = Screen.PrimaryScreen.WorkingArea;
             var widgetType = month.GetType();
-            widgetType.GetMethod("Reposition", fields).Invoke(month, new object[] { work.Location });
+            widgetType.GetMethod("Reposition", fields).Invoke(month, new object[] { work.Location, false });
             var check = widgetType.GetMethod("CheckVisibility", fields);
             check.Invoke(month, new object[] { false, new Point(work.Right - 1, work.Bottom - 1) });
             if (LayerFrame(month).GetPixel(30, 30).A != 0) throw new Exception("Edge hide failed.");
             check.Invoke(month, new object[] { false, new Point(month.Left + 1, month.Top + month.Height / 2) });
             if (LayerFrame(month).GetPixel(30, 30).A != 255) throw new Exception("Edge reveal failed.");
+            // E5: 已折叠的贴边标签在内容高度变化触发的 Reposition 后应保持折叠，不闪现整卡。
+            check.Invoke(month, new object[] { false, new Point(work.Right - 1, work.Bottom - 1) });
+            if (LayerFrame(month).GetPixel(30, 30).A != 0) throw new Exception("Edge tab did not fold again.");
+            widgetType.GetMethod("Reposition", fields).Invoke(month, new object[] { month.Location, false });
+            if (LayerFrame(month).GetPixel(30, 30).A != 0)
+                throw new Exception("Content-height reposition unfolded the edge tab.");
             check.Invoke(month, new object[] { true, Point.Empty });
             if (month.Visible) throw new Exception("Fullscreen did not hide widget.");
             check.Invoke(month, new object[] { false, Point.Empty });
@@ -1314,14 +1515,26 @@ internal static class ClockResumeTest
             pinnedMenu.Close();
             Application.DoEvents();
             pin.Invoke(null, new[] { item });
-            if (widgets[1] != null || !File.ReadAllText(agenda).Contains(once)) throw new Exception("Unpin removed source.");
+            // E2: 月历右键的「取消桌面倒数」与卡片菜单的「取消固定」一致：保留倒数日卡片，回到节日模式。
+            var widgetOptions = app.GetType("ChinaClock.Settings").GetField("Widgets", shared).GetValue(null);
+            bool countdownOn = ((bool[])widgetOptions.GetType().GetField("Enabled", fields).GetValue(widgetOptions))[1];
+            Form countdown = widgets[1];
+            object fallback = countdown == null ? null : t.GetField("_target", fields).GetValue(countdown);
+            if (!countdownOn || countdown == null || countdown.IsDisposed || fallback == null ||
+                (string)fallback.GetType().GetField("Title", fields).GetValue(fallback) == "例会" ||
+                !File.ReadAllText(settings).Contains("WidgetCountdown=True") ||
+                !File.ReadAllText(agenda).Contains(once))
+                throw new Exception("Unpin should keep the countdown card and fall back to festivals.");
             pin.Invoke(null, new[] { item });
             var work = Screen.PrimaryScreen.WorkingArea;
             type.GetMethod("MakeColumn", fields).Invoke(clock, new object[] { card });
             type.GetMethod("BeginWidgetDrag", fields).Invoke(clock, new object[] { card, true });
             type.GetMethod("MoveWidget", fields).Invoke(clock, new object[] { card, new Point(work.Left + 12, work.Top + 12), work, 8, true });
             type.GetMethod("FinishWidgetDrag", fields).Invoke(clock, new object[] { card, true });
-            if (card.Left > work.Left + 15 || card.Bounds.IntersectsWith(widgets[1].Bounds))
+            // 短屏放不下整列时月历卡按设计折到相邻列，最左的卡不再是被拖的卡。改为断言整组的联合区域。
+            Rectangle union = Rectangle.Union(Rectangle.Union(card.Bounds, widgets[1].Bounds), month.Bounds);
+            if (union.Left > work.Left + 15 || card.Bounds.IntersectsWith(widgets[1].Bounds) ||
+                card.Bounds.IntersectsWith(month.Bounds) || widgets[1].Bounds.IntersectsWith(month.Bounds))
                 throw new Exception("Column move failed.");
             month.WindowState = FormWindowState.Minimized;
             t.GetMethod("CheckVisibility", fields).Invoke(month, new object[] { false, Point.Empty });
@@ -1398,6 +1611,21 @@ internal static class ClockResumeTest
                 if (editor == null || (DateTime)editor.GetType().GetField("_day", fields).GetValue(editor) != first.AddDays(9))
                     throw new Exception("New agenda did not use the right-clicked day.");
                 editor.Close();
+                // E4: 菜单打开期间推迟重排，菜单关闭后补做。
+                var widgetOptions = app.GetType("ChinaClock.Settings").GetField("Widgets", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+                var locations = (Point?[])widgetOptions.GetType().GetField("Locations", fields).GetValue(widgetOptions);
+                menu.Show(card, new Point(5, 4));
+                Application.DoEvents();
+                if (!menu.Visible) throw new Exception("Menu did not stay open for the layout deferral.");
+                Point steady = card.Location, relocation = new Point(work.Left + 60, work.Top + 60);
+                locations[2] = relocation;
+                type.GetMethod("LayoutWidgets", fields).Invoke(clock, null);
+                Application.DoEvents();
+                if (card.Location != steady) throw new Exception("Layout moved a card while its menu was open.");
+                menu.Close();
+                Application.DoEvents();
+                if (card.Location != relocation) throw new Exception("Deferred layout did not run after the menu closed.");
+                locations[2] = null;
                 menu.Show(card, new Point(5, 4));
                 Application.DoEvents();
                 menu.Items[5].PerformClick();
@@ -1451,8 +1679,12 @@ internal static class ClockResumeTest
             if (month.Bounds != home || File.ReadAllText(settings).Contains("WidgetMonthDimensions="))
                 throw new Exception("Capture loss should cancel resizing.");
             DragBorder(month, new Point(5, 5), -68, -33, false);
-            if (month.Right != home.Right || month.Bottom != home.Bottom || month.Width < home.Width + 66 ||
-                month.Height < home.Height + 31 || !File.ReadAllText(settings).Contains("WidgetMonthDimensions="))
+            // 手动尺寸按整 DIP 保存。150% 这类非整数缩放下，松手后对侧边缘最多偏移一个设备像素。
+            float dpi = (float)t.GetField("_dpi", fields).GetValue(month);
+            int slack = dpi == 1f ? 0 : (int)Math.Floor(dpi / 2 + 0.5);
+            if (Math.Abs(month.Right - home.Right) > slack || Math.Abs(month.Bottom - home.Bottom) > slack ||
+                month.Width < home.Width + 66 - slack || month.Height < home.Height + 31 - slack ||
+                !File.ReadAllText(settings).Contains("WidgetMonthDimensions="))
                 throw new Exception("Top-left resize failed: " + home + " -> " + month.Bounds);
             Size manual = month.Size;
             Snapshot(month, "month-resized");
@@ -1474,11 +1706,13 @@ internal static class ClockResumeTest
             }
             var beforeToday = today.Size;
             DragBorder(today, new Point(today.Width - 2, today.Height / 2), 84, 24, false);
-            if (today.Height != beforeToday.Height || today.Width <= beforeToday.Width) throw new Exception("Horizontal-only resize failed.");
+            // 单轴拉伸同理，另一轴只允许同样的取整误差。
+            if (Math.Abs(today.Height - beforeToday.Height) > slack || today.Width <= beforeToday.Width)
+                throw new Exception("Horizontal-only resize failed.");
             Snapshot(today, "today-wide");
             var beforeCountdown = countdown.Size;
             DragBorder(countdown, new Point(countdown.Width / 2, countdown.Height - 2), 45, 34, false);
-            if (countdown.Width != beforeCountdown.Width || countdown.Height <= beforeCountdown.Height)
+            if (Math.Abs(countdown.Width - beforeCountdown.Width) > slack || countdown.Height <= beforeCountdown.Height)
                 throw new Exception("Vertical-only resize failed.");
             Snapshot(countdown, "countdown-tall");
             var saved = month.Bounds;

@@ -25,7 +25,7 @@ namespace ChinaClock
         private readonly RoundedSurface _surface = new RoundedSurface();
         private Point _dragStart, _dragOrigin;
         private IntPtr _previousWindow;
-        private bool _dragging, _moved, _peek, _folded;
+        private bool _dragging, _moved, _peek, _folded, _expandedBeforePeek;
         private int _edge; // -1 左、1 右
         private Rectangle _work;
         internal static readonly string[] Names = { "今日小卡", "倒数日", "常驻月历" };
@@ -63,6 +63,8 @@ namespace ChinaClock
                 PopulateMenu();
                 args.Cancel = false;
             };
+            // 菜单打开期间推迟的重排（见 LayoutWidgets），关闭后在这里补做。
+            _menu.Closed += delegate { _clock.LayoutWidgets(); };
             _hoverDelay.Tick += delegate { PreviewDate(); };
             ContextMenuStrip = _menu;
         }
@@ -154,9 +156,9 @@ namespace ChinaClock
             w.Offsets[Index] = new Point(Left - screen.WorkingArea.X, Top - screen.WorkingArea.Y);
         }
 
-        internal void Place(Point point)
+        internal void Place(Point point, bool overflow = false)
         {
-            if (point != Location || _work != Screen.FromPoint(point).WorkingArea) Reposition(point);
+            if (point != Location || _work != Screen.FromPoint(point).WorkingArea) Reposition(point, overflow);
         }
 
         internal static Point Clamp(Point pos, Size size, Rectangle work)
@@ -165,19 +167,22 @@ namespace ChinaClock
                 Math.Max(work.Top, Math.Min(work.Bottom - size.Height, pos.Y)));
         }
 
-        private void Reposition(Point pos)
+        private void Reposition(Point pos, bool overflow = false)
         {
             Rectangle work = Screen.FromPoint(pos).WorkingArea;
             FitWorkArea(work);
             _work = work;
-            Location = Clamp(pos, Size, _work);
+            // 列放不下时的降级位置允许向下溢出，只钳制横向与上缘，避免被拉回后与已放置的卡重叠。
+            Location = overflow ? new Point(Math.Max(_work.Left, Math.Min(_work.Right - Width, pos.X)),
+                Math.Max(_work.Top, pos.Y)) : Clamp(pos, Size, _work);
             _edge = 0;
             if (_style.AutoHide)
             {
                 if (Left <= _work.Left + S(10)) { _edge = -1; Left = _work.Left; }
                 else if (Right >= _work.Right - S(10)) { _edge = 1; Left = _work.Right - Width; }
             }
-            Fold(false);
+            // 重排不改变贴边状态；已折叠的标签保持折叠，避免高度变化时闪现整卡。
+            Fold(_folded && _edge != 0);
         }
 
         // 只收窄可见区域，不把大半个窗体移到相邻显示器。
@@ -199,9 +204,11 @@ namespace ChinaClock
         internal void SetPeek(bool value)
         {
             bool restore = _peek && !value && !_style.Pinned;
-            if (_peek && !value) ExpandToday(false);
+            // 临时查看结束只收起查看期间做的展开，查看前已展开的今日小卡保持原状。
+            if (_peek && !value && _expanded && !_expandedBeforePeek) ExpandToday(false);
             if (value && !_peek)
             {
+                _expandedBeforePeek = _expanded;
                 if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
                 // WinForms 隐藏的菜单宿主会随组件一起升降，不能作为恢复层级的参照。
                 _previousWindow = GetWindow(Handle, 3); // GW_HWNDPREV

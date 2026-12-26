@@ -16,12 +16,14 @@ namespace ChinaClock
             try
             {
                 CheckHolidayEdits(dir, check);
+                CheckHolidayRanges(dir, check);
                 CheckBundleRestore(dir, check);
                 CheckVerifiedBackups(dir, check);
                 CheckSettingsSafety(dir, check);
                 CheckRestoreUsesAgendaLock(dir, check);
                 CheckQuickEditValidation(check);
                 CheckQuickCapture(check);
+                CheckQuickDateRecognition(check);
                 CheckAgendaView(check);
                 CheckManagerWriteValidation(check);
                 CheckAnnualFeed(dir, check);
@@ -124,6 +126,47 @@ namespace ChinaClock
             }
         }
 
+        private static void CheckQuickDateRecognition(Action<string, bool, string> check)
+        {
+            var zone = TimeZoneInfo.FindSystemTimeZoneById("China Standard Time");
+            var utc = new DateTime(2026, 12, 19, 15, 45, 42, DateTimeKind.Utc); // 主时区 2026-12-20（周日）23:45，选中日 2027-01-10
+            var day = new DateTime(2027, 1, 10);
+            var noon = QuickAgenda.Parse(day, new[] { "中午12点吃饭", "中午11点半午饭", "中午1点集合", "中午2点上课" }, null, utc, zone);
+            check("快记中午只接受 11、12 点和下午 1、2 点",
+                noon.Error == null && noon.Items.Select(AgendaStore.BuildLine).SequenceEqual(new[] {
+                    "2027-01-10|12:00 吃饭", "2027-01-10|11:30 午饭", "2027-01-10|13:00 集合", "2027-01-10|14:00 上课" }), noon.Error);
+            var night = QuickAgenda.Parse(day, new[] { "晚上12点睡觉", "凌晨12点起床" }, null, utc, zone);
+            check("快记晚上 12 点归次日零点，凌晨 12 点归当天零点",
+                night.Error == null && night.Items.Select(AgendaStore.BuildLine).SequenceEqual(new[] {
+                    "2027-01-11|00:00 睡觉", "2027-01-10|00:00 起床" }), night.Error);
+            var noonBad = new[] { "中午10点半取外卖", "中午9点开会", "中午8点跑步" };
+            check("快记中午配其他小时数报错并指明中午",
+                noonBad.All(s => {
+                    var draft = QuickAgenda.Parse(day, new[] { "正常", "", s }, null, utc, zone);
+                    return draft.ErrorLine == 3 && draft.Error != null && draft.Error.Contains("中午");
+                }), "");
+            var dates = QuickAgenda.Parse(day, new[] {
+                "周五下午3点开会", "星期三下午4点复诊", "周六上午10点买菜", "大后天上午9点体检", "周日下午2点散步", "下周一9点交报告" }, null, utc, zone);
+            check("快记认识大后天和不带下的周几，取包括今天在内最近的一天",
+                dates.Error == null && dates.Items.Select(AgendaStore.BuildLine).SequenceEqual(new[] {
+                    "2026-12-25|15:00 开会", "2026-12-23|16:00 复诊", "2026-12-19|10:00 买菜",
+                    "2026-12-22|09:00 体检", "2026-12-20|14:00 散步", "2026-12-21|09:00 交报告" }), dates.Error);
+            var allday = QuickAgenda.Parse(day, new[] { "大后天 体检", "星期三 值班" }, null, utc, zone);
+            check("快记独立的日期词代表目标日的全天日程",
+                allday.Error == null && allday.Items.Select(AgendaStore.BuildLine).SequenceEqual(new[] {
+                    "2026-12-22|体检", "2026-12-23|值班" }), allday.Error);
+            var hiddenTime = new[] { "3号下午3点交报告", "月底上午10:30 汇报", "记得下午3点开会" };
+            check("快记识别不了的日期带时间时报错请改写",
+                hiddenTime.All(s => {
+                    var draft = QuickAgenda.Parse(day, new[] { "正常", "", s }, null, utc, zone);
+                    return draft.ErrorLine == 3 && draft.Error != null && draft.Error.Contains("改写");
+                }), "");
+            var titles = QuickAgenda.Parse(day, new[] { "3号交报告", "明天会更好", "星期三开会", "周五开会" }, null, utc, zone);
+            check("快记不带时间的普通标题仍存为所选日期的全天",
+                titles.Error == null && titles.Items.Select(AgendaStore.BuildLine).SequenceEqual(new[] {
+                    "2027-01-10|3号交报告", "2027-01-10|明天会更好", "2027-01-10|星期三开会", "2027-01-10|周五开会" }), titles.Error);
+        }
+
         private static void CheckAgendaView(Action<string, bool, string> check)
         {
             var utc = new DateTime(2026, 12, 18, 23, 55, 44, DateTimeKind.Utc);
@@ -219,6 +262,36 @@ namespace ChinaClock
             check("A06 目标日期已有新版本时保留文件并返回最新标记",
                 !HolidayOverrides.TrySet(path, shown, day, null, out latest) && latest.Badge(day) == "班"
                 && File.ReadAllText(path) == merged, "");
+        }
+
+        // 手写 holidays.txt 的长范围要生效，区域式日期写法必须被拒绝而不是猜测。
+        private static void CheckHolidayRanges(string dir, Action<string, bool, string> check)
+        {
+            string path = Path.Combine(dir, "holidays-ranges.txt");
+            File.WriteAllText(path, "休 2026-10-01 2026-12-01\r\n班 09/26\r\n休 2020-01-01 2031-01-02\r\n班 2026-09-27\r\n");
+            var snap = HolidayOverrides.Read(path);
+            DateTime first = new DateTime(2026, 10, 1), last = new DateTime(2026, 12, 1);
+            check("J1 手动休班范围放宽到十年内均生效，斜杠等区域式日期不再被猜成日期",
+                snap.Badge(first) == "休" && snap.Badge(last) == "休" && snap.Badge(new DateTime(2026, 11, 15)) == "休" &&
+                snap.Badge(new DateTime(2026, 9, 26)) == null && snap.Badge(new DateTime(2026, 9, 27)) == "班" &&
+                snap.Badge(new DateTime(2020, 6, 1)) == null, "");
+
+            string badge; DateTime start, end;
+            check("J1 起止颠倒和超过十年的范围仍拒绝，整十年可接受",
+                !HolidayOverrides.ReadRange("休 2026-10-08 2026-10-01", out badge, out start, out end) &&
+                !HolidayOverrides.ReadRange("休 2020-01-01 2031-01-02", out badge, out start, out end) &&
+                HolidayOverrides.ReadRange("休 2026-01-01 2036-01-01", out badge, out start, out end), "");
+
+            string splitPath = Path.Combine(dir, "holidays-split.txt");
+            File.WriteAllText(splitPath, "休 2026-10-01 2026-12-01\r\n");
+            HolidayOverrides.Snapshot latest2;
+            bool saved = HolidayOverrides.TrySet(splitPath, HolidayOverrides.Read(splitPath), new DateTime(2026, 11, 5), "班", out latest2);
+            var reread = HolidayOverrides.Read(splitPath);
+            check("J1 单天改动仍把长范围拆成三段，写回文件可完整再解析",
+                saved && latest2.Badge(new DateTime(2026, 11, 5)) == "班" &&
+                latest2.Badge(new DateTime(2026, 11, 4)) == "休" && latest2.Badge(new DateTime(2026, 11, 6)) == "休" &&
+                latest2.Badge(first) == "休" && latest2.Badge(last) == "休" &&
+                reread.Badge(new DateTime(2026, 11, 5)) == "班", "");
         }
 
         private static void CheckBundleRestore(string dir, Action<string, bool, string> check)

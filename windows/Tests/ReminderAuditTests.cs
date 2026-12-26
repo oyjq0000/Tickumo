@@ -101,6 +101,11 @@ namespace ChinaClock
             check("快记明确拒绝回拨第二次时刻，保留首次时刻与春季跳时", rollback.Error != null &&
                 rollback.Error.Contains("回拨") && rollback.Items.Count == 0 &&
                 overlapFirst.Items.Single().Time == "01:15" && jump.Items.Single().Time == "03:15", "");
+            var noon = QuickAgenda.Parse(utc.Date, new[] { "中午10点半取外卖" }, null, utc, pacific);
+            var hidden = QuickAgenda.Parse(utc.Date, new[] { "3号下午3点交报告" }, null, utc, pacific);
+            check("快记中午错误小时数和行内隐藏时间都报错且不产生条目",
+                noon.Error != null && noon.Error.Contains("中午") && noon.Items.Count == 0 &&
+                hidden.Error != null && hidden.Error.Contains("改写") && hidden.Items.Count == 0, "");
             check("盘符根目录保留分隔符", Path.Combine(AgendaStore.NormalizeDir(@"D:\"), "agenda.txt") == @"D:\agenda.txt", "");
         }
 

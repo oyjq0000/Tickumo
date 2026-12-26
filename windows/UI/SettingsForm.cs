@@ -40,6 +40,7 @@ namespace ChinaClock
         private CheckBox _cbCompanion, _cbQuota;
         private ComboBox _cboCompanionActivity, _cboQuotaRefresh;
         private int[] _quotaRefreshValues = new int[0];
+        private int[] _advValues = _advOptions; // H1：提前量下拉的值（含列表外的当前值），下标与 _cboAdv 对应
         private NumericUpDown _numQuotaWarning;
         private RoundButton[] _quotaColorButtons;
         private readonly List<CheckBox> _quotaProviderChecks = new List<CheckBox>();
@@ -651,14 +652,16 @@ namespace ChinaClock
             custom.Font = _fCtl;
             custom.Click += delegate
             {
-                ColorDialog cd = new ColorDialog();
-                cd.FullOpen = true;
-                try { cd.Color = ColorTranslator.FromHtml(_accent); } catch { }
-                if (cd.ShowDialog(this) == DialogResult.OK)
+                using (ColorDialog cd = new ColorDialog())
                 {
-                    _accent = "#" + cd.Color.R.ToString("X2") + cd.Color.G.ToString("X2") + cd.Color.B.ToString("X2");
-                    MarkSwatch();
-                    Apply();
+                    cd.FullOpen = true;
+                    try { cd.Color = ColorTranslator.FromHtml(_accent); } catch { }
+                    if (cd.ShowDialog(this) == DialogResult.OK)
+                    {
+                        _accent = "#" + cd.Color.R.ToString("X2") + cd.Color.G.ToString("X2") + cd.Color.B.ToString("X2");
+                        MarkSwatch();
+                        Apply();
+                    }
                 }
             };
             pn.Controls.Add(custom);
@@ -762,6 +765,7 @@ namespace ChinaClock
                 new[] { "不显示", "仅显示时间", "显示时间和标题" });
             _cboNextAgenda.AccessibleName = "悬停显示下一项日程";
             AddRow("下一项日程", "悬停任务栏时钟时显示今天的下一项安排和倒计时", _cboNextAgenda, false);
+            _advValues = AdvValues();
             _cboAdv = NewCombo(Scale(160), AdvIndex(), AdvLabels());
             AddRow("日程提醒提前", "日程开始前弹出气泡提醒的提前量", _cboAdv, false);
             _cbHotkey = NewCheck(Settings.HotkeyEnabled);
@@ -776,17 +780,26 @@ namespace ChinaClock
             return v >= 0 && v < ClickActions.Length ? v : defIdx;
         }
 
-        private static string[] AdvLabels()
+        // H1：提前量只提供常用档位；文件里的列表外值（如 7 分钟）原值保留并追加进选项，
+        // 界面如实显示引擎实际使用的提前量，直到用户主动改选（同 QuotaRefreshValues 的做法）。
+        private int[] AdvValues()
         {
-            string[] a = new string[_advOptions.Length];
-            for (int i = 0; i < _advOptions.Length; i++) a[i] = _advOptions[i] == 0 ? "不提前" : _advOptions[i] + " 分钟";
+            List<int> values = new List<int>(_advOptions);
+            if (!values.Contains(Settings.RemindAdvanceMinutes)) values.Add(Settings.RemindAdvanceMinutes);
+            values.Sort();
+            return values.ToArray();
+        }
+
+        private string[] AdvLabels()
+        {
+            string[] a = new string[_advValues.Length];
+            for (int i = 0; i < _advValues.Length; i++) a[i] = _advValues[i] == 0 ? "不提前" : _advValues[i] + " 分钟";
             return a;
         }
 
         private int AdvIndex()
         {
-            int i = Array.IndexOf(_advOptions, Settings.RemindAdvanceMinutes);
-            return i >= 0 ? i : 0;
+            return Math.Max(0, Array.IndexOf(_advValues, Settings.RemindAdvanceMinutes));
         }
 
         // ---------- 页 3 假日与日程 ----------
@@ -1358,7 +1371,8 @@ namespace ChinaClock
                 case 2:
                     if (_cboClickL.SelectedIndex >= 0) Settings.ClickActionLeft = _cboClickL.SelectedIndex;
                     if (_cboClickM.SelectedIndex >= 0) Settings.ClickActionMiddle = _cboClickM.SelectedIndex;
-                    if (_cboAdv.SelectedIndex >= 0) Settings.RemindAdvanceMinutes = _advOptions[_cboAdv.SelectedIndex];
+                    if (_cboAdv.SelectedIndex >= 0 && _cboAdv.SelectedIndex < _advValues.Length)
+                        Settings.RemindAdvanceMinutes = _advValues[_cboAdv.SelectedIndex];
                     if (_cboNextAgenda.SelectedIndex >= 0) Settings.NextAgendaTip = _cboNextAgenda.SelectedIndex;
                     Settings.HotkeyEnabled = _cbHotkey.Checked;
                     Settings.ReminderHistoryEnabled = _cbReminderHistory.Checked;

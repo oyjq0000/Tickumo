@@ -53,6 +53,7 @@ namespace ChinaClock
         }
 
         // 短屏放不下时从相邻列继续。展开、跨月只影响同一组，绝不保存临时折返坐标。
+        // 折行后的位置不得与已放置的卡片相交；两侧都放不下时保持单列、允许向下溢出。
         internal static Point[] ArrangeColumn(Point origin, Rectangle work, Size[] sizes, int gap)
         {
             if (sizes.Length == 0) return new Point[0];
@@ -61,14 +62,24 @@ namespace ChinaClock
             var anchor = DesktopWidgetForm.Clamp(origin, new Size(width, Math.Min(tallest, work.Height)), work);
             int x = anchor.X, y = anchor.Y;
             var places = new Point[sizes.Length];
+            var placed = new List<Rectangle>();
+            bool overflow = false;
             for (int i = 0; i < sizes.Length; i++)
             {
-                if (i > 0 && y + sizes[i].Height > work.Bottom)
+                if (i > 0 && !overflow && y + sizes[i].Height > work.Bottom)
                 {
-                    x = x - width - gap >= work.Left ? x - width - gap : x + width + gap;
-                    y = work.Top;
+                    int left = x - width - gap;
+                    if (left >= work.Left) { x = left; y = work.Top; }
+                    else
+                    {
+                        var side = DesktopWidgetForm.Clamp(new Point(x + width + gap, work.Top), sizes[i], work);
+                        if (placed.Any(r => r.IntersectsWith(new Rectangle(side, sizes[i]))))
+                            overflow = true;
+                        else { x = side.X; y = work.Top; }
+                    }
                 }
-                places[i] = DesktopWidgetForm.Clamp(new Point(x, y), sizes[i], work);
+                places[i] = overflow ? new Point(x, y) : DesktopWidgetForm.Clamp(new Point(x, y), sizes[i], work);
+                placed.Add(new Rectangle(places[i], sizes[i]));
                 y += sizes[i].Height + gap;
             }
             return places;
@@ -76,7 +87,7 @@ namespace ChinaClock
 
         internal void LayoutWidgets()
         {
-            if (_movingCards.Count > 0 || _widgets.Any(c => c != null && c.Dragging)) return;
+            if (_movingCards.Count > 0 || _widgets.Any(c => c != null && (c.Dragging || c.MenuVisible))) return;
             var group = ColumnCards();
             if (group.Count > 0)
             {
@@ -85,7 +96,8 @@ namespace ChinaClock
                 foreach (var card in group) card.FitWorkArea(work);
                 var start = head.Home;
                 var places = ArrangeColumn(start, work, group.Select(c => c.Size).ToArray(), head.Gap);
-                for (int i = 0; i < group.Count; i++) group[i].Place(places[i]);
+                for (int i = 0; i < group.Count; i++)
+                    group[i].Place(places[i], places[i].Y + group[i].Height > work.Bottom);
             }
             int next = 0;
             foreach (var card in _widgets)
@@ -109,8 +121,13 @@ namespace ChinaClock
             if (cards.Count == 0) return;
             Settings.Widgets.Column = "012";
             Point start = new Point(origin.Left, origin.Top - cards.TakeWhile(c => c != origin).Sum(c => c.Height + c.Gap));
-            var places = ArrangeColumn(start, Screen.FromControl(origin).WorkingArea, cards.Select(c => c.Size).ToArray(), origin.Gap);
-            for (int i = 0; i < cards.Count; i++) { cards[i].Place(places[i]); cards[i].RememberPosition(); }
+            Rectangle work = Screen.FromControl(origin).WorkingArea;
+            var places = ArrangeColumn(start, work, cards.Select(c => c.Size).ToArray(), origin.Gap);
+            for (int i = 0; i < cards.Count; i++)
+            {
+                cards[i].Place(places[i], places[i].Y + cards[i].Height > work.Bottom);
+                cards[i].RememberPosition();
+            }
             Settings.Save();
         }
 
