@@ -326,7 +326,7 @@ namespace ChinaClock
                     if (i == 0) Fill(g, Box(13, top, 262, 31), 8, P.SelBg);
                     var when = item.Date == _today ? "今天 " : "明天 ";
                     LabelText(g, when + Slot(item), Box(19, top, 98, 30), 13, Ink, true);
-                    LabelText(g, Settings.Widgets.Titles ? item.Text : "日程 " + (i + 1),
+                    LabelText(g, Settings.Widgets.TodayTitles ? item.Text : "日程 " + (i + 1),
                         Box(120, top, 145, 30), 13, P.Text);
                 }
             }
@@ -383,7 +383,7 @@ namespace ChinaClock
                     var item = rows[j];
                     int y = top + (PeriodRow - count * 26) / 2 + 26 * j;
                     LabelText(g, Slot(item), Box(85, y, 55, 25), 13, Ink, true);
-                    LabelText(g, Settings.Widgets.Titles ? item.Text : "日程", Box(141, y, rows.Count > limit ? 92 : 122, 25), 13, P.Text);
+                    LabelText(g, Settings.Widgets.MonthTitles ? item.Text : "日程", Box(141, y, rows.Count > limit ? 92 : 122, 25), 13, P.Text);
                 }
                 if (rows.Count > limit) LabelText(g, "+" + (rows.Count - limit), Box(228, top, 41, PeriodRow - 1), 12, P.Sub, false, TextFormatFlags.Right);
             }

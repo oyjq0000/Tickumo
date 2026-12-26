@@ -7,10 +7,10 @@ Mac 版使用 `Tickumo --mcp`，设置默认复制带 `--read-only` 的只读配
 ## 接入
 
 1. 把 `ChinaClockMcpBridge.exe` 和 `TaskbarChinaClock.exe` 放在同一目录。
-2. 在「设置 → 数据与备份 → MCP 接入（本地 AI）」点击「复制配置」。
-3. 将配置合并到 AI 客户端的 `mcpServers` 中，重启客户端。先试着问“这周有哪些日程？”
+2. 在「设置 → 备份与同步 → MCP 接入（本地 AI）」点击「复制提示词」。
+3. 把提示词粘贴到 AI 客户端的对话框，由客户端自己写入 MCP 配置；按它的提示重启客户端。先试着问“这周有哪些日程？”
 
-也可参考发布包里的 `mcp-config-sample.json`。手动配置时，把下面的 `command` 改为实际路径。
+提示词里带有本机桥接程序的实际路径。需要手动配置时，参考发布包里的 `mcp-config-sample.json`，把下面的 `command` 改为实际路径。
 
 ```json
 {

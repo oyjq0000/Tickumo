@@ -357,11 +357,9 @@ namespace ChinaClock
             Controls.Add(cb);
 
             MakeLabel("轮询间隔", _fText, P.Text, padL + 124, y + 4, 70, 18);
-            ComboBox cbo = new ComboBox();
-            cbo.DropDownStyle = ComboBoxStyle.DropDownList;
-            cbo.Font = _fText;
-            cbo.BackColor = P.Dark ? Color.FromArgb(40, 40, 40) : Color.White;
-            cbo.ForeColor = P.Text;
+            ComboBox cbo = new RoundComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = _fText,
+                FillColor = P.Dark ? Color.FromArgb(40, 40, 40) : Color.White, BorderColor = P.Border,
+                TextColor = P.Text, Accent = P.Accent, AccessibleName = "轮询间隔" };
             cbo.Size = new Size(Scale(96), Scale(24));
             cbo.Location = new Point(Scale(padL + 196), Scale(y));
             foreach (int m in PollOptions) cbo.Items.Add(m + " 分钟");

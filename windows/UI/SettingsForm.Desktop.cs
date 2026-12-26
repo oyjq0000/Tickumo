@@ -10,10 +10,8 @@ namespace ChinaClock
     {
         private readonly CheckBox[] _widgetChecks = new CheckBox[3];
         private readonly RoundButton[] _widgetAdjust = new RoundButton[3];
-        private CheckBox _showTitles;
         private ComboBox _peekKey, _quickKey;
         private Label _keyStatus;
-        private RoundButton _widgetReset;
         private ToolTip _widgetTips;
         private static readonly string[] KeysAvailable = new[] { "" }.Concat(
             "KNABDEFGHIJLMOPQRSTUVWXYZ".Select(c => c.ToString())).ToArray();
@@ -24,19 +22,6 @@ namespace ChinaClock
                 KeysAvailable.Select(k => k == "" ? "关闭" : "Ctrl + Alt + " + k).ToArray());
             combo.AccessibleName = name;
             return combo;
-        }
-
-        // 排在一行右侧的几个控件：从左到右靠左排，垂直居中，返回右边界。
-        private static int PlaceIn(Panel row, Control control, int left)
-        {
-            Size size = control.AutoSize ? control.GetPreferredSize(Size.Empty) : control.Size;
-            control.Bounds = new Rectangle(left, Math.Max(0, (row.Height - size.Height) / 2), size.Width, size.Height);
-            return left + size.Width;
-        }
-
-        private Label SideLabel(string text)
-        {
-            return new Label { Text = text, AutoSize = true, UseMnemonic = false, Font = _fCtl, ForeColor = P.Text, BackColor = P.Back };
         }
 
         private ToolTip WidgetTips
@@ -52,12 +37,12 @@ namespace ChinaClock
             }
         }
 
-        // ---------- 页 7 桌面组件：每个组件一行「调整… + 显示开关」，它自己的设置在弹窗里 ----------
+        // 页 3 桌面：每行一个组件或悬浮窗，都是「显示开关 + 调整」，各自的设置在弹窗里。
 
-        private void BuildWidgets()
+        private void BuildDesktop()
         {
             var w = Settings.Widgets;
-            AddPageTitle("桌面组件");
+            AddPageTitle("桌面");
             string[] titles = { "今日小卡", "倒数日", "常驻月历" };
             string[] notes = { "显示今明两天接下来的安排", "显示节日、生日和纪念日的倒数", "贴在桌面的月历，悬停看日程" };
             for (int i = 0; i < titles.Length; i++)
@@ -77,53 +62,65 @@ namespace ChinaClock
                 var cb = _widgetChecks[i] = NewCheck(w.Enabled[i]);
                 cb.Text = "在桌面显示";
                 cb.AccessibleName = "在桌面显示" + titles[i];
-                var row = new Panel { Height = Scale(32), BackColor = P.Back };
-                row.Controls.Add(adjust);
-                row.Controls.Add(cb);
-                row.Width = PlaceIn(row, adjust, PlaceIn(row, cb, 0) + Scale(18));
-                AddRow(titles[i], notes[i], row, false);
+                AddRow(titles[i], notes[i], SwitchRow(cb, adjust), false);
             }
 
-            // 以下三项为三个组件共用或不属于任何单个组件，留在页面上。
-            _showTitles = NewCheck(w.Titles);
-            _showTitles.AccessibleName = "显示日程标题";
-            AddRow("显示日程标题", "今日展开、日期悬停和三日、周视图里显示标题", _showTitles, false);
+            // 桌面伙伴和订阅额度是同一类东西：桌面上按需显示的悬浮窗。开关留在页上，细节在各自的弹窗里。
+            _cbCompanion = NewCheck(Settings.CompanionEnabled);
+            RoundButton companion = NewButton("调整", Scale(64), false);
+            companion.AccessibleName = "调整桌面伙伴";
+            companion.Click += delegate { OpenCompanionDialog(); };
+            AddRow("桌面伙伴", "二次元形象、互动动作与深夜关怀，不依赖订阅额度",
+                SwitchRow(ShowSwitch(_cbCompanion, "显示桌面伙伴"), companion), false);
 
+            _cbQuota = NewCheck(Settings.QuotaEnabled);
+            RoundButton quota = NewButton("调整", Scale(64), false);
+            quota.AccessibleName = "调整订阅额度";
+            quota.Click += delegate { OpenQuotaDialog(); };
+            AddRow("订阅额度", "独立显示紧凑能量条与详情；最多同时展示三个订阅",
+                SwitchRow(ShowSwitch(_cbQuota, "显示订阅额度"), quota), false);
+
+            // 两个快捷键为三个组件共用或不属于任何单个组件，留在页面上；
+            // 「显示日程标题」只作用于单张卡，在各组件的「调整」弹窗里。
             _peekKey = WidgetShortcut("临时查看组件", w.PeekKey);
             _quickKey = WidgetShortcut("快捷新建日程", w.QuickKey);
-            Label peekLabel = SideLabel("临时查看"), quickLabel = SideLabel("快捷新建");
+            Label peekLabel = _sheet.SideLabel("临时查看"), quickLabel = _sheet.SideLabel("快捷新建");
             var keys = new Panel { Height = Scale(32), BackColor = P.Back };
             keys.Controls.Add(peekLabel);
             keys.Controls.Add(_peekKey);
             keys.Controls.Add(quickLabel);
             keys.Controls.Add(_quickKey);
-            int x = PlaceIn(keys, peekLabel, 0);
-            x = PlaceIn(keys, _peekKey, x + Scale(6)) + Scale(12);
-            x = PlaceIn(keys, quickLabel, x);
-            keys.Width = PlaceIn(keys, _quickKey, x + Scale(6));
+            int x = _sheet.PlaceIn(keys, peekLabel, 0);
+            x = _sheet.PlaceIn(keys, _peekKey, x + Scale(6)) + Scale(12);
+            x = _sheet.PlaceIn(keys, quickLabel, x);
+            keys.Width = _sheet.PlaceIn(keys, _quickKey, x + Scale(6));
             _keyStatus = AddRow("快捷键", "", keys, false);
             WidgetTips.SetToolTip(_peekKey, "把组件临时提到最前面并暂停穿透，再按一次或按 Esc 收起");
             WidgetTips.SetToolTip(_quickKey, "直接打开日程编辑器，按 Ctrl+Enter 保存；不依赖组件");
-
-            _widgetReset = NewButton("恢复位置", Scale(96), false);
-            _widgetReset.Click += delegate
-            {
-                Array.Clear(Settings.Widgets.Locations, 0, 3);
-                Array.Clear(Settings.Widgets.Devices, 0, 3);
-                Settings.Widgets.Column = "012";
-                ApplyWidgets();
-            };
-            AddRow("组件位置", "恢复默认排列，清除贴边状态", _widgetReset, false);
             UpdateWidgetState();
         }
 
-        // 一个组件都没开时，只对组件生效的选项置灰。
+        // 一行右侧的「显示开关 + 调整按钮」，五个组件和悬浮窗同一种排法，按钮上下对齐。
+        private Panel SwitchRow(CheckBox show, RoundButton adjust)
+        {
+            var row = new Panel { Height = Scale(32), BackColor = P.Back };
+            row.Controls.Add(adjust);
+            row.Controls.Add(show);
+            row.Width = _sheet.PlaceIn(row, adjust, _sheet.PlaceIn(row, show, 0) + Scale(18));
+            return row;
+        }
+
+        private CheckBox ShowSwitch(CheckBox check, string accessibleName)
+        {
+            check.Text = "在桌面显示";
+            check.AccessibleName = accessibleName;
+            return check;
+        }
+
+        // 一个组件都没开时，只对组件生效的临时查看快捷键置灰。
         private void UpdateWidgetState()
         {
-            bool any = Settings.Widgets.Any;
-            _showTitles.Enabled = _peekKey.Enabled = any;
-            _widgetReset.Enabled = any;
-            _widgetReset.TextC = any ? P.Text : P.Sub; // 按钮是自绘的，置灰要自己给颜色
+            _peekKey.Enabled = Settings.Widgets.Any;
             ShowKeyStatus();
         }
 
@@ -139,12 +136,14 @@ namespace ChinaClock
             _keyStatus.ForeColor = text.EndsWith("被占用", StringComparison.Ordinal) ? P.Red : P.Sub;
         }
 
-        private void ApplyWidgets()
+        // 桌面页的保存。两个快捷键相同时撤回这次选择，页上其余开关照常生效。
+        private void ApplyDesktop()
         {
             var w = Settings.Widgets;
             if (_peekKey.SelectedIndex < 0 || _quickKey.SelectedIndex < 0) return;
             string peek = KeysAvailable[_peekKey.SelectedIndex], quick = KeysAvailable[_quickKey.SelectedIndex];
-            if (peek != "" && peek == quick)
+            bool conflict = peek != "" && peek == quick;
+            if (conflict)
             {
                 _building = true;
                 try
@@ -153,17 +152,33 @@ namespace ChinaClock
                     _quickKey.SelectedIndex = Array.IndexOf(KeysAvailable, w.QuickKey);
                 }
                 finally { _building = false; }
+            }
+            else
+            {
+                w.PeekKey = peek;
+                w.QuickKey = quick;
+            }
+            for (int i = 0; i < 3; i++) w.Enabled[i] = _widgetChecks[i].Checked;
+            Settings.Save();
+            if (_clock != null && !_clock.IsDisposed) _clock.SyncDesktopFeatures();
+            if (!conflict) UpdateWidgetState();
+            else
+            {
                 _keyStatus.Text = "两个快捷键不能相同";
                 _keyStatus.ForeColor = P.Red;
-                return;
             }
-            w.PeekKey = peek;
-            w.QuickKey = quick;
-            for (int i = 0; i < 3; i++) w.Enabled[i] = _widgetChecks[i].Checked;
-            w.Titles = _showTitles.Checked;
-            Settings.Save();
-            if (_clock != null && !_clock.IsDisposed) _clock.SyncWidgets();
-            UpdateWidgetState();
+        }
+
+        // 「桌面伙伴」弹窗：活跃度和自定义形象。显示开关留在桌面页上。
+        internal void OpenCompanionDialog()
+        {
+            using (var dialog = new CompanionDialog(_clock)) dialog.ShowDialog(this);
+        }
+
+        // 「订阅额度」弹窗：阈值、配色、刷新和来源。显示开关留在桌面页上。
+        internal void OpenQuotaDialog()
+        {
+            using (var dialog = new QuotaDialog(_clock)) dialog.ShowDialog(this);
         }
 
         internal void OpenSettingsPage(int page)
@@ -176,7 +191,7 @@ namespace ChinaClock
 
         internal void RefreshWidgetSettings()
         {
-            if (_page == 7 && Enabled) BuildPage();
+            if (_page == DesktopPage && Enabled) BuildPage();
         }
     }
 }

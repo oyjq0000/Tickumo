@@ -101,15 +101,41 @@ namespace ChinaClock
                 _hideTz = false;
             }
             Size second = _compactBottom.Length == 0 ? Size.Empty : TextRenderer.MeasureText(_compactBottom, _f2);
-            Size enlargedSize;
-            Font larger = FitLargerTimeFont(_compactTop, (int)_f1.Size, Settings.ClockFontSize, second.IsEmpty,
-                new Size(inner, maxHeight - (second.IsEmpty ? 0 : second.Height + 1)), out enlargedSize);
-            if (larger != null)
+            // 「自动」字号和只有时间一行时沿用原逻辑：时间用剩余空间放大，日期行保持基准字号。
+            // 「大」「更大」两行一起定档：日期行随主时间放大（不低于时间字号的八成），
+            // 放不下就少放大一档时间，剩余高度再让给日期行，上限见 MaximumDateFontSize。
+            if (second.IsEmpty || Settings.ClockFontSize == 0)
             {
+                Size enlargedSize;
+                Font larger = FitLargerTimeFont(_compactTop, (int)_f1.Size, Settings.ClockFontSize, second.IsEmpty,
+                    new Size(inner, maxHeight - (second.IsEmpty ? 0 : second.Height + 1)), out enlargedSize);
+                if (larger != null)
+                {
+                    _f1.Dispose();
+                    _f1 = larger;
+                    _fontScaleCache = -1;
+                    time = enlargedSize;
+                }
+            }
+            else
+            {
+                int dateSize;
+                Font balanced = FitBalancedTimeFont(_compactTop, _compactBottom, (int)_f1.Size, (int)_f2.Size,
+                    PreferredTimeFontSize((int)_f1.Size, Settings.ClockFontSize, false), inner, maxHeight, out dateSize);
+                bool enlarged = balanced.Size != _f1.Size;
                 _f1.Dispose();
-                _f1 = larger;
-                _fontScaleCache = -1;
-                time = enlargedSize;
+                _f1 = balanced;
+                if (enlarged) _fontScaleCache = -1;
+                time = TextRenderer.MeasureText(_compactTop, _f1);
+                dateSize = LargerLineFontSize(_compactBottom, (int)_f2.Size, MaximumDateFontSize((int)_f1.Size, dateSize),
+                    new Size(inner, maxHeight - time.Height - 1));
+                if (dateSize != (int)_f2.Size)
+                {
+                    _f2.Dispose();
+                    _f2 = new Font("Segoe UI", dateSize, FontStyle.Regular, GraphicsUnit.Pixel);
+                    _fontScaleCache = -1;
+                }
+                second = TextRenderer.MeasureText(_compactBottom, _f2);
             }
             ClockTextWidth = Math.Max(time.Width, second.Width);
             FitNote = _hideDate ? "已隐藏日期" : !_compactBottom.StartsWith(_dateText, StringComparison.Ordinal) ? "已精简日期" : "";

@@ -12,6 +12,8 @@ namespace ChinaClock
         {
             Reminders(check);
             ClockFontSizing(check);
+            DropdownList(check);
+            SyncEntries(check);
             ScrolledCalendar(check);
             LunarYears(check);
             CalendarWheelPaging(check);
@@ -24,6 +26,7 @@ namespace ChinaClock
             SecondTimezoneSetting(check);
             SettingsTextSpacing(check);
             SettingsControlConsistency(check);
+            SettingsPages(check);
             HolidayHeaderLayout(check);
             SavedPanelPosition(check);
             AgendaEditorPosition(check);
@@ -43,7 +46,7 @@ namespace ChinaClock
             opts.Read("WidgetMonthPosition", "-400,40");
             opts.Read("WidgetMonthDisplay", "Screen 2|992,40");
             opts.Read("WidgetMonthWorkArea", "1920,1040");
-            opts.Read("WidgetTitles", "True");
+            opts.Read("WidgetMonthTitles", "True");
             var lines = new List<string>();
             opts.Write(lines);
             var restored = new WidgetSettings();
@@ -64,7 +67,20 @@ namespace ChinaClock
             check("单卡交互、尺度和显示器位置可恢复，默认卡仍继承全局", !restored.Style(0).Pinned &&
                 month.Pinned && month.ClickThrough && month.Size == 115 && month.Font == 110 && month.Radius == 8 &&
                 month.Opacity == 75 && restored.Offsets[2] == new Point(992, 40) && restored.Devices[2] == "Screen 2" &&
-                restored.View == 7 && restored.Titles && restored.Column == "210", "");
+                restored.View == 7 && restored.MonthTitles && !restored.TodayTitles && restored.Column == "210", "");
+            // 「显示日程标题」按组件各存一份：旧版只有一个总开关，没有单项记录的组件沿用它的值。
+            bool perWidgetKeys = false, noSharedKey = true;
+            foreach (string line in lines)
+            {
+                if (line.StartsWith("WidgetTodayTitles=", StringComparison.Ordinal)) perWidgetKeys = true;
+                if (line.StartsWith("WidgetTitles=", StringComparison.Ordinal)) noSharedKey = false;
+            }
+            var legacy = new WidgetSettings();
+            legacy.Read("WidgetTitles", "True");
+            bool legacyApplies = legacy.TodayTitles && legacy.MonthTitles;
+            legacy.Read("WidgetMonthTitles", "False");
+            check("日程标题按组件各存一份，旧版总开关沿用为默认值",
+                perWidgetKeys && noSharedKey && legacyApplies && legacy.TodayTitles && !legacy.MonthTitles, "");
             check("拖边调整的尺寸独立保存，不改变原大小档位", month.ManualSize == new Size(481, 386) &&
                 restored.Style(0).ManualSize.IsEmpty && month.Size == 115, "");
             restored.Read("WidgetTodayDimensions", "-60,200");
@@ -297,6 +313,57 @@ namespace ChinaClock
                     check("放大任务栏字号时受槽位宽度和剩余行高限制", narrow == null && shortSlot == null, "");
                 }
             }
+
+            // 1080p 100% 紧凑双行「更大」：时间 15px 时日期行跟到 12px，而不是停在基准的 10px
+            int date, tighterDate, narrowDate, fallbackDate;
+            using (Font larger = ClockForm.FitBalancedTimeFont("14:34:49", "12/26 周六", 11, 10, 15, 78, 36, out date))
+            using (Font tighter = ClockForm.FitBalancedTimeFont("14:34:49", "12/26 周六", 11, 10, 15, 78, 34, out tighterDate))
+            using (Font narrowSlot = ClockForm.FitBalancedTimeFont("14:34:49", "12/26 周六", 11, 10, 15, 60, 36, out narrowDate))
+            {
+                check("放大任务栏时间时日期行跟着放大并保持八成以上",
+                    larger.Size == 15F && date == 12 && tighter.Size == 14F && tighterDate == 11
+                    && narrowSlot.Size == 13F && narrowDate == 10
+                    && ClockForm.MinimumDateFontSize(17, 12) == 14 && ClockForm.MaximumDateFontSize(15, 10) == 14
+                    && ClockForm.MaximumDateFontSize(17, 15) == 15 && ClockForm.MaximumDateFontSize(9, 12) == 12, "");
+            }
+            check("日期行用剩余高度和宽度继续放大",
+                ClockForm.LargerLineFontSize("12/26 周六", 10, 14, new Size(78, 15)) == 12
+                && ClockForm.LargerLineFontSize("12/26 周六", 10, 12, new Size(200, 30)) == 12
+                && ClockForm.LargerLineFontSize("12/26 周六", 11, 14, new Size(54, 30)) == 11, "");
+            using (Font fallback = ClockForm.FitBalancedTimeFont("14:34:49", "2026/12/26", 15, 11, 18, 109, 38, out fallbackDate))
+            {
+                check("哪一档都放不下放大的日期行时时间照旧放大", fallback.Size == 17F && fallbackDate == 11, "");
+            }
+        }
+
+        // 自绘下拉列表的纯计算；展开、键盘、鼠标和收起在 ClockResumeTest 的隔离桌面里验证
+        private static void DropdownList(Action<string, bool, string> check)
+        {
+            check("下拉列表的高亮行始终留在可视范围内",
+                RoundComboBox.KeepVisible(0, 3, 8, 14) == 0 && RoundComboBox.KeepVisible(5, 3, 8, 14) == 3
+                && RoundComboBox.KeepVisible(11, 3, 8, 14) == 4 && RoundComboBox.KeepVisible(13, 0, 8, 14) == 6
+                && RoundComboBox.KeepVisible(0, 0, 14, 3) == 0, "");
+            check("下拉列表按行命中，上下内边距外不算",
+                RoundComboBox.RowAt(5, 28, 4, 8) == 0 && RoundComboBox.RowAt(60, 28, 4, 8) == 2
+                && RoundComboBox.RowAt(2, 28, 4, 8) == -1 && RoundComboBox.RowAt(300, 28, 4, 8) == -1, "");
+            check("F4 和 Alt+↓ 展开下拉列表，Alt+F4 和单独的 ↓ 不展开",
+                RoundComboBox.OpensList(0x73, false) && RoundComboBox.OpensList(0x28, true)
+                && !RoundComboBox.OpensList(0x73, true) && !RoundComboBox.OpensList(0x28, false), "");
+        }
+
+        // 「备份与同步」页的两个入口：MCP 提示词和预览版的更新提示文案
+        private static void SyncEntries(Action<string, bool, string> check)
+        {
+            string prompt = SettingsForm.McpSetupPrompt(@"C:\App\ChinaClockMcpBridge.exe", null);
+            string portable = SettingsForm.McpSetupPrompt(@"C:\App\ChinaClockMcpBridge.exe", @"D:\Data");
+            check("MCP 接入提示词带桥接程序路径，便携目录时才带数据目录",
+                prompt.Contains(@"C:\App\ChinaClockMcpBridge.exe") && prompt.Contains("china-clock")
+                && !prompt.Contains("CHINA_CLOCK_DATA_DIR")
+                && portable.Contains("CHINA_CLOCK_DATA_DIR") && portable.Contains(@"D:\Data"), "");
+            bool preview = BuildVersion.Label.EndsWith("-preview", StringComparison.Ordinal);
+            check("同版本号的正式版不写成「发现新版本」",
+                SettingsForm.ReleaseNotice("v" + BuildVersion.Number) == (preview ? "正式版 v" + BuildVersion.Number + " 已发布" : "发现新版本 v" + BuildVersion.Number)
+                && SettingsForm.ReleaseNotice("v99.0") == "发现新版本 v99.0", "");
         }
 
         private static void ScrolledCalendar(Action<string, bool, string> check)
@@ -851,7 +918,7 @@ namespace ChinaClock
 
         private static void SettingsHeaderRendering(Action<string, bool, string> check)
         {
-            using (var form = new SettingsForm(null, 1))
+            using (var form = new SettingsForm(null, SettingsForm.ClockPage))
             {
                 Panel content = Read<Panel>(form, "_content");
                 using (var frame = new Bitmap(form.ClientSize.Width, form.ClientSize.Height))
@@ -875,7 +942,7 @@ namespace ChinaClock
         private static void SettingsFontPreviews(Action<string, bool, string> check)
         {
             using (var clock = new TaskbarTimeDialog(null))
-            using (var calendar = new SettingsForm(null, 0))
+            using (var calendar = new SettingsForm(null, SettingsForm.AppearancePage))
             {
                 ComboBox clockSize = Read<ComboBox>(clock, "_cboClockFontSize");
                 int savedClockSize = Settings.ClockFontSize;
@@ -977,7 +1044,7 @@ namespace ChinaClock
                 Settings.MainTzId = "China Standard Time";
                 Settings.SecondTzId = "GMT Standard Time";
                 Settings.SecondTzLabel = "伦敦";
-                using (var form = new SettingsForm(null, 1))
+                using (var form = new SettingsForm(null, SettingsForm.ClockPage))
                 {
                     ComboBox main = Read<ComboBox>(form, "_cboMainTz");
                     ComboBox second = Read<ComboBox>(form, "_cboTz");
@@ -1009,9 +1076,9 @@ namespace ChinaClock
 
         private static void SettingsTextSpacing(Action<string, bool, string> check)
         {
-            using (var form = new SettingsForm(null, 4))
+            using (var form = new CompanionDialog(null))
             {
-                Panel content = Read<Panel>(form, "_content");
+                Panel content = Base<Panel>(form, "Content");
                 Label description = null;
                 Panel buttons = null;
                 foreach (Control control in content.Controls)
@@ -1030,21 +1097,15 @@ namespace ChinaClock
 
         private static void SettingsControlConsistency(Action<string, bool, string> check)
         {
-            using (var interact = new SettingsForm(null, 2))
-            using (var quota = new SettingsForm(null, 5))
+            using (var clockPage = new SettingsForm(null, SettingsForm.ClockPage))
+            using (var agendaPage = new SettingsForm(null, SettingsForm.AgendaPage))
+            using (var quota = new QuotaDialog(null))
             {
-                ComboBox left = Read<ComboBox>(interact, "_cboClickL");
-                ComboBox middle = Read<ComboBox>(interact, "_cboClickM");
-                ComboBox advance = Read<ComboBox>(interact, "_cboAdv");
-                check("提醒与交互页三个下拉框保持等宽",
+                ComboBox left = Read<ComboBox>(clockPage, "_cboClickL");
+                ComboBox middle = Read<ComboBox>(clockPage, "_cboClickM");
+                ComboBox advance = Read<ComboBox>(agendaPage, "_cboAdv");
+                check("鼠标动作和提醒提前的下拉框保持等宽",
                     left.Width == middle.Width && middle.Width == advance.Width, "");
-                var history = Read<CheckBox>(interact, "_cbReminderHistory");
-                bool saved = Settings.ReminderHistoryEnabled;
-                history.Checked = !saved;
-                bool applied = Settings.ReminderHistoryEnabled == !saved;
-                history.Checked = saved;
-                check("提醒历史仅按设置页选择启用并可关闭",
-                    applied && Settings.ReminderHistoryEnabled == saved, "");
 
                 RoundNumericUpDown threshold = Read<NumericUpDown>(quota, "_numQuotaWarning") as RoundNumericUpDown;
                 RoundButton[] colors = Read<RoundButton[]>(quota, "_quotaColorButtons");
@@ -1052,21 +1113,30 @@ namespace ChinaClock
                 foreach (RoundButton button in colors)
                     if (button == null || !button.Primary) rounded = false;
                 check("订阅阈值输入框和三种状态配色按钮使用统一圆角控件", rounded, "");
+
+                // 提醒历史在「日程与提醒」页：只按用户的选择启用，并能关掉。
+                var history = Read<CheckBox>(agendaPage, "_cbReminderHistory");
+                bool historySaved = Settings.ReminderHistoryEnabled;
+                history.Checked = !historySaved;
+                bool historyApplied = Settings.ReminderHistoryEnabled == !historySaved;
+                history.Checked = historySaved;
+                check("提醒历史仅按设置页选择启用并可关闭",
+                    historyApplied && Settings.ReminderHistoryEnabled == historySaved, "");
             }
 
             // H1：列表外的提前量（如 7 分钟）原值保留、下拉如实显示，改同页其他设置不写回。
             int savedAdv = Settings.RemindAdvanceMinutes;
-            bool savedHotkey = Settings.HotkeyEnabled;
+            bool savedFetch = Settings.AutoFetchHolidays;
             try
             {
                 Settings.RemindAdvanceMinutes = 7;
-                using (var form = new SettingsForm(null, 2))
+                using (var form = new SettingsForm(null, SettingsForm.AgendaPage))
                 {
                     ComboBox adv = Read<ComboBox>(form, "_cboAdv");
                     bool truthy = adv.SelectedItem as string == "7 分钟" && adv.Items.Count == 8;
-                    Read<CheckBox>(form, "_cbHotkey").Checked = !savedHotkey;
+                    Read<CheckBox>(form, "_cbAutoFetch").Checked = !savedFetch;
                     bool untouched = Settings.RemindAdvanceMinutes == 7;
-                    Read<CheckBox>(form, "_cbHotkey").Checked = savedHotkey;
+                    Read<CheckBox>(form, "_cbAutoFetch").Checked = savedFetch;
                     int plain = adv.Items.IndexOf("5 分钟");
                     adv.SelectedIndex = plain;
                     bool rechosen = plain >= 0 && Settings.RemindAdvanceMinutes == 5;
@@ -1077,7 +1147,7 @@ namespace ChinaClock
             finally
             {
                 Settings.RemindAdvanceMinutes = savedAdv;
-                Settings.HotkeyEnabled = savedHotkey;
+                Settings.AutoFetchHolidays = savedFetch;
                 Settings.Save();
             }
 
@@ -1092,12 +1162,165 @@ namespace ChinaClock
                 Settings.ApplyLine("ThemeMode", "-1");
                 bool negative = Settings.ThemeMode == 0;
                 Settings.ApplyLine("ThemeMode", "5");
-                using (var look = new SettingsForm(null, 0))
+                using (var look = new SettingsForm(null, SettingsForm.AppearancePage))
                     check("H6 主题模式越界读入回退跟随系统且单选如实选中",
                         dark && high && negative && Read<RadioButton>(look, "_rbFollow").Checked,
                         Settings.ThemeMode.ToString());
             }
             finally { Settings.ThemeMode = savedTheme; }
+        }
+
+        // 导航六页：每页一屏放得下；低频设置各归其位，桌面页的显示开关即时保存。
+        private static void SettingsPages(Action<string, bool, string> check)
+        {
+            bool companionSaved = Settings.CompanionEnabled, quotaSaved = Settings.QuotaEnabled;
+            try
+            {
+                Settings.CompanionEnabled = false;
+                Settings.QuotaEnabled = false;
+                string[] items = (string[])typeof(SettingsForm).GetField("NavItems", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+                for (int page = 0; page <= SettingsForm.AboutPage; page++)
+                {
+                    using (var form = new SettingsForm(null, page))
+                    {
+                        Panel content = Read<Panel>(form, "_content");
+                        check("「" + items[page] + "」页一屏放得下，不用滚动",
+                            (int)Read<object>(form, "_page") == page && items.Length == SettingsForm.AboutPage + 1
+                            && content.DisplayRectangle.Height <= content.ClientSize.Height && !content.VerticalScroll.Visible, "");
+                    }
+                }
+
+                using (var form = new SettingsForm(null, SettingsForm.DesktopPage))
+                {
+                    CheckBox[] show = Read<CheckBox[]>(form, "_widgetChecks");
+                    RoundButton[] adjust = Read<RoundButton[]>(form, "_widgetAdjust");
+                    CheckBox companion = Read<CheckBox>(form, "_cbCompanion"), quota = Read<CheckBox>(form, "_cbQuota");
+                    companion.Checked = true;
+                    quota.Checked = true;
+                    check("桌面页的显示开关样式一致，勾选桌面伙伴和订阅额度即时保存",
+                        show.Length == 3 && adjust.Length == 3 && companion.Text == show[0].Text && quota.Text == show[0].Text
+                        && Settings.CompanionEnabled && Settings.QuotaEnabled, "");
+                    check("「显示日程标题」不再放在桌面页，由各组件自己的弹窗负责",
+                        !HasRow(Read<Panel>(form, "_content"), "显示日程标题"), "");
+                }
+
+                // 「显示日程标题」跟着单张卡走：今日小卡和常驻月历各有开关，倒数日不需要。
+                bool todayTitles = Settings.Widgets.TodayTitles, monthTitles = Settings.Widgets.MonthTitles;
+                WidgetStyle todayStyle = Settings.Widgets.Styles[0].Copy(), monthStyle = Settings.Widgets.Styles[2].Copy();
+                try
+                {
+                    using (var countdown = new WidgetStyleDialog(WidgetKind.Countdown))
+                        check("倒数日的设置里没有日程标题开关", Read<CheckBox>(countdown, "_titles") == null, "");
+                    foreach (WidgetKind kind in new[] { WidgetKind.Today, WidgetKind.Month })
+                    {
+                        bool own = kind == WidgetKind.Today ? Settings.Widgets.TodayTitles : Settings.Widgets.MonthTitles;
+                        bool other = kind == WidgetKind.Today ? Settings.Widgets.MonthTitles : Settings.Widgets.TodayTitles;
+                        using (var dialog = new WidgetStyleDialog(kind))
+                        {
+                            Read<CheckBox>(dialog, "_titles").Checked = !own;
+                            dialog.Commit();
+                        }
+                        bool ownNow = kind == WidgetKind.Today ? Settings.Widgets.TodayTitles : Settings.Widgets.MonthTitles;
+                        bool otherNow = kind == WidgetKind.Today ? Settings.Widgets.MonthTitles : Settings.Widgets.TodayTitles;
+                        check(DesktopWidgetForm.Names[(int)kind] + "的日程标题开关只作用于这一张卡", ownNow == !own && otherNow == other, "");
+                    }
+                }
+                finally
+                {
+                    // Commit 会把这张卡标成单独设置，样式和标题都还原，不影响后面的检查。
+                    Settings.Widgets.Styles[0] = todayStyle;
+                    Settings.Widgets.Styles[2] = monthStyle;
+                    Settings.Widgets.TodayTitles = todayTitles;
+                    Settings.Widgets.MonthTitles = monthTitles;
+                    Settings.Save();
+                }
+
+                using (var companion = new CompanionDialog(null))
+                using (var quota = new QuotaDialog(null))
+                    check("桌面伙伴和订阅额度的设置各自在弹窗里",
+                        Read<ComboBox>(companion, "_cboCompanionActivity").Items.Count == 3
+                        && Read<RoundButton[]>(quota, "_quotaColorButtons").Length == 3, "");
+
+                // 各页的行各归其位。
+                using (var clock = new SettingsForm(null, SettingsForm.ClockPage))
+                using (var agenda = new SettingsForm(null, SettingsForm.AgendaPage))
+                using (var sync = new SettingsForm(null, SettingsForm.SyncPage))
+                using (var about = new SettingsForm(null, SettingsForm.AboutPage))
+                {
+                    Panel clockRows = Read<Panel>(clock, "_content"), agendaRows = Read<Panel>(agenda, "_content");
+                    Panel syncRows = Read<Panel>(sync, "_content"), aboutRows = Read<Panel>(about, "_content");
+                    check("系统时间设置的入口并在时钟页「显示本地时间」一行",
+                        HasRow(clockRows, "显示本地时间") && HasRow(clockRows, "任务栏时间")
+                        && !HasRow(clockRows, "系统时间设置") && HasButton(clockRows, "系统时间设置"), "");
+                    check("日程与提醒页留提醒、日程和假日，同步入口去了备份与同步页",
+                        HasRow(agendaRows, "保存提醒历史") && HasRow(agendaRows, "日程提醒提前") && HasRow(agendaRows, "日程管理")
+                        && HasRow(agendaRows, "节假日配置") && HasRow(agendaRows, "假日数据") && !HasRow(agendaRows, "飞书同步")
+                        && HasRow(syncRows, "日历订阅（ICS）") && HasRow(syncRows, "飞书同步") && HasRow(syncRows, "CalDAV · iCloud")
+                        && HasRow(syncRows, "导出配置") && HasRow(syncRows, "导入配置") && HasRow(syncRows, "MCP 接入（本地 AI）")
+                        && RowCount(syncRows) == 6, "");
+                    check("关于页只留官网、重置和开机自启，其余入口去掉",
+                        HasRow(aboutRows, "当前版本") && HasRow(aboutRows, "自动检查更新") && HasRow(aboutRows, "开机自启")
+                        && HasRow(aboutRows, "官网") && HasRow(aboutRows, "重置") && !HasRow(aboutRows, "发布页")
+                        && !HasRow(aboutRows, "使用指南") && !HasRow(aboutRows, "问题反馈") && !HasRow(aboutRows, "诊断信息")
+                        && Read<Panel>(about, "_nav").Controls.Count == 1 && Read<Panel>(about, "_nav").Controls[0] is Label, "");
+                }
+
+                // 重置弹窗：勾哪项重置哪项；「全部设置」包含三个位置。
+                using (var reset = new ResetDialog(null, null))
+                {
+                    RoundButton button = Read<RoundButton>(reset, "_reset");
+                    CheckBox clockPosition = Read<CheckBox>(reset, "_clockPosition");
+                    CheckBox widgetPositions = Read<CheckBox>(reset, "_widgetPositions");
+                    CheckBox overlayPosition = Read<CheckBox>(reset, "_overlayPosition");
+                    CheckBox everything = Read<CheckBox>(reset, "_everything");
+                    bool anyWidgets = Settings.Widgets.Any;
+                    bool idle = !button.Enabled && !clockPosition.Checked && !widgetPositions.Checked && !overlayPosition.Checked
+                        && !everything.Checked && widgetPositions.Enabled == anyWidgets;
+                    clockPosition.Checked = true;
+                    bool oneItem = button.Enabled;
+                    everything.Checked = true;
+                    bool allOn = button.Enabled && clockPosition.Checked && widgetPositions.Checked && overlayPosition.Checked
+                        && !clockPosition.Enabled && !widgetPositions.Enabled && !overlayPosition.Enabled;
+                    everything.Checked = false;
+                    check("重置弹窗按勾选执行，全部设置包含三个位置，取消后还原",
+                        idle && oneItem && allOn && button.Enabled && clockPosition.Checked && !overlayPosition.Checked
+                        && clockPosition.Enabled && overlayPosition.Enabled && widgetPositions.Enabled == anyWidgets, "");
+                }
+            }
+            finally
+            {
+                Settings.CompanionEnabled = companionSaved;
+                Settings.QuotaEnabled = quotaSaved;
+                Settings.Save();
+            }
+        }
+
+        private static bool HasRow(Panel content, string title)
+        {
+            foreach (Control c in content.Controls)
+                if (c is Label && c.Text == title) return true;
+            return false;
+        }
+
+        private static bool HasButton(Panel content, string text)
+        {
+            foreach (Control c in content.Controls)
+            {
+                RoundButton button = c as RoundButton;
+                if (button != null && button.Text == text) return true;
+                Panel panel = c as Panel;
+                if (panel == null) continue;
+                foreach (Control inner in panel.Controls)
+                    if (inner is RoundButton && inner.Text == text) return true;
+            }
+            return false;
+        }
+
+        private static int RowCount(Panel content)
+        {
+            int rows = 0;
+            foreach (Control c in content.Controls) if (c is Label && c.Height == 1) rows++;
+            return rows;
         }
 
         private static void HolidayHeaderLayout(Action<string, bool, string> check)
@@ -1213,6 +1436,12 @@ namespace ChinaClock
         private static T Read<T>(object target, string field)
         {
             return (T)target.GetType().GetField(field, PrivateInstance).GetValue(target);
+        }
+
+        // 行式面板声明在弹窗基类 RowDialog 上。
+        private static T Base<T>(object target, string field)
+        {
+            return (T)target.GetType().BaseType.GetField(field, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(target);
         }
 
         private static void Write(object target, string field, object value)

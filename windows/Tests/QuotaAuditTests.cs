@@ -104,10 +104,10 @@ namespace ChinaClock
                 DesktopOverlayForm.CollapsedSizeForLayout(DesktopOverlayLayout.CompanionOnly, 0, 1f) == new Size(140, 230)
                 && DesktopOverlayForm.CollapsedSizeForLayout(DesktopOverlayLayout.QuotaOnly, 1, 1f) == new Size(190, 158)
                 && DesktopOverlayForm.CollapsedSizeForLayout(DesktopOverlayLayout.QuotaOnly, 3, 1.5f) == new Size(300, 225), "");
-            int[] refreshValues = SettingsForm.QuotaRefreshValues(15);
+            int[] refreshValues = QuotaDialog.QuotaRefreshValues(15);
             check("非预设刷新间隔保留在下拉值中且预设间隔不重复",
                 Array.IndexOf(refreshValues, 15) >= 0 && refreshValues.Length == 6
-                && SettingsForm.QuotaRefreshValues(5).Length == 5, string.Join(",", refreshValues));
+                && QuotaDialog.QuotaRefreshValues(5).Length == 5, string.Join(",", refreshValues));
             bool sqliteError = false;
             try { CcSwitchDatabase.TryReadRow(5); }
             catch (QuotaQueryException) { sqliteError = true; }

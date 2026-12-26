@@ -265,8 +265,9 @@ namespace ChinaClock
 
         private ComboBox Choice(string name, int x, int width, string[] options)
         {
-            var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat,
-                BackColor = P.SelBg, ForeColor = P.Text, AccessibleName = name, Font = _fBtn,
+            var combo = new RoundComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
+                FillColor = P.SelBg, BorderColor = P.Border, TextColor = P.Text, Accent = P.Accent,
+                AccessibleName = name, Font = _fBtn,
                 Bounds = new Rectangle(S(x), S(312), S(width), S(28)) };
             combo.Items.AddRange(options);
             combo.SelectedIndex = 0;

@@ -857,7 +857,8 @@ namespace ChinaClock
             if (Settings.CompactClock)
             {
                 int compactWidth = Math.Max(1, Math.Min(maxW, r.Width + 10));
-                FitCompact(compactWidth, h, Math.Max(0, h - 4));
+                // 紧凑双行只有两行，上下各留 1px（h-2），给放大后的日期行留出高度
+                FitCompact(compactWidth, h, Math.Max(0, h - 2));
                 PlaceClock(r, vertical, compactWidth, h, sig);
                 return;
             }
@@ -939,20 +940,64 @@ namespace ChinaClock
             if (_dateText.Length > 0 && !_hideDate) extraRowsHeight += s2.Height + 1;
             if (_tzText.Length > 0 && !_hideTz) extraRowsHeight += s4.Height + 1;
 
-            // 先确定能完整显示的行，再用剩余空间放大主时间。
-            Size enlargedSize;
-            Font enlargedFont = FitLargerTimeFont(timeRow, (int)_f1.Size, Settings.ClockFontSize, timeOnly,
-                new Size(maxW - padding, maxHeight - extraRowsHeight), out enlargedSize);
-            if (enlargedFont != null)
+            // 先确定能完整显示的行，再用剩余空间放大主时间。「大」「更大」带日期行时两行
+            // 一起定档：日期行随主时间放大（不低于时间字号的八成），放不下就少放大一档时间。
+            // 「自动」字号不放大时间，各行沿用基准字号。
+            bool hasDate = _dateText.Length > 0 && !_hideDate;
+            bool enlargeDate = Settings.ClockFontSize > 0 && (hasDate || weekSize.Height > 0);
+            int reservedDate = (int)_f2.Size;
+            if (enlargeDate && hasDate)
             {
+                int others = extraRowsHeight - (s2.Height + 1); // 星期行、第二时区行
+                Font balanced = FitBalancedTimeFont(timeRow, _dateText, (int)_f1.Size, reservedDate,
+                    PreferredTimeFontSize((int)_f1.Size, Settings.ClockFontSize, timeOnly),
+                    maxW - padding, maxHeight - others, out reservedDate);
+                if (balanced.Size != _f1.Size) _fontScaleCache = -1f;
                 _f1.Dispose();
-                _f1 = enlargedFont;
-                _fontScaleCache = -1f; // 下一次测量重新生成基准字体
-                timeSize = enlargedSize;
+                _f1 = balanced;
+                timeSize = TextRenderer.MeasureText(timeRow, _f1);
+            }
+            else
+            {
+                Size enlargedSize;
+                Font enlargedFont = FitLargerTimeFont(timeRow, (int)_f1.Size, Settings.ClockFontSize, timeOnly,
+                    new Size(maxW - padding, maxHeight - extraRowsHeight), out enlargedSize);
+                if (enlargedFont != null)
+                {
+                    _f1.Dispose();
+                    _f1 = enlargedFont;
+                    _fontScaleCache = -1f; // 下一次测量重新生成基准字体
+                    timeSize = enlargedSize;
+                }
             }
 
+            // 日期行连同分行的星期行用剩余空间放大到放得下的最大档，上限见 MaximumDateFontSize。
+            if (enlargeDate)
+            {
+                for (int size = MaximumDateFontSize((int)_f1.Size, reservedDate); size > (int)_f2.Size; size--)
+                {
+                    Font candidate = new Font("Segoe UI", size, FontStyle.Regular, GraphicsUnit.Pixel);
+                    Size date = hasDate ? TextRenderer.MeasureText(_dateText, candidate) : Size.Empty;
+                    Size week = weekRow.Length > 0 ? TextRenderer.MeasureText(weekRow, candidate) : Size.Empty;
+                    int used = timeSize.Height + (week.Height > 0 ? week.Height + 1 : 0) + (date.Height > 0 ? date.Height + 1 : 0)
+                        + (!_hideTz && s4.Height > 0 ? s4.Height + 1 : 0);
+                    if (used > maxHeight || date.Width + padding > maxW || week.Width + padding > maxW)
+                    {
+                        candidate.Dispose();
+                        break;
+                    }
+                    _f2.Dispose();
+                    _f2 = candidate;
+                    _fontScaleCache = -1f;
+                    weekSize = week;
+                }
+            }
+            Size dateExtent = hasDate ? TextRenderer.MeasureText(_dateText, _f2) : Size.Empty;
+            extraRowsHeight = (weekSize.Height > 0 ? weekSize.Height + 1 : 0) + (dateExtent.Height > 0 ? dateExtent.Height + 1 : 0)
+                + (!_hideTz && s4.Height > 0 ? s4.Height + 1 : 0);
+
             ClockTextWidth = Math.Max(Math.Max(timeSize.Width, weekSize.Width),
-                Math.Max(_hideDate ? 0 : s2.Width, _hideTz ? 0 : s4.Width));
+                Math.Max(dateExtent.Width, _hideTz ? 0 : s4.Width));
             FitNote = (_hideDate || _hideTz || (mode == ClockLineMode.NoWeek && _weekText.Length > 0))
                 ? "已隐藏次要信息" : "";
             int w = Math.Max(r.Width + 10, ClockTextWidth + padding);
@@ -1244,6 +1289,78 @@ namespace ChinaClock
         {
             float scale = (timeOnly ? 1.30f : 1f) + 0.18f * fontSize;
             return (int)Math.Round(baseSize * scale);
+        }
+
+        // 两行同显时日期行跟随主时间：日期行不低于时间字号的八成，最多到九成。
+        // 基准字号已经超出这个范围时（窄栏缩放后）以基准为界，只放大不缩小。
+        internal const float DateFloorRatio = 0.8f, DateCeilingRatio = 0.9f;
+
+        internal static int MinimumDateFontSize(int timeSize, int dateSize)
+        {
+            return Math.Max(dateSize, (int)Math.Round(timeSize * DateFloorRatio, MidpointRounding.AwayFromZero));
+        }
+
+        internal static int MaximumDateFontSize(int timeSize, int dateSize)
+        {
+            return Math.Max(dateSize, (int)Math.Round(timeSize * DateCeilingRatio, MidpointRounding.AwayFromZero));
+        }
+
+        // 主时间从 preferred 逐档退到基准，取第一个连日期行一起放得下的档位：
+        // 日期行按 MinimumDateFontSize 预留高度，空间不够时时间因此少放大几档。
+        // 哪一档都带不动放大的日期行时退回原规则：时间照旧放大，日期行保持基准字号。
+        // 返回该档的时间字体，reservedDateSize 是这一档下日期行的起始字号。
+        internal static Font FitBalancedTimeFont(string timeText, string dateText, int timeSize, int dateSize,
+            int preferred, int width, int height, out int reservedDateSize)
+        {
+            for (int size = preferred; size > timeSize; size--)
+            {
+                Font candidate = new Font("Segoe UI", size, FontStyle.Regular, GraphicsUnit.Pixel);
+                int need = MinimumDateFontSize(size, dateSize);
+                if (FitsWithDate(timeText, candidate, dateText, need, width, height))
+                {
+                    reservedDateSize = need;
+                    return candidate;
+                }
+                candidate.Dispose();
+            }
+            for (int size = preferred; size > timeSize; size--)
+            {
+                Font candidate = new Font("Segoe UI", size, FontStyle.Regular, GraphicsUnit.Pixel);
+                if (FitsWithDate(timeText, candidate, dateText, dateSize, width, height))
+                {
+                    reservedDateSize = dateSize;
+                    return candidate;
+                }
+                candidate.Dispose();
+            }
+            reservedDateSize = dateSize;
+            return new Font("Segoe UI", timeSize, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+
+        private static bool FitsWithDate(string timeText, Font candidate, string dateText, int dateSize, int width, int height)
+        {
+            Size extent = TextRenderer.MeasureText(timeText, candidate);
+            return extent.Width <= width && extent.Height + 1 + LineHeight(dateText, dateSize) <= height;
+        }
+
+        // 文字在 room 内放得下的最大字号：从 ceiling 逐档回落，都不行时保持 from。
+        internal static int LargerLineFontSize(string text, int from, int ceiling, Size room)
+        {
+            for (int size = ceiling; size > from; size--)
+            {
+                using (Font font = new Font("Segoe UI", size, FontStyle.Regular, GraphicsUnit.Pixel))
+                {
+                    Size extent = TextRenderer.MeasureText(text, font);
+                    if (extent.Width <= room.Width && extent.Height <= room.Height) return size;
+                }
+            }
+            return from;
+        }
+
+        private static int LineHeight(string text, int size)
+        {
+            using (Font font = new Font("Segoe UI", size, FontStyle.Regular, GraphicsUnit.Pixel))
+                return TextRenderer.MeasureText(text, font).Height;
         }
 
         // 任务栏底色采样：在后台线程用 CopyFromScreen 抓取任务栏像素条，取"均匀条"
@@ -1676,8 +1793,8 @@ namespace ChinaClock
                 overlay = new DesktopOverlayForm(layout, needsQuota ? _quotaService : null);
                 _desktopOverlay = overlay;
                 overlay.OpenCalendarRequested += delegate { TogglePanel(); };
-                overlay.CompanionSettingsRequested += delegate { ShowSettings(4); };
-                overlay.QuotaSettingsRequested += delegate { ShowSettings(5); };
+                overlay.CompanionSettingsRequested += delegate { OverlayPreferences(true); };
+                overlay.QuotaSettingsRequested += delegate { OverlayPreferences(false); };
                 overlay.DisableCompanionRequested += delegate { DisableOverlayModule(true); };
                 overlay.DisableQuotaRequested += delegate { DisableOverlayModule(false); };
                 overlay.FormClosed += delegate
@@ -1861,6 +1978,13 @@ namespace ChinaClock
                 _panel.Close();
                 OpenPanel();
             }
+        }
+
+        // 桌面页保存后调用：只同步桌面伙伴、订阅额度和组件，不像 RefreshSettings 那样重开月历面板。
+        internal void SyncDesktopFeatures()
+        {
+            SyncDesktopOverlay();
+            SyncWidgets();
         }
 
         // ---- 交互 ----

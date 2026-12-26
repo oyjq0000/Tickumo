@@ -138,7 +138,8 @@ namespace ChinaClock
                 {
                     if (key == "quick") clock.QuickEntryOn(day);
                     else if (key == "peek") clock.PeekFromPanel();
-                    else clock.NavigateSettings(key == "preferences" ? 7 : key == "sync" ? 3 : 0);
+                    else clock.NavigateSettings(key == "preferences" ? SettingsForm.DesktopPage
+                        : key == "sync" ? SettingsForm.SyncPage : SettingsForm.AppearancePage);
                 });
                 return;
             }

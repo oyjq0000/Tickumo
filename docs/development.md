@@ -27,7 +27,7 @@ powershell -File scripts/verify.ps1
 
 桌面检查的测试进程按 DPI 感知运行，布局跟随当前显示缩放，而不是被系统虚拟化成 96 DPI。在 125%、150% 这类非整数缩放的机器上，组件的手动尺寸按整 DIP 保存，拖动松手后对侧边缘可能有 1 个设备像素的取整误差，缩放检查对此留了余量；100% 缩放下仍要求完全吻合。
 
-主程序支持 `--show-panel`、`--settings`、`--settings:0` 至 `--settings:8`（8 直接打开「关于与更新」页）、`--agenda-demo`、`--list-demo`、`--picker-demo`、`--day-detail`、`--feishu-demo`、`--quota-demo` 等界面测试入口。可用 `--pretend-dock:left`、`--pretend-dock:top` 或 `--pretend-dock:right` 模拟任务栏停靠位置。
+主程序支持 `--show-panel`、`--settings`、`--settings:0` 至 `--settings:5`（5 直接打开「关于与更新」页）、`--agenda-demo`、`--list-demo`、`--picker-demo`、`--day-detail`、`--feishu-demo`、`--quota-demo` 等界面测试入口。可用 `--pretend-dock:left`、`--pretend-dock:top` 或 `--pretend-dock:right` 模拟任务栏停靠位置。
 
 ## 版本与程序更新
 

@@ -59,6 +59,7 @@ internal static class ClockResumeTest
             if (args.Length > 1 && args[1] == "--widget-settings") { CheckWidgetSettingsPage(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--owned-modal") { CheckOwnedModal(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--toolbar") { CheckToolbar(app, data); return 0; }
+            if (args.Length > 1 && args[1] == "--dropdown") { CheckDropdownList(app); CheckCalDavDialog(app); return 0; }
             Check(app);
             CheckOwnedModal(app, data);
             CheckAgendaFocus(app);
@@ -67,6 +68,8 @@ internal static class ClockResumeTest
             CheckDesktopWidgets(app, data);
             CheckWidgetActions(app, data);
             CheckToolbar(app, data);
+            CheckDropdownList(app);
+            CheckCalDavDialog(app);
             CheckAboutPage(app, data);
             CheckWidgetSettingsPage(app, data);
             CheckWidgetResizing(app, data);
@@ -289,6 +292,8 @@ internal static class ClockResumeTest
         const BindingFlags f = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
         var clockType = app.GetType("ChinaClock.ClockForm", true);
         var releaseType = app.GetType("ChinaClock.AppRelease", true);
+        int about = (int)app.GetType("ChinaClock.SettingsForm", true)
+            .GetField("AboutPage", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).GetValue(null);
         var version = app.GetName().Version;
         string newer = "v" + version.Major + "." + (version.Minor + 1);
         string preferences = Path.Combine(data, "updates.json");
@@ -297,18 +302,19 @@ internal static class ClockResumeTest
             File.WriteAllText(Path.Combine(data, "settings.ini"),
                 "AutoFetchHolidays=False\nHotkeyEnabled=False\nAccent=#D97941\nThemeMode=" + theme + "\n");
             File.Delete(preferences);
-            // --settings:8 opens the about page directly; opening it must not start a release lookup.
-            using (var clock = (Form)Activator.CreateInstance(clockType, false, 8, false, false, false, false, false, false, false))
+            // --settings:<AboutPage> opens the about page directly; opening it must not start a release lookup.
+            using (var clock = (Form)Activator.CreateInstance(clockType, false, about, false, false, false, false, false, false, false))
             {
                 clock.Show();
                 Application.DoEvents();
                 var form = (Form)clockType.GetField("_settings", f).GetValue(clock);
                 var t = form.GetType();
                 var nav = (Panel)t.GetField("_nav", f).GetValue(form);
-                Rectangle last = (Rectangle)t.GetMethod("NavRect", f).Invoke(form, new object[] { 8 });
-                if ((int)t.GetField("_page", f).GetValue(form) != 8 || nav.Controls.Count != 1 || !(nav.Controls[0] is Label) ||
+                Rectangle last = (Rectangle)t.GetMethod("NavRect", f).Invoke(form, new object[] { about });
+                // The bottom of the navigation holds just the version label, below every page.
+                if ((int)t.GetField("_page", f).GetValue(form) != about || nav.Controls.Count != 1 || !(nav.Controls[0] is Label) ||
                     nav.Controls[0].Top < last.Bottom || !nav.ClientRectangle.Contains(nav.Controls[0].Bounds))
-                    throw new Exception("The navigation bottom is not just the version label below nine pages.");
+                    throw new Exception("The navigation bottom must be just the version label below the pages.");
                 string suffix = theme == 1 ? "-light" : "-dark";
                 Snapshot(form, "settings" + suffix);
                 var updates = t.GetField("_updates", f).GetValue(form);
@@ -344,10 +350,6 @@ internal static class ClockResumeTest
                 refresh();
                 if (heading.Text != "正在检查更新…" || check.Enabled || primary.Visible || !log.Visible || auto.Top < log.Bottom)
                     throw new Exception("The result block did not expand on request, or an update action was available early.");
-                string diag = (string)t.GetMethod("Diagnostics", f).Invoke(form, null);
-                if (!diag.Contains(FileVersionInfo.GetVersionInfo(app.Location).ProductVersion) ||
-                    diag.Contains(data) || diag.Contains(Environment.UserName + "\\"))
-                    throw new Exception("Incorrect or private diagnostics.");
                 checking.SetValue(updates, false);
                 status.SetValue(updates, "连接失败，请检查网络或手动下载");
                 refresh();
@@ -440,7 +442,18 @@ internal static class ClockResumeTest
             return (bool)style.GetType().GetField("AutoHide", fields).GetValue(style);
         };
         Func<int> monthView = delegate { return (int)current().GetType().GetField("View", fields).GetValue(current()); };
-        using (var clock = (Form)Activator.CreateInstance(type, false, 7, false, false, false, false, false, false, false))
+        int desktop = (int)app.GetType("ChinaClock.SettingsForm", true).GetField("DesktopPage", any).GetValue(null);
+        // The widget-position reset lives in the About page's reset dialog; it follows the widget switches.
+        var resetType = app.GetType("ChinaClock.ResetDialog", true);
+        Func<bool> resetOffered = delegate
+        {
+            using (var reset = (Form)Activator.CreateInstance(resetType, fields, null, new object[] { null, null }, null))
+                return ((Control)resetType.GetField("_widgetPositions", fields).GetValue(reset)).Enabled;
+        };
+        // The schedule-title switch belongs to a single card.
+        Func<string, bool> titles = delegate(string name
+        ) { return (bool)current().GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).GetValue(current(), null); };
+        using (var clock = (Form)Activator.CreateInstance(type, false, desktop, false, false, false, false, false, false, false))
         {
             clock.Show();
             Application.DoEvents();
@@ -449,26 +462,25 @@ internal static class ClockResumeTest
             var content = (Panel)t.GetField("_content", fields).GetValue(form);
             var enabled = (CheckBox[])t.GetField("_widgetChecks", fields).GetValue(form);
             var adjust = (Control[])t.GetField("_widgetAdjust", fields).GetValue(form);
-            var titles = (CheckBox)t.GetField("_showTitles", fields).GetValue(form);
-            var reset = (Control)t.GetField("_widgetReset", fields).GetValue(form);
+            var peek = (ComboBox)t.GetField("_peekKey", fields).GetValue(form);
             // One switch and one adjust button per widget, on the same row; nothing else belongs to a single widget.
             int rows = 0;
             foreach (Control c in content.Controls) if (c is Label && c.Height == 1) rows++;
-            if (rows != 6) throw new Exception("Expected three widget rows and three shared rows, found " + rows + " rows.");
+            if (rows != 6) throw new Exception("Expected three widget rows, two overlay rows and the shortcut row, found " + rows + " rows.");
             // The show switch is labelled so it reads as "show on the desktop"; the adjust button has no ellipsis.
             for (int i = 0; i < 3; i++)
                 if (!adjust[i].Visible || !adjust[i].Enabled || adjust[i].Text.EndsWith("…") || enabled[i].Text != "在桌面显示" ||
                     enabled[i].Right > adjust[i].Left ||
                     Math.Abs(adjust[i].Top + adjust[i].Height / 2 - enabled[i].Top - enabled[i].Height / 2) > 4)
                     throw new Exception("Widget " + i + " needs a labelled show switch beside its adjust button.");
-            // Every widget off: shared options greyed out and the page fits without scrolling.
-            if (titles.Enabled || reset.Enabled || content.DisplayRectangle.Height > content.ClientSize.Height || content.VerticalScroll.Visible)
-                throw new Exception("With every widget off, shared options stay usable or the page does not fit.");
+            // Every widget off: the peek shortcut is greyed out and the page fits without scrolling.
+            if (peek.Enabled || resetOffered() || content.DisplayRectangle.Height > content.ClientSize.Height || content.VerticalScroll.Visible)
+                throw new Exception("With every widget off, the shared shortcut stays usable or the page does not fit.");
             // Ticking a switch shows that widget and unlocks the shared options.
             enabled[2].Checked = true;
             Application.DoEvents();
             var widgets = (Form[])type.GetField("_widgets", fields).GetValue(clock);
-            if (widgets[2] == null || !widgets[2].Visible || !titles.Enabled || !reset.Enabled ||
+            if (widgets[2] == null || !widgets[2].Visible || !peek.Enabled || !resetOffered() ||
                 !File.ReadAllText(settings).Contains("WidgetMonth=True"))
                 throw new Exception("Enabling a widget did not show it or unlock the shared options.");
             // A dialog commits to its own card only.
@@ -476,9 +488,10 @@ internal static class ClockResumeTest
             {
                 ((CheckBox)styleType.GetField("_edge", fields).GetValue(dialog)).Checked = true;
                 ((ComboBox)styleType.GetField("_view", fields).GetValue(dialog)).SelectedIndex = 2;
+                ((CheckBox)styleType.GetField("_titles", fields).GetValue(dialog)).Checked = true;
                 styleType.GetMethod("Commit", fields).Invoke(dialog, null);
             }
-            if (!edgeHide(2) || edgeHide(0) || edgeHide(1) || monthView() != 7)
+            if (!edgeHide(2) || edgeHide(0) || edgeHide(1) || monthView() != 7 || !titles("MonthTitles") || titles("TodayTitles"))
                 throw new Exception("A card dialog changed other cards or lost its own choices.");
             using (var dialog = (Form)Activator.CreateInstance(styleType, fields, null, new[] { Enum.ToObject(kindType, 2) }, null))
             {
@@ -486,17 +499,161 @@ internal static class ClockResumeTest
                 styleType.GetMethod("Restore", fields).Invoke(dialog, null);
                 styleType.GetMethod("Commit", fields).Invoke(dialog, null);
             }
-            if (edgeHide(2) || monthView() != 0)
+            if (edgeHide(2) || monthView() != 0 || titles("MonthTitles"))
                 throw new Exception("Restore did not return the card to its defaults.");
             enabled[2].Checked = false;
             Application.DoEvents();
             widgets = (Form[])type.GetField("_widgets", fields).GetValue(clock);
-            if (widgets[2] != null || titles.Enabled || content.DisplayRectangle.Height > content.ClientSize.Height)
-                throw new Exception("Turning the last widget off did not hide it and grey out the shared options.");
+            if (widgets[2] != null || peek.Enabled || content.DisplayRectangle.Height > content.ClientSize.Height)
+                throw new Exception("Turning the last widget off did not hide it and grey out the shared shortcut.");
             Snapshot(form, "widget-settings-compact");
             clock.Close();
         }
-        Console.WriteLine("PASS Widget settings: switch and adjust button per widget, shared options greyed until a widget is on, each dialog commits to its own card.");
+        Console.WriteLine("PASS Desktop settings: switch and adjust button per widget, overlays beside them, the peek shortcut greyed until a widget is on, each dialog commits to its own card including its title switch.");
+    }
+
+    // 自绘下拉列表：原生列表不出现；程序展开、F4、Alt+↓ 和点击都弹自绘列表，方向键移动高亮、
+    // Enter 选中、Esc 收起，点列表外只收起，禁用时收起，长列表可滚动。
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckDropdownList(Assembly app)
+    {
+        const BindingFlags any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        Type type = app.GetType("ChinaClock.RoundComboBox", true);
+        PropertyInfo open = type.GetProperty("ListOpen", any);
+        MethodInfo keys = type.GetMethod("ProcessCmdKey", any);
+        using (var host = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
+            Location = new Point(160, 160), ClientSize = new Size(360, 120) })
+        using (var font = new Font("Microsoft YaHei UI", 9F))
+        {
+            var combo = (ComboBox)Activator.CreateInstance(type, true);
+            combo.Font = font;
+            for (int i = 1; i <= 13; i++) combo.Items.Add("选项 " + i);
+            combo.Items.Add("很长很长很长很长很长很长很长很长的选项");
+            combo.SelectedIndex = 1;
+            combo.SetBounds(24, 20, 150, 26);
+            host.Controls.Add(combo);
+            host.Show();
+            Application.DoEvents();
+            Func<Form> popup = delegate
+            {
+                foreach (Form form in Application.OpenForms) if (form.GetType().Name == "ListPopup") return form;
+                return null;
+            };
+            Func<bool> opened = delegate { return (bool)open.GetValue(combo, null); };
+            Action<Keys> key = delegate(Keys code)
+            {
+                // 消息循环先做按键预处理，没被处理的按键才投递到窗口过程
+                int vk = (int)code;
+                bool handled = (bool)keys.Invoke(combo, new object[] { Message.Create(combo.Handle, 0x100, (IntPtr)vk, IntPtr.Zero), code });
+                if (!handled) SendMessage(combo.Handle, 0x100, (IntPtr)vk, IntPtr.Zero);
+                Application.DoEvents();
+            };
+            Action click = delegate
+            {
+                SendMessage(combo.Handle, 0x0201, (IntPtr)1, (IntPtr)((10 << 16) | 10));
+                Application.DoEvents();
+            };
+            Action<Point, bool> mouse = delegate(Point at, bool down)
+            {
+                string name = down ? "OnMouseDown" : "OnMouseUp";
+                popup().GetType().GetMethod(name, any).Invoke(popup(), new object[] { new MouseEventArgs(MouseButtons.Left, 1, at.X, at.Y, 0) });
+                Application.DoEvents();
+            };
+            Func<int> top = delegate { return (int)popup().GetType().GetField("_top", any).GetValue(popup()); };
+            Func<int> visible = delegate { return (int)popup().GetType().GetField("_visible", any).GetValue(popup()); };
+            int comboBottom = combo.RectangleToScreen(combo.ClientRectangle).Bottom;
+
+            combo.DroppedDown = true;
+            Application.DoEvents();
+            if (popup() == null || !opened() || combo.DroppedDown)
+                throw new Exception("Programmatic drop showed the native list instead of the custom one.");
+            if (popup().Top < comboBottom || popup().Width <= combo.Width)
+                throw new Exception("Custom list must open below the combo and widen for a long item.");
+            Snapshot(popup(), "dropdown-list");
+            combo.DroppedDown = false;
+            Application.DoEvents();
+            if (opened()) throw new Exception("DroppedDown = false left the custom list open.");
+
+            key(Keys.F4);
+            key(Keys.Down);
+            key(Keys.Down);
+            if (combo.SelectedIndex != 1) throw new Exception("Arrow keys must move the highlight only.");
+            key(Keys.Enter);
+            if (combo.SelectedIndex != 3 || opened()) throw new Exception("Enter must pick the highlighted row.");
+            key(Keys.F4);
+            key(Keys.Escape);
+            if (combo.SelectedIndex != 3 || opened()) throw new Exception("Esc must close the list without changing the choice.");
+            // Alt+↓ 是 WM_SYSKEYDOWN，lParam 第 29 位表示按着 Alt
+            SendMessage(combo.Handle, 0x104, (IntPtr)0x28, (IntPtr)(1L << 29));
+            Application.DoEvents();
+            if (!opened()) throw new Exception("Alt+Down must open the list.");
+            key(Keys.Escape);
+
+            click();
+            int row = (int)popup().GetType().GetField("_rowH", any).GetValue(popup()), pad = (int)popup().GetType().GetField("_pad", any).GetValue(popup());
+            popup().GetType().GetMethod("OnMouseMove", any).Invoke(popup(), new object[] { new MouseEventArgs(MouseButtons.Left, 1, 20, pad + row / 2, 0) });
+            mouse(new Point(20, pad + row / 2), false);
+            if (combo.SelectedIndex != 0 || opened()) throw new Exception("Mouse release must pick the row under the pointer.");
+            click();
+            mouse(new Point(-30, -30), true);
+            if (opened()) throw new Exception("Clicking outside must close the list.");
+
+            key(Keys.F4);
+            popup().GetType().GetMethod("OnMouseWheel", any).Invoke(popup(), new object[] { new MouseEventArgs(MouseButtons.None, 0, 20, 20, -120) });
+            if (top() != 3) throw new Exception("Wheel must scroll the list.");
+            Snapshot(popup(), "dropdown-list-scrolled");
+            key(Keys.End);
+            if (top() != 14 - visible()) throw new Exception("End must keep the last row visible.");
+            key(Keys.Enter);
+            if (combo.SelectedIndex != 13) throw new Exception("End + Enter must pick the last row.");
+
+            key(Keys.F4);
+            combo.Enabled = false;
+            Application.DoEvents();
+            if (opened()) throw new Exception("Disabling the combo must close the list.");
+            host.Close();
+        }
+        Console.WriteLine("PASS custom dropdown list: programmatic, keyboard and mouse opening, highlight, commit, dismissal and scrolling.");
+    }
+
+    // CalDAV 设置弹窗按状态分段：没配置时只有凭据和查找按钮，已有配置时才有日历下拉、保存、同步和断开。
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckCalDavDialog(Assembly app)
+    {
+        const BindingFlags any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        const BindingFlags members = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        Type settings = app.GetType("ChinaClock.Settings", true), profile = app.GetType("ChinaClock.CalDavProfile", true);
+        Type type = app.GetType("ChinaClock.CalDavForm", true), dialog = app.GetType("ChinaClock.ThemedDialog", true);
+        FieldInfo current = settings.GetField("CalDav", members);
+        object saved = current.GetValue(null);
+        try
+        {
+            foreach (bool configured in new[] { false, true })
+            {
+                current.SetValue(null, Activator.CreateInstance(profile, any, null, configured
+                    ? new object[] { "https://dav.example.com/", "user@example.com", "enc", "https://dav.example.com/cal/read/", "https://dav.example.com/cal/write/", "" }
+                    : new object[] { "", "", "", "", "", "" }, null));
+                using (var form = (Form)Activator.CreateInstance(type, true))
+                {
+                    form.Show();
+                    Application.DoEvents();
+                    var read = (ComboBox)type.GetField("_subscription", any).GetValue(form);
+                    bool[] shown = {
+                        read.Visible, ((Control)type.GetField("_save", any).GetValue(form)).Visible,
+                        ((Control)type.GetField("_sync", any).GetValue(form)).Visible, ((Control)type.GetField("_disconnect", any).GetValue(form)).Visible };
+                    float scale = (float)dialog.GetField("_s", any).GetValue(form);
+                    int expected = (int)Math.Round((configured ? 436 : 300) * scale);
+                    if (shown[0] != configured || shown[1] != configured || shown[2] != configured || shown[3] != configured
+                        || read.Items.Count != (configured ? 2 : 1) || form.Height != expected)
+                        throw new Exception("CalDAV dialog state mismatch: configured=" + configured + " dropdowns=" + shown[0]
+                            + " save=" + shown[1] + " height " + form.Height + " expected " + expected);
+                    Snapshot(form, configured ? "caldav-configured" : "caldav-empty");
+                    form.Close();
+                }
+            }
+        }
+        finally { current.SetValue(null, saved); }
+        Console.WriteLine("PASS CalDAV dialog: credentials only before a test, choices and sync buttons once configured.");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -705,6 +862,16 @@ internal static class ClockResumeTest
                 if (clock.Width > 102 || !((string)type.GetField("_compactBottom", fields).GetValue(clock)).Contains("周"))
                     throw new Exception("Compact template missed the width budget or weekday.");
                 Snapshot(form, "clock-compact");
+                // 「更大」：时间放大后日期行跟着放大，保持在时间字号的八成以上
+                var fontSize = (ComboBox)dialog.GetField("_cboClockFontSize", fields).GetValue(form);
+                fontSize.SelectedIndex = 2;
+                fit.Invoke(clock, new object[] { new Rectangle(1810, 1000, 92, 48) });
+                float bigTime = ((Font)type.GetField("_f1", fields).GetValue(clock)).Size;
+                float bigDate = ((Font)type.GetField("_f2", fields).GetValue(clock)).Size;
+                if (bigTime <= 14 || bigDate + 0.5f < bigTime * 0.8 || clock.Width > 102)
+                    throw new Exception("Enlarged clock left the date line behind: " + bigTime + "/" + bigDate);
+                Snapshot(form, "clock-compact-large");
+                fontSize.SelectedIndex = 0;
                 date.Text = "{错}";
                 if (File.ReadAllText(path).Contains("{错}")) throw new Exception("Invalid template persisted.");
                 date.Text = "yyyy年MM月dd日 {星期}";
@@ -717,6 +884,16 @@ internal static class ClockResumeTest
                 template.SelectedIndex = 0;
                 if (time.Text != "" || !File.ReadAllText(path).Contains("CompactClock=False"))
                     throw new Exception("Switching back changed the standard template.");
+                fontSize.SelectedIndex = 2;
+                var dateLine = (CheckBox)dialog.GetField("_cbDateLine", fields).GetValue(form);
+                dateLine.Checked = true;
+                fit.Invoke(clock, new object[] { new Rectangle(1782, 1000, 120, 48) });
+                float standardTime = ((Font)type.GetField("_f1", fields).GetValue(clock)).Size;
+                float standardDate = ((Font)type.GetField("_f2", fields).GetValue(clock)).Size;
+                if (standardTime <= 14 || standardDate + 0.5f < standardTime * 0.8 || standardDate <= 10 || clock.Width > 130)
+                    throw new Exception("Standard date line did not follow the enlarged time: " + standardTime + "/" + standardDate);
+                fontSize.SelectedIndex = 0;
+                dateLine.Checked = false;
                 form.Close();
             }
             clock.Close();

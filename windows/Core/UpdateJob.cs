@@ -365,9 +365,9 @@ namespace ChinaClock
                     return;
                 }
                 job.Discard();
-                try { using (Start(main, "--settings:8")) { } }
+                try { using (Start(main, "--settings:" + SettingsForm.AboutPage)) { } }
                 catch (Exception) { }
-                MessageBox.Show("更新未完成，旧版程序已保留。请在设置的「关于与更新」页打开发布页手动下载。", Brand.DisplayName);
+                MessageBox.Show("更新未完成，旧版程序已保留。请在设置的「关于与更新」页打开官网，到发布页手动下载。", Brand.DisplayName);
             }
         }
     }

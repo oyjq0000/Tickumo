@@ -12,6 +12,7 @@ namespace ChinaClock
     {
         internal const string Repo = "https://github.com/oyjq0000/Tickumo";
         internal const string Feed = "https://api.github.com/repos/oyjq0000/Tickumo/releases/latest";
+        internal const string Site = "https://oyjq0000.github.io/Tickumo/"; // 设置「关于与更新」页的官网入口
         internal const int MaxZip = 64 * 1024 * 1024;
         internal readonly string Tag;
         internal readonly string Digest;

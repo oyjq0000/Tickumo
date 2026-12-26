@@ -139,7 +139,7 @@ namespace ChinaClock
             _panel.OpenCard(day);
         }
 
-        internal void WidgetPreferences() { NavigateSettings(7); }
+        internal void WidgetPreferences() { NavigateSettings(SettingsForm.DesktopPage); }
 
         internal void NavigateSettings(int page)
         {
@@ -150,6 +150,15 @@ namespace ChinaClock
                 if (_settings.Enabled) _settings.OpenSettingsPage(page);
                 RaiseSettings();
             }
+        }
+
+        // 悬浮窗右键菜单的「桌面伙伴设置 / 订阅额度设置」：回到桌面页，并直接弹出对应的设置弹窗。
+        internal void OverlayPreferences(bool companion)
+        {
+            NavigateSettings(SettingsForm.DesktopPage);
+            if (_settings == null || _settings.IsDisposed || !_settings.Enabled) return;
+            if (companion) _settings.OpenCompanionDialog();
+            else _settings.OpenQuotaDialog();
         }
 
         internal void PeekFromPanel() { ToggleWidgetPeek(); }

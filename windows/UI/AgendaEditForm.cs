@@ -56,9 +56,8 @@ namespace ChinaClock
 
             // 类型
             Label l1 = FieldLabel(padL, y, "类型");
-            _cboKind = new ComboBox();
-            _cboKind.DropDownStyle = ComboBoxStyle.DropDownList;
-            _cboKind.Font = _fText;
+            _cboKind = new RoundComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = _fText,
+                FillColor = P.BtnBg, BorderColor = P.Border, TextColor = P.Text, Accent = P.Accent, AccessibleName = "类型" };
             _cboKind.Size = new Size(Scale(160), Scale(24));
             _cboKind.Location = new Point(ClientSize.Width - padR - Scale(160), y - Scale(3));
             foreach (string s in KindNames) _cboKind.Items.Add(s);
@@ -166,8 +165,8 @@ namespace ChinaClock
             y += Scale(40);
 
             FieldLabel(padL, y, "定时提前量");
-            _lead = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = _fText,
-                BackColor = P.Back, ForeColor = P.Text, Enabled = _cbTime.Checked,
+            _lead = new RoundComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = _fText,
+                FillColor = P.BtnBg, BorderColor = P.Border, TextColor = P.Text, Accent = P.Accent, AccessibleName = "定时提前量", Enabled = _cbTime.Checked,
                 Location = new Point(ClientSize.Width - padR - Scale(160), y - Scale(3)), Width = Scale(160) };
             _lead.Items.AddRange(AgendaRuleOptions.LeadLabels);
             int lead = src == null ? -1 : src.LeadMinutes;

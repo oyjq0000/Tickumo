@@ -38,7 +38,7 @@ namespace ChinaClock
             };
             Controls.Add(_autoStart);
             Controls.Add(new Label {
-                Text = "可随时在「设置 → 数据与备份」中更改。",
+                Text = "可随时在「设置 → 关于与更新」中更改。",
                 Font = _fSub, ForeColor = P.Sub, AutoSize = true,
                 Location = new Point(Scale(36), Scale(109))
             });

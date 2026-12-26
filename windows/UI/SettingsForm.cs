@@ -16,6 +16,9 @@ namespace ChinaClock
     // U1 设置窗重构：左侧分类导航 + 右侧行式布局（标题+灰色说明+右控件，参考 Win11 设置/ElevenClock）。
     // 无边框圆角自绘，跟随 PanelPalette 深浅色主题与强调色。选项改动即时保存。
     // 坐标按 96dpi 设计、经 Scale() 按 DPI 缩放（AutoScaleMode 关闭，避免双重缩放）。
+    // 导航只留常用的六页（外观 / 时钟 / 日程与提醒 / 备份与同步 / 桌面 / 关于与更新）；
+    // 低频设置各归其位：位置重置在「关于与更新」的重置弹窗里，桌面伙伴、订阅额度
+    // 的细节在各自的「调整」弹窗里。
     internal sealed partial class SettingsForm : Form
     {
         private readonly ClockForm _clock;
@@ -27,30 +30,22 @@ namespace ChinaClock
         private readonly List<Font> _fonts = new List<Font>(); // 统一在窗体关闭时释放
 
         private Panel _nav, _content;
-        private int _page;                 // 0 外观 1 时钟 2 提醒与交互 3 假日与日程 4 桌面伙伴 5 订阅额度 6 数据与备份 7 桌面组件 8 关于与更新
+        private RowSheet _sheet;          // 当前页的行式布局（切页重建；行高和控件工厂与设置弹窗共用）
+        private int _page = AppearancePage;
         private int _navHot = -1;
         private bool _closeHot;
         private Rectangle _closeRect;
 
         private bool _building;            // 构建页面期间抑制即时保存事件
-        private int _rowY;                 // 构建当前页时的行游标
+        private int _rowY { get { return _sheet.RowY; } set { _sheet.RowY = value; } } // 构建当前页时的行游标
+
+        // 页号与 NavItems 的下标一一对应；外部入口（组件菜单、月历工具栏、更新器、--settings:N）都用这些常量。
+        internal const int AppearancePage = 0, ClockPage = 1, AgendaPage = 2, SyncPage = 3, DesktopPage = 4;
 
         // 当前页控件引用（切页重建；即时保存模式下无跨页脏状态）
-        private CheckBox _cbLocal, _cbWeekNum, _cbAutoFetch, _cbAutoStart, _cbHotkey, _cbReminderHistory;
+        private CheckBox _cbLocal, _cbWeekNum, _cbAutoFetch, _cbHotkey, _cbReminderHistory;
         private CheckBox _cbCompanion, _cbQuota;
-        private ComboBox _cboCompanionActivity, _cboQuotaRefresh;
-        private int[] _quotaRefreshValues = new int[0];
         private int[] _advValues = _advOptions; // H1：提前量下拉的值（含列表外的当前值），下标与 _cboAdv 对应
-        private NumericUpDown _numQuotaWarning;
-        private RoundButton[] _quotaColorButtons;
-        private readonly List<CheckBox> _quotaProviderChecks = new List<CheckBox>();
-        private readonly List<string> _quotaSelectionOrder = new List<string>();
-        private QuotaSourceInfo[] _quotaSources = new QuotaSourceInfo[0];
-        private Label _quotaSelectionHint;
-        private bool _quotaSelectionChanging;
-        private Timer _quotaStatusTimer;
-        private Label _quotaStatusLabel;
-        private RoundButton _quotaRefreshButton;
         private ComboBox _cboTz, _cboMainTz, _cboClickL, _cboClickM, _cboAdv, _cboNextAgenda;
         private ComboBox _cboCalendarWheel;
         private TrackBar _calendarFontSlider;
@@ -66,12 +61,12 @@ namespace ChinaClock
         private Button[] _swatchBtns;   // 强调色色板（选中态标 ✓）
         private string[] _swatchHtml;
 
-        private static readonly string[] NavItems = { "外观", "时钟", "提醒与交互", "假日与日程", "桌面伙伴", "订阅额度", "数据与备份", "桌面组件", "关于与更新" };
+        private static readonly string[] NavItems = { "外观", "时钟", "日程与提醒", "备份与同步", "桌面", "关于与更新" };
+        private const int ComboWidth = 130; // 单选项下拉框统一宽度：时钟页两个鼠标动作并排后仍给说明留出位置
 
         // 时钟点击动作文案（下标即动作枚举：0=面板 1=设置 2=新建日程 3=无 4=通知中心）
         private static readonly string[] ClickActions = { "打开日历面板", "打开设置", "新建日程", "无操作", "Windows 通知中心" };
         private static readonly int[] _advOptions = { 0, 1, 3, 5, 10, 15, 30 };
-        private static readonly int[] _quotaRefreshOptions = { 1, 5, 10, 30, 60 };
 
         // F3：主时区候选（北京默认 + 常用城市）；第二时区沿用常用城市表。
         // 两个时区都在下拉首项放状态项：主时区「跟随系统」，第二时区「不显示」。
@@ -212,7 +207,10 @@ namespace ChinaClock
 
             // 右侧内容区由 BuildPage() 按当前页整块创建（每次切页重建，无滚动残留）
 
-            AddVersionLabel();
+            AddNavFooter();
+            _updates.Changed += UpdatesChanged;
+            // 下载期间关掉设置窗即取消重启（见 AppUpdates.Install）。
+            FormClosed += delegate { if (_updates.Installing) _updates.CancelRestart = true; };
             _calendarFontCommit.Tick += delegate { CommitCalendarFont(); };
             Deactivate += delegate { CloseCalendarPreview(); };
             ResizeEnd += delegate { if (_calendarPreview != null) ShowCalendarPreview(); };
@@ -221,7 +219,6 @@ namespace ChinaClock
                 CloseCalendarPreview();
                 _updates.Changed -= UpdatesChanged;
                 _calendarFontCommit.Dispose();
-                if (_quotaStatusTimer != null) { _quotaStatusTimer.Stop(); _quotaStatusTimer.Dispose(); }
             };
             FormClosing += delegate { CommitCalendarFont(); CloseCalendarPreview(); };
             FormClosed += delegate
@@ -307,38 +304,23 @@ namespace ChinaClock
             _calendarFontSlider = null;
             _calendarFontValue = null;
             _calendarPreviewButton = null;
-            _quotaProviderChecks.Clear();
-            _quotaSelectionOrder.Clear();
-            _quotaSelectionHint = null;
-            if (_quotaStatusTimer != null) { _quotaStatusTimer.Stop(); _quotaStatusTimer.Dispose(); _quotaStatusTimer = null; }
-            _quotaStatusLabel = null;
-            _quotaRefreshButton = null;
             _content = new DbPanel();
             // 让原生滚动条也保持在外框内，滚动或切页时不擦除边线。
             _content.Bounds = Rectangle.FromLTRB(_navW + 1, _headH + 1, ClientSize.Width - 1, _nav.Bottom);
-            _content.AutoScroll = true;
             _content.BackColor = P.Back;
+            _sheet = new RowSheet(_content, P, Scale, _fPage, _fTitle, _fDesc, _fCtl, Apply);
             Controls.Add(_content);
             _content.BringToFront();
-            _rowY = 0;
             switch (_page)
             {
-                case 0: BuildAppearance(); break;
-                case 1: BuildClock(); break;
-                case 2: BuildInteract(); break;
-                case 3: BuildHoliday(); break;
-                case 4: BuildCompanion(); break;
-                case 5: BuildQuota(); break;
-                case 6: BuildData(); break;
-                case 7: BuildWidgets(); break;
+                case AppearancePage: BuildAppearance(); break;
+                case ClockPage: BuildClock(); break;
+                case AgendaPage: BuildAgenda(); break;
+                case SyncPage: BuildSync(); break;
+                case DesktopPage: BuildDesktop(); break;
                 case AboutPage: BuildAbout(); break;
             }
-            // 尾部 8px 留白加窗体底部的 10px 圆角，保持原有的滚动余量。
-            Label tail = new Label();
-            tail.Size = new Size(1, Scale(8));
-            tail.Location = new Point(0, _rowY);
-            tail.BackColor = P.Back;
-            _content.Controls.Add(tail);
+            _sheet.AddTail();
             // 「关于与更新」的结果区展开或收起时，要连同尾部留白一起移动下方的行。
             if (_page == AboutPage) FinishAboutLayout();
             _content.Select(); // 滚轮消息发给焦点控件：把焦点交给内容面板，切页后滚轮即可直接滚动
@@ -346,156 +328,14 @@ namespace ChinaClock
             finally { _building = false; }
         }
 
-        private void AddPageTitle(string text)
-        {
-            Label l = new Label();
-            l.Text = text;
-            l.Font = _fPage;
-            l.ForeColor = P.Text;
-            l.BackColor = P.Back;
-            l.AutoSize = true;
-            l.Location = new Point(Scale(28), Scale(16));
-            _content.Controls.Add(l);
-            _rowY = Scale(16) + Scale(36);
-        }
-
-        // 一行：左侧标题(+灰色说明)，右侧控件，底部 1px 分隔线。
-        // 返回说明 Label（无说明时返回 null）——「立即更新」行的动态状态文本用。
-        private Label AddRow(string title, string desc, Control right, bool danger)
-        {
-            int padL = Scale(28), padR = Scale(24);
-            int rowH = desc != null ? Scale(58) : Scale(44);
-            int rightWidth = right == null ? 0 : right is CheckBox ? right.GetPreferredSize(Size.Empty).Width : right.Width;
-            int textWidth = Math.Max(Scale(60), _content.Width - padL - padR - rightWidth - (right == null ? 0 : Scale(16)));
-
-            Label t = new Label();
-            t.Text = title;
-            t.Font = _fTitle;
-            t.ForeColor = danger ? P.Red : P.Text;
-            t.BackColor = P.Back;
-            t.AutoSize = false;
-            t.AutoEllipsis = true;
-            t.Size = new Size(textWidth, Scale(20));
-            t.Location = new Point(padL, _rowY + (desc != null ? Scale(9) : Scale(13)));
-            _content.Controls.Add(t);
-
-            Label descLabel = null;
-            if (desc != null)
-            {
-                descLabel = new Label();
-                descLabel.Text = desc;
-                descLabel.Font = _fDesc;
-                descLabel.ForeColor = P.Sub;
-                descLabel.BackColor = P.Back;
-                descLabel.AutoSize = false;
-                descLabel.AutoEllipsis = true;
-                descLabel.Size = new Size(textWidth, Scale(18));
-                descLabel.Location = new Point(padL, _rowY + Scale(31));
-                _content.Controls.Add(descLabel);
-            }
-
-            if (right != null)
-            {
-                right.Font = _fCtl;
-                right.BackColor = P.Back;
-                right.ForeColor = P.Text;
-                right.Location = new Point(_content.Width - padR - rightWidth, _rowY + (rowH - right.Height) / 2);
-                _content.Controls.Add(right);
-                right.BringToFront(); // WinForms 后加的 z 序在底：说明 Label 若过长延伸到按钮 x 区会盖住按钮（MCP 行实测），右侧控件一律提到最上层
-            }
-
-            Label sep = new Label();
-            sep.BackColor = P.Border;
-            sep.Location = new Point(padL, _rowY + rowH);
-            sep.Size = new Size(_content.Width - padL - padR, 1);
-            _content.Controls.Add(sep);
-            _rowY += rowH;
-            return descLabel;
-        }
-
-        // 全宽输入行：标题+说明在上，控件整行铺在下（Win11 文本输入行式样，避免长说明与右对齐控件相撞）
-        private void AddRowFull(string title, string desc, Control right)
-        {
-            int padL = Scale(28), padR = Scale(24);
-            int controlTop = Scale(desc == null ? 34 : 50);
-            int rowH = Math.Max(Scale(88), controlTop + right.Height + Scale(8));
-
-            Label t = new Label();
-            t.Text = title;
-            t.Font = _fTitle;
-            t.ForeColor = P.Text;
-            t.BackColor = P.Back;
-            t.AutoSize = true;
-            t.Location = new Point(padL, _rowY + Scale(9));
-            _content.Controls.Add(t);
-
-            if (desc != null)
-            {
-                Label d = new Label();
-                d.Text = desc;
-                d.Font = _fDesc;
-                d.ForeColor = P.Sub;
-                d.BackColor = P.Back;
-                d.AutoSize = true;
-                d.Location = new Point(padL, _rowY + Scale(31));
-                _content.Controls.Add(d);
-            }
-
-            right.Location = new Point(padL, _rowY + controlTop);
-            right.Width = _content.Width - padL - padR;
-            _content.Controls.Add(right);
-
-            Label sep = new Label();
-            sep.BackColor = P.Border;
-            sep.Location = new Point(padL, _rowY + rowH);
-            sep.Size = new Size(_content.Width - padL - padR, 1);
-            _content.Controls.Add(sep);
-            _rowY += rowH;
-        }
-
-        // ---------- 通用控件工厂（统一接入主题色 + 即时保存事件） ----------
-
-        private CheckBox NewCheck(bool val)
-        {
-            CheckBox cb = new CheckBox();
-            cb.AutoSize = true;
-            cb.Checked = val;
-            cb.ForeColor = P.Text;
-            cb.BackColor = P.Back;
-            cb.Font = _fCtl;
-            cb.CheckedChanged += delegate { Apply(); };
-            return cb;
-        }
-
-        private ComboBox NewCombo(int w, int selIdx, object[] items)
-        {
-            ComboBox c = new RoundComboBox
-            {
-                FillColor = P.BtnBg,
-                BorderColor = P.Border,
-                TextColor = P.Text,
-                Accent = P.Accent
-            };
-            c.DropDownStyle = ComboBoxStyle.DropDownList;
-            c.Size = new Size(w, Scale(24));
-            foreach (object o in items) c.Items.Add(o);
-            c.SelectedIndex = selIdx;
-            c.SelectedIndexChanged += delegate { Apply(); };
-            return c;
-        }
-
-        private RadioButton NewRadio(string text, bool val)
-        {
-            RadioButton rb = new RadioButton();
-            rb.Text = text;
-            rb.AutoSize = true;
-            rb.Checked = val;
-            rb.ForeColor = P.Text;
-            rb.BackColor = P.Back;
-            rb.Font = _fCtl;
-            rb.CheckedChanged += delegate { Apply(); };
-            return rb;
-        }
+        // 行布局与控件工厂都在 RowSheet 里，这里转发，页面代码只管排什么。
+        private void AddPageTitle(string text) { _sheet.AddPageTitle(text); }
+        private Label AddRow(string title, string desc, Control right, bool danger) { return _sheet.AddRow(title, desc, right, danger); }
+        private void AddRowFull(string title, string desc, Control right) { _sheet.AddRowFull(title, desc, right); }
+        private CheckBox NewCheck(bool val) { return _sheet.NewCheck(val); }
+        private ComboBox NewCombo(int w, int selIdx, object[] items) { return _sheet.NewCombo(w, selIdx, items); }
+        private RadioButton NewRadio(string text, bool val) { return _sheet.NewRadio(text, val); }
+        private RoundButton NewButton(string text, int w, bool primary) { return _sheet.NewButton(text, w, primary); }
 
         private void AddCalendarFontSlider()
         {
@@ -596,19 +436,6 @@ namespace ChinaClock
             preview.Close();
             if (_calendarPreviewButton != null && !_calendarPreviewButton.IsDisposed)
                 _calendarPreviewButton.Text = "预览日历";
-        }
-
-        private RoundButton NewButton(string text, int w, bool primary)
-        {
-            RoundButton b = new RoundButton();
-            b.Text = text;
-            b.Size = new Size(w, Scale(30));
-            b.Font = _fCtl;
-            b.Primary = primary;
-            b.Accent = P.Accent;
-            if (primary) b.TextC = Color.White;
-            else { b.TextC = P.Text; b.NeutralBg = P.BtnBg; b.NeutralBorder = P.Border; }
-            return b;
         }
 
         private Panel NewThemeRadios()
@@ -729,25 +556,37 @@ namespace ChinaClock
             _cboTz.AccessibleName = "第二时区";
             AddRow("第二时区", "在时钟下方追加另一时区；不需要时选择不显示", _cboTz, false);
 
+            // 本机时区由 Windows 决定：显示本地时间的开关和系统时间设置的入口放在同一行。
             _cbLocal = NewCheck(Settings.ShowLocalClock);
-            AddRow("显示本地时间", "本机时区≠主时区时显示；一致时自动隐藏", _cbLocal, false);
-
-            // 原右键菜单的低频入口收编到设置窗（菜单只留高频项）
-            RoundButton ts = NewButton("打开", Scale(96), false);
-            AddRow("系统时间设置", "打开 Windows 的日期与时间设置", ts, false);
-            ts.Click += delegate
+            RoundButton systemTime = NewButton("系统时间设置", Scale(112), false);
+            systemTime.Click += delegate
             {
                 try { Process.Start("ms-settings:dateandtime"); }
                 catch { try { Process.Start("control", "timedate.cpl"); } catch { } }
             };
+            AddRow("显示本地时间", "本机时区≠主时区时显示；一致时自动隐藏", SwitchRow(_cbLocal, systemTime), false);
 
-            RoundButton fit = NewButton("重新校准", Scale(96), false);
-            AddRow("重新校准位置", "时钟与任务栏系统时钟错位后重新对位", fit, false);
-            fit.Click += delegate
-            {
-                if (_clock != null && !_clock.IsDisposed) _clock.Recalibrate();
-            };
+            // 左键、中键两个动作并成一行：都是“点击时钟执行什么”，和时钟页其余行是一类。
+            _cboClickL = NewCombo(Scale(ComboWidth), ClampAction(Settings.ClickActionLeft, 0), ClickActions);
+            _cboClickL.AccessibleName = "左键单击时钟";
+            _cboClickM = NewCombo(Scale(ComboWidth), ClampAction(Settings.ClickActionMiddle, 1), ClickActions);
+            _cboClickM.AccessibleName = "中键单击时钟";
+            Label leftLabel = _sheet.SideLabel("左键"), middleLabel = _sheet.SideLabel("中键");
+            var clicks = new Panel { Height = Scale(32), BackColor = P.Back };
+            clicks.Controls.AddRange(new Control[] { leftLabel, _cboClickL, middleLabel, _cboClickM });
+            int clickX = _sheet.PlaceIn(clicks, leftLabel, 0);
+            clickX = _sheet.PlaceIn(clicks, _cboClickL, clickX + Scale(6)) + Scale(12);
+            clickX = _sheet.PlaceIn(clicks, middleLabel, clickX);
+            clicks.Width = _sheet.PlaceIn(clicks, _cboClickM, clickX + Scale(6));
+            AddRow("鼠标单击时钟", "点击任务栏时钟执行的动作", clicks, false);
 
+            _cboNextAgenda = NewCombo(Scale(160), Settings.NextAgendaTip,
+                new[] { "不显示", "仅显示时间", "显示时间和标题" });
+            _cboNextAgenda.AccessibleName = "悬停显示下一项日程";
+            AddRow("下一项日程", "悬停任务栏时钟时显示今天的下一项安排和倒计时", _cboNextAgenda, false);
+
+            _cbHotkey = NewCheck(Settings.HotkeyEnabled);
+            AddRow("全局热键 Ctrl+Alt+C", "打开/关闭日历面板（与其他程序热键冲突时静默放弃）", _cbHotkey, false);
         }
 
         private static string TaskbarTimeSummary()
@@ -760,29 +599,6 @@ namespace ChinaClock
             if (Settings.ShowWeekday) parts.Add("星期");
             if (Settings.ShowDateLine) parts.Add("日期行");
             return size + " · " + (parts.Count > 0 ? "显示" + string.Join("、", parts.ToArray()) : "仅显示时间");
-        }
-
-        // ---------- 页 2 提醒与交互 ----------
-
-        private void BuildInteract()
-        {
-            AddPageTitle("提醒与交互");
-            _cboClickL = NewCombo(Scale(160), ClampAction(Settings.ClickActionLeft, 0), ClickActions);
-            AddRow("左键单击时钟", "点击任务栏时钟执行的动作", _cboClickL, false);
-            _cboClickM = NewCombo(Scale(160), ClampAction(Settings.ClickActionMiddle, 1), ClickActions);
-            AddRow("中键单击时钟", "中键点击任务栏时钟执行的动作", _cboClickM, false);
-            _cboNextAgenda = NewCombo(Scale(160), Settings.NextAgendaTip,
-                new[] { "不显示", "仅显示时间", "显示时间和标题" });
-            _cboNextAgenda.AccessibleName = "悬停显示下一项日程";
-            AddRow("下一项日程", "悬停任务栏时钟时显示今天的下一项安排和倒计时", _cboNextAgenda, false);
-            _advValues = AdvValues();
-            _cboAdv = NewCombo(Scale(160), AdvIndex(), AdvLabels());
-            AddRow("日程提醒提前", "日程开始前弹出气泡提醒的提前量", _cboAdv, false);
-            _cbHotkey = NewCheck(Settings.HotkeyEnabled);
-            AddRow("全局热键 Ctrl+Alt+C", "打开/关闭日历面板（与其他程序热键冲突时静默放弃）", _cbHotkey, false);
-            _cbReminderHistory = NewCheck(Settings.ReminderHistoryEnabled);
-            _cbReminderHistory.AccessibleName = "保存提醒历史";
-            AddRow("保存提醒历史", "将日程提醒内容以明文保存在本机，最多保留两份日志", _cbReminderHistory, false);
         }
 
         private static int ClampAction(int v, int defIdx)
@@ -812,16 +628,44 @@ namespace ChinaClock
             return Math.Max(0, Array.IndexOf(_advValues, Settings.RemindAdvanceMinutes));
         }
 
-        // ---------- 页 3 假日与日程 ----------
+        // ---------- 页 2 日程与提醒 ----------
 
-        private void BuildHoliday()
+        private void BuildAgenda()
         {
-            AddPageTitle("假日与日程");
-            _cbAutoFetch = NewCheck(Settings.AutoFetchHolidays);
-            AddRow("自动更新假日数据", "holiday-cn 数据源，每日一次", _cbAutoFetch, false);
+            AddPageTitle("日程与提醒");
+            _advValues = AdvValues();
+            _cboAdv = NewCombo(Scale(ComboWidth), AdvIndex(), AdvLabels());
+            AddRow("日程提醒提前", "日程开始前弹出气泡提醒的提前量", _cboAdv, false);
 
+            _cbReminderHistory = NewCheck(Settings.ReminderHistoryEnabled);
+            _cbReminderHistory.AccessibleName = "保存提醒历史";
+            AddRow("保存提醒历史", "将日程提醒内容以明文保存在本机，最多保留两份日志", _cbReminderHistory, false);
+
+            RoundButton ag = NewButton("管理", Scale(96), false);
+            AddRow("日程管理", "结构化管理日程与倒数日；纯文本编辑为弹窗内可选入口", ag, false);
+            ag.Click += delegate
+            {
+                try { using (var form = new AgendaManagerForm()) form.ShowDialog(this); }
+                catch (Exception ex) { MessageBox.Show("打开日程管理失败：" + ex.Message, Brand.DisplayName); }
+            };
+
+            RoundButton hol = NewButton("配置", Scale(96), false);
+            AddRow("节假日配置", "月历上点选标 休/班，再点一次取消；无需记格式", hol, false);
+            hol.Click += delegate
+            {
+                try { using (var form = new HolidayOverrideForm()) form.ShowDialog(this); }
+                catch (Exception ex) { MessageBox.Show("打开节假日配置失败：" + ex.Message, Brand.DisplayName); }
+            };
+
+            // 「自动更新」开关和「立即更新」并成一行，说明区显示上次更新时间（holiday-cn 数据源）。
+            _cbAutoFetch = NewCheck(Settings.AutoFetchHolidays);
+            _cbAutoFetch.Text = "每日自动更新";
             RoundButton fetch = NewButton("立即更新", Scale(96), false);
-            _lblFetch = AddRow("假日数据", FetchStateText(), fetch, false);
+            var holiday = new Panel { Height = Scale(32), BackColor = P.Back };
+            holiday.Controls.Add(_cbAutoFetch);
+            holiday.Controls.Add(fetch);
+            holiday.Width = _sheet.PlaceIn(holiday, fetch, _sheet.PlaceIn(holiday, _cbAutoFetch, 0) + Scale(18));
+            _lblFetch = AddRow("假日数据", FetchStateText(), holiday, false);
             fetch.Click += delegate
             {
                 fetch.Enabled = false;
@@ -840,23 +684,27 @@ namespace ChinaClock
                     catch { }
                 });
             };
+        }
 
-            RoundButton hol = NewButton("配置", Scale(96), false);
-            AddRow("节假日配置", "月历上点选标 休/班，再点一次取消；无需记格式", hol, false);
-            hol.Click += delegate
-            {
-                try { using (var form = new HolidayOverrideForm()) form.ShowDialog(this); }
-                catch (Exception ex) { MessageBox.Show("打开节假日配置失败：" + ex.Message, Brand.DisplayName); }
-            };
+        // U5：设置页「飞书同步」行的状态摘要（与弹窗头部同一 DeriveState/StatusSummary）
+        private string FeishuSyncStatusText()
+        {
+            if (CalendarSync.WritesPaused && Settings.FeishuCalId.Length > 0)
+                return "备份恢复后已暂停 · 点击查看";
+            return FeishuSync.StatusSummary(
+                FeishuSync.DeriveState(Settings.FeishuAppId.Length > 0 && Settings.FeishuSecretEnc.Length > 0,
+                    Settings.FeishuCalId.Length > 0,
+                    Settings.FeishuEnabled, Settings.FeishuLastError),
+                Settings.FeishuLastSync, Settings.FeishuPollMinutes, Settings.FeishuLastError, DateTime.Now);
+        }
 
-            RoundButton ag = NewButton("管理", Scale(96), false);
-            AddRow("日程管理", "结构化管理日程与倒数日；纯文本编辑为弹窗内可选入口", ag, false);
-            ag.Click += delegate
-            {
-                try { using (var form = new AgendaManagerForm()) form.ShowDialog(this); }
-                catch (Exception ex) { MessageBox.Show("打开日程管理失败：" + ex.Message, Brand.DisplayName); }
-            };
+        // ---------- 页 3 备份与同步 ----------
 
+        // 日程数据的进出都在这一页：订阅与双向同步、配置备份、本地 AI 读写（MCP）。
+        // 本页只有打开弹窗和文件对话框的按钮，没有即时保存的项。
+        private void BuildSync()
+        {
+            AddPageTitle("备份与同步");
             RoundButton ics = NewButton("管理", Scale(96), false);
             Label icsStatus = AddRow("日历订阅（ICS）", IcsSubscriptions.Summary, ics, false);
             ics.Click += delegate
@@ -885,345 +733,6 @@ namespace ChinaClock
                 using (var form = new CalDavForm()) form.ShowDialog(this);
                 if (!davStatus.IsDisposed) davStatus.Text = CalDavSync.Status;
             };
-        }
-
-        // U5：设置页「飞书同步」行的状态摘要（与弹窗头部同一 DeriveState/StatusSummary）
-        private string FeishuSyncStatusText()
-        {
-            if (CalendarSync.WritesPaused && Settings.FeishuCalId.Length > 0)
-                return "备份恢复后已暂停 · 点击查看";
-            return FeishuSync.StatusSummary(
-                FeishuSync.DeriveState(Settings.FeishuAppId.Length > 0 && Settings.FeishuSecretEnc.Length > 0,
-                    Settings.FeishuCalId.Length > 0,
-                    Settings.FeishuEnabled, Settings.FeishuLastError),
-                Settings.FeishuLastSync, Settings.FeishuPollMinutes, Settings.FeishuLastError, DateTime.Now);
-        }
-
-        // ---------- 页 4 桌面伙伴 ----------
-
-        private void BuildCompanion()
-        {
-            AddPageTitle("桌面伙伴");
-            _cbCompanion = NewCheck(Settings.CompanionEnabled);
-            _cbCompanion.AccessibleName = "显示桌面伙伴";
-            AddRow("显示桌面伙伴", "独立显示二次元形象、互动动作与深夜关怀；不需要启用订阅额度", _cbCompanion, false);
-
-            _cboCompanionActivity = NewCombo(Scale(160), Settings.CompanionActivity,
-                new[] { "安静 · 2 分钟", "标准 · 45 秒", "活泼 · 30 秒" });
-            _cboCompanionActivity.AccessibleName = "伙伴活跃度";
-            AddRow("活跃度", "控制待机时自动做小动作的间隔", _cboCompanionActivity, false);
-
-            Panel companionButtons = new Panel { Size = new Size(Scale(218), Scale(36)), BackColor = P.Back };
-            RoundButton openCompanion = NewButton("打开目录", Scale(104), false);
-            RoundButton reloadCompanion = NewButton("重新加载", Scale(104), false);
-            reloadCompanion.Location = new Point(openCompanion.Width + Scale(10), 0);
-            companionButtons.Controls.Add(openCompanion);
-            companionButtons.Controls.Add(reloadCompanion);
-            AddRow("自定义形象", "替换人物图片与动作", companionButtons, false);
-            openCompanion.Click += delegate
-            {
-                try { Process.Start("explorer.exe", "\"" + CompanionArt.EnsureExternalDirectory() + "\""); }
-                catch { MessageBox.Show(this, "无法打开资源目录，请检查系统文件管理器。", Brand.DisplayName); }
-            };
-            reloadCompanion.Click += delegate
-            {
-                try
-                {
-                    CompanionArt.EnsureExternalDirectory();
-                    string result = _clock != null && !_clock.IsDisposed
-                        ? _clock.ReloadCompanionArt() : "目录已就绪；开启桌面伙伴后会自动加载";
-                    MessageBox.Show(this, result, Brand.DisplayName);
-                }
-                catch { MessageBox.Show(this, "资源加载失败，已保留当前形象。请按 README.txt 检查文件格式。", Brand.DisplayName); }
-            };
-
-            RoundButton reset = NewButton("重置位置", Scale(96), false);
-            AddRow("悬浮窗位置", "伙伴与额度共用位置；切换布局后会自动钳回当前屏幕工作区", reset, false);
-            reset.Click += delegate
-            {
-                Settings.OverlayX = Settings.OverlayY = -1;
-                Settings.OverlayPositionSaved = false;
-                Settings.Save();
-                if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
-                MessageBox.Show(this, "位置已重置，悬浮窗已回到屏幕右下角。", Brand.DisplayName);
-            };
-        }
-
-        // ---------- 页 5 订阅额度 ----------
-
-        private void BuildQuota()
-        {
-            AddPageTitle("订阅额度");
-            _cbQuota = NewCheck(Settings.QuotaEnabled);
-            _cbQuota.AccessibleName = "显示订阅额度";
-            AddRow("显示订阅额度", "独立显示紧凑能量条与详情；最多同时展示三个订阅", _cbQuota, false);
-
-            _numQuotaWarning = new RoundNumericUpDown
-            {
-                Minimum = 0,
-                Maximum = 99,
-                Value = Settings.QuotaWarningPercent,
-                Size = new Size(Scale(90), Scale(28)),
-                AccessibleName = "低额提醒阈值",
-                BorderColor = P.Border,
-                Accent = P.Accent,
-                BackColor = P.BtnBg
-            };
-            _numQuotaWarning.ValueChanged += delegate { Apply(); };
-            AddRow("低额提醒", "低于该百分比时提醒；0 表示仅在耗尽时提醒", _numQuotaWarning, false);
-
-            Panel colors = new Panel { Size = new Size(Scale(320), Scale(30)), BackColor = P.Back };
-            _quotaColorButtons = new RoundButton[3];
-            string[] labels = { "正常", "偏低", "耗尽" };
-            string[] accessibleNames = { "血条正常颜色", "血条偏低颜色", "血条耗尽颜色" };
-            for (int i = 0; i < _quotaColorButtons.Length; i++)
-            {
-                int index = i;
-                RoundButton swatch = new RoundButton
-                {
-                    Text = labels[i],
-                    AccessibleName = accessibleNames[i],
-                    Size = new Size(Scale(66), Scale(28)),
-                    Location = new Point(i * Scale(74), 0),
-                    Font = _fCtl,
-                    Primary = true,
-                    Accent = P.Accent
-                };
-                swatch.Click += delegate { ChooseQuotaColor(index); };
-                _quotaColorButtons[i] = swatch;
-                colors.Controls.Add(swatch);
-            }
-            RoundButton resetColors = NewButton("恢复主题色", Scale(92), false);
-            resetColors.Location = new Point(Scale(228), 0);
-            resetColors.Click += delegate
-            {
-                Settings.QuotaNormalColor = Settings.QuotaWarningColor = Settings.QuotaDepletedColor = "";
-                UpdateQuotaColorButtons();
-                Apply();
-            };
-            colors.Controls.Add(resetColors);
-            UpdateQuotaColorButtons();
-            AddRow("能量条配色", "三种状态可分别配色", colors, false);
-
-            _quotaRefreshValues = QuotaRefreshValues(Settings.QuotaRefreshMinutes);
-            string[] intervals = new string[_quotaRefreshValues.Length];
-            for (int i = 0; i < intervals.Length; i++) intervals[i] = _quotaRefreshValues[i] + " 分钟";
-            int selected = Array.IndexOf(_quotaRefreshValues, Settings.QuotaRefreshMinutes);
-            _cboQuotaRefresh = NewCombo(Scale(130), selected, intervals);
-            AddRow("自动刷新间隔", "只读查询已选订阅；单个来源失败不会影响其他来源", _cboQuotaRefresh, false);
-
-            string discoveryError = "";
-            _quotaSources = new QuotaSourceInfo[0];
-            try
-            {
-                if (_clock != null && !_clock.IsDisposed) _quotaSources = _clock.GetQuotaSources(out discoveryError);
-                else
-                {
-                    using (QuotaService discovery = new QuotaService(false))
-                        _quotaSources = discovery.GetAvailableSources(out discoveryError);
-                }
-            }
-            catch (Exception ex)
-            {
-                discoveryError = QuotaService.SafeError(ex);
-                _quotaSources = new QuotaSourceInfo[0];
-            }
-            string[] selectedIds = QuotaSourceSelection.SelectedIds(_quotaSources);
-            _quotaSelectionOrder.AddRange(selectedIds);
-
-            Panel group = new Panel { Size = new Size(Scale(440), Scale(162)), BackColor = P.Back };
-            Panel list = new Panel
-            {
-                Size = new Size(group.Width, Scale(128)),
-                BackColor = P.Back,
-                AutoScroll = true,
-                AccessibleName = "选择要展示的订阅，最多三个"
-            };
-            for (int i = 0; i < _quotaSources.Length; i++)
-            {
-                QuotaSourceInfo source = _quotaSources[i];
-                CheckBox cb = new CheckBox
-                {
-                    Text = source.Name + (source.IsCurrent ? "（当前使用）" : "")
-                        + (source.IsSupported ? "" : " · " + source.UnsupportedReason),
-                    Tag = source.Id,
-                    Checked = Array.IndexOf(selectedIds, source.Id) >= 0,
-                    Enabled = source.IsSupported,
-                    AutoSize = false,
-                    Size = new Size(group.Width - Scale(24), Scale(28)),
-                    Location = new Point(0, i * Scale(30)),
-                    Font = _fCtl,
-                    ForeColor = source.IsSupported ? P.Text : P.Sub,
-                    BackColor = P.Back,
-                    AccessibleName = "展示订阅 " + source.Name
-                };
-                cb.CheckedChanged += QuotaSourceCheckedChanged;
-                _quotaProviderChecks.Add(cb);
-                list.Controls.Add(cb);
-            }
-            if (_quotaSources.Length == 0)
-            {
-                Label empty = new Label
-                {
-                    Text = discoveryError.Length > 0 ? discoveryError : "未发现可自动配置的额度来源；请确认 CC Switch 中已启用额度查询",
-                    AutoSize = false,
-                    Size = new Size(group.Width - Scale(16), Scale(70)),
-                    Location = new Point(0, Scale(12)),
-                    Font = _fCtl,
-                    ForeColor = P.Sub,
-                    BackColor = P.Back
-                };
-                list.Controls.Add(empty);
-            }
-            _quotaSelectionHint = new Label
-            {
-                Location = new Point(0, Scale(134)),
-                Size = new Size(group.Width, Scale(24)),
-                Font = _fDesc,
-                ForeColor = P.Sub,
-                BackColor = P.Back
-            };
-            group.Controls.Add(list);
-            group.Controls.Add(_quotaSelectionHint);
-            AddRowFull("展示订阅", "自动发现已启用额度查询的来源；当前使用优先，最多三个，勾选后自动保存", group);
-            UpdateQuotaSelectionState();
-
-            Panel discoveryButtons = new Panel { Size = new Size(Scale(206), Scale(32)), BackColor = P.Back };
-            RoundButton scan = NewButton("重新扫描", Scale(96), false);
-            scan.AccessibleName = "重新扫描额度来源";
-            RoundButton pluginInfo = NewButton("插件信息", Scale(96), false);
-            pluginInfo.AccessibleName = "额度插件信息";
-            pluginInfo.Location = new Point(scan.Width + Scale(14), 0);
-            discoveryButtons.Controls.Add(scan);
-            discoveryButtons.Controls.Add(pluginInfo);
-            AddRow("自动发现", "检测到 CC Switch 后开启即用；无需填写 Token 或接口地址", discoveryButtons, false);
-            scan.Click += delegate { BuildPage(); };
-            pluginInfo.Click += delegate
-            {
-                try { MessageBox.Show(this, QuotaPluginCatalog.UserSummary(), Brand.DisplayName + " · 来源插件"); }
-                catch (Exception ex) { MessageBox.Show(this, QuotaService.SafeError(ex), Brand.DisplayName); }
-            };
-
-            RoundButton refresh = NewButton("立即刷新", Scale(96), false);
-            _quotaRefreshButton = refresh;
-            _quotaStatusLabel = AddRow("额度数据", _clock != null ? _clock.QuotaStatusText() : "CC Switch 数据源已就绪", refresh, false);
-            refresh.Click += delegate
-            {
-                if (_clock != null && !_clock.IsDisposed) _clock.RefreshQuota();
-                UpdateQuotaStatus();
-            };
-            _quotaStatusTimer = new Timer { Interval = 500 };
-            _quotaStatusTimer.Tick += delegate { UpdateQuotaStatus(); };
-            _quotaStatusTimer.Start();
-            UpdateQuotaStatus();
-        }
-
-        internal static int[] QuotaRefreshValues(int current)
-        {
-            List<int> values = new List<int>(_quotaRefreshOptions);
-            if (!values.Contains(current)) values.Add(current);
-            values.Sort();
-            return values.ToArray();
-        }
-
-        private void UpdateQuotaColorButtons()
-        {
-            if (_quotaColorButtons == null) return;
-            for (int i = 0; i < _quotaColorButtons.Length; i++)
-            {
-                Color color = QuotaAppearance.ForHealth((QuotaHealth)i, P);
-                RoundButton button = _quotaColorButtons[i];
-                button.Primary = true;
-                button.Accent = color;
-                int brightness = (color.R * 299 + color.G * 587 + color.B * 114) / 1000;
-                button.TextC = brightness >= 140 ? Color.FromArgb(32, 32, 32) : Color.White;
-                button.Invalidate();
-            }
-        }
-
-        private void ChooseQuotaColor(int index)
-        {
-            using (ColorDialog dialog = new ColorDialog())
-            {
-                dialog.FullOpen = true;
-                dialog.Color = QuotaAppearance.ForHealth((QuotaHealth)index, P);
-                if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                string value = QuotaAppearance.Html(dialog.Color);
-                if (index == 0) Settings.QuotaNormalColor = value;
-                else if (index == 1) Settings.QuotaWarningColor = value;
-                else Settings.QuotaDepletedColor = value;
-            }
-            UpdateQuotaColorButtons();
-            Apply();
-        }
-
-        private void UpdateQuotaStatus()
-        {
-            if (_page != 5 || _clock == null || _clock.IsDisposed) return;
-            bool refreshing = _clock.QuotaIsRefreshing();
-            if (_quotaStatusLabel != null && !_quotaStatusLabel.IsDisposed)
-                _quotaStatusLabel.Text = _clock.QuotaStatusText();
-            if (_quotaRefreshButton != null && !_quotaRefreshButton.IsDisposed)
-            {
-                _quotaRefreshButton.Enabled = Settings.QuotaEnabled && !refreshing;
-                _quotaRefreshButton.Text = !Settings.QuotaEnabled ? "启用后可刷新" : (refreshing ? "刷新中…" : "立即刷新");
-            }
-        }
-
-        private void QuotaSourceCheckedChanged(object sender, EventArgs e)
-        {
-            if (_building || _quotaSelectionChanging) return;
-            CheckBox changed = sender as CheckBox;
-            if (changed == null) return;
-            string id = changed.Tag as string;
-            if (changed.Checked)
-            {
-                if (!_quotaSelectionOrder.Contains(id) && _quotaSelectionOrder.Count < QuotaSourceSelection.MaxVisibleSources)
-                    _quotaSelectionOrder.Add(id);
-                if (_quotaSelectionOrder.Count > QuotaSourceSelection.MaxVisibleSources) return;
-            }
-            else _quotaSelectionOrder.Remove(id);
-
-            _quotaSelectionChanging = true;
-            try
-            {
-                // 防御非法状态：超过三个时回退当前操作，不覆盖此前选择。
-                if (changed.Checked && !_quotaSelectionOrder.Contains(id)) changed.Checked = false;
-                Settings.QuotaProviderInstanceIds = _quotaSelectionOrder.ToArray();
-                Settings.QuotaProviderSelectionSaved = true;
-                Settings.Save();
-                UpdateQuotaSelectionState();
-                if (_clock != null && !_clock.IsDisposed)
-                {
-                    _clock.RefreshSettings();
-                    if (Settings.QuotaEnabled) _clock.RestartQuotaRefresh();
-                }
-            }
-            finally { _quotaSelectionChanging = false; }
-        }
-
-        private void UpdateQuotaSelectionState()
-        {
-            int count = _quotaSelectionOrder.Count;
-            foreach (CheckBox cb in _quotaProviderChecks)
-            {
-                QuotaSourceInfo source = null;
-                foreach (QuotaSourceInfo candidate in _quotaSources)
-                    if (candidate.Id == (string)cb.Tag) { source = candidate; break; }
-                cb.Enabled = source != null && source.IsSupported && (cb.Checked || count < QuotaSourceSelection.MaxVisibleSources);
-            }
-            if (_quotaSelectionHint != null)
-                _quotaSelectionHint.Text = "已选 " + count + "/" + QuotaSourceSelection.MaxVisibleSources
-                    + (count >= QuotaSourceSelection.MaxVisibleSources ? " · 已达上限，取消一个后可改选" : " · 可以全部取消");
-        }
-
-        // ---------- 页 6 数据与备份 ----------
-
-        private void BuildData()
-        {
-            AddPageTitle("数据与备份");
-            _cbAutoStart = NewCheck(ClockForm.IsAutoStart());
-            AddRow("开机自启", "登录 Windows 时自动启动", _cbAutoStart, false);
 
             RoundButton exp = NewButton("导出", Scale(96), false);
             AddRow("导出配置", "设置+节假日+日程打包为单文件备份", exp, false);
@@ -1245,101 +754,101 @@ namespace ChinaClock
 
             RoundButton imp = NewButton("导入", Scale(96), false);
             AddRow("导入配置", "还原本地配置与日程，暂停日历双向同步", imp, false);
-            imp.Click += delegate
-            {
-                string path;
-                using (var dlg = new OpenFileDialog())
-                {
-                    dlg.Filter = "配置备份 (*.txt)|*.txt";
-                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
-                    path = dlg.FileName;
-                }
-                ConfigBundle.ImportPreview preview;
-                try { preview = ConfigBundle.Preview(path); }
-                catch (FormatException ex) { MessageBox.Show(this, "备份格式错误。\n" + ex.Message, Brand.DisplayName); return; }
-                catch (Exception ex) { MessageBox.Show(this, "无法读取备份或当前数据文件。\n" + ex.Message, Brand.DisplayName); return; }
-                if (MessageBox.Show(this, preview.Summary + "\n\n还原会暂停日历双向同步。恢复同步前请核对两端日程，恢复后按同步规则对账。", Brand.DisplayName,
-                    MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
-                bool confirmedClear = false;
-                if (preview.ClearsAgenda)
-                {
-                    confirmedClear = MessageBox.Show(this, "此备份没有有效日程。还原后会移除当前日程，原文件将保留为可恢复副本。确定继续？", "确认清空日程",
-                        MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
-                    if (!confirmedClear) return;
-                }
-                Enabled = false;
-                UseWaitCursor = true;
-                System.Threading.ThreadPool.QueueUserWorkItem(delegate
-                {
-                    string error = null, recovery = null;
-                    try { recovery = ConfigBundle.Import(preview, confirmedClear); }
-                    catch (Exception ex) { error = "备份读取或写入失败。\n" + ex.Message; }
-                    try
-                    {
-                        BeginInvoke((MethodInvoker)delegate
-                        {
-                            if (IsDisposed) return;
-                            Enabled = true;
-                            UseWaitCursor = false;
-                            if (error != null)
-                            {
-                                MessageBox.Show(this, error, Brand.DisplayName);
-                                return;
-                            }
-                            CalendarData.ReloadOverrides();
-                            CalDavSync.Initialize();
-                            if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
-                            Retheme();
-                            string message = "本地备份已还原。日历双向同步已暂停，可在同步设置中恢复。";
-                            if (recovery != null) message += "\n\n导入前的日程副本\n" + recovery;
-                            MessageBox.Show(this, message, Brand.DisplayName);
-                        });
-                    }
-                    catch (InvalidOperationException) { }
-                });
-            };
-
-            RoundButton reset = NewButton("恢复默认", Scale(104), true);
-            AddRow("恢复默认设置", "仅重置设置项；保留日程、节假日与同步配置", reset, true);
-            reset.Click += delegate
-            {
-                if (MessageBox.Show("恢复默认设置？\n日程、节假日与同步配置会保留。", Brand.DisplayName,
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                Settings.ResetToDefaults();
-                if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
-                Retheme();
-            };
+            imp.Click += delegate { Import(); };
 
             // MCP 接入（本地 AI 读/写日程，面向开发者）：bridge 是独立 stdio 小程序，由 AI 宿主
             // 拉起，直读/原子写 agenda.txt；本程序 15 秒内自动感知外部改动（见 README「MCP 接入」）。
-            // 此处只提供一键复制接入配置——无需本程序放行任何权限
-            RoundButton mcp = NewButton("复制配置", Scale(96), false);
-            AddRow("MCP 接入（本地 AI）", "复制 mcpServers 配置 JSON，粘贴到 AI 宿主即可读写日程", mcp, false);
+            // 用户不必手改 JSON：复制一段提示词，交给 AI 客户端自己写入 MCP 配置。
+            RoundButton mcp = NewButton("复制提示词", Scale(104), false);
+            AddRow("MCP 接入（本地 AI）", "复制一段提示词发给 AI 客户端，由它完成接入", mcp, false);
             mcp.Click += delegate
             {
                 try
                 {
                     string bridge = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ChinaClockMcpBridge.exe");
                     bool has = File.Exists(bridge);
-                    string cmd = (has ? bridge : "D:/path/to/ChinaClockMcpBridge.exe").Replace("\\", "/");
                     // 便携数据目录（审查 R08）：GUI 经 CHINA_CLOCK_DATA_DIR 运行时，接入配置
                     // 必须把同一目录传给 bridge——宿主不继承 GUI 的环境变量，缺了会各自
                     // 回落 %APPDATA% 各读一套日程
                     string defaultDir = Path.Combine(
                         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ChinaClock");
                     bool portable = !string.Equals(AgendaStore.DataDir, defaultDir, StringComparison.OrdinalIgnoreCase);
-                    string envJson = portable
-                        ? ",\"env\":{\"CHINA_CLOCK_DATA_DIR\":\"" + AgendaStore.DataDir.Replace("\\", "\\\\") + "\"}"
-                        : "";
-                    Clipboard.SetText("{\"mcpServers\":{\"china-clock\":{\"command\":\"" + cmd + "\",\"args\":[]" + envJson + "}}}");
+                    Clipboard.SetText(McpSetupPrompt(has ? bridge : @"D:\path\to\ChinaClockMcpBridge.exe", portable ? AgendaStore.DataDir : null));
                     MessageBox.Show(has
-                        ? "已复制接入配置 JSON。\n\n粘贴到 AI 宿主的 MCP 配置（mcpServers）并重启宿主，\n即可对 AI 说「看看我这周有什么日程」。\n\nbridge 路径：" + bridge
-                        + (portable ? "\n已包含便携数据目录（与界面共用同一份日程）：" + AgendaStore.DataDir : "")
-                        : "已复制接入配置 JSON（其中 bridge 路径是占位符）。\n\n未在本程序目录找到 ChinaClockMcpBridge.exe——\n请按 README 编译后与本程序放同一目录，再重新复制。",
+                        ? "已复制接入提示词。\n\n粘贴到 AI 客户端的对话框，由它写入 MCP 配置；\n重启客户端后即可对 AI 说「看看我这周有什么日程」。" + (portable ? "\n\n已包含便携数据目录：" + AgendaStore.DataDir : "")
+                        : "已复制接入提示词（其中 bridge 路径是占位符）。\n\n未在本程序目录找到 ChinaClockMcpBridge.exe——\n请按 README 编译后与本程序放同一目录，再重新复制。",
                         Brand.DisplayName);
                 }
                 catch (Exception ex) { MessageBox.Show("复制失败：" + ex.Message, Brand.DisplayName); }
             };
+        }
+
+        // 给 AI 客户端的接入提示词：只交代服务名、可执行文件和可选的数据目录，配置文件由客户端自己找。
+        internal static string McpSetupPrompt(string bridge, string dataDir)
+        {
+            string prompt = "请把「刻豆」的本地日程接入为你的 MCP 服务：\n"
+                + "在 MCP 配置的 mcpServers 里新增一个 stdio 服务，名称 china-clock，command 是下面这个可执行文件，args 留空：\n"
+                + bridge + "\n";
+            if (!string.IsNullOrEmpty(dataDir))
+                prompt += "再给它加上环境变量 CHINA_CLOCK_DATA_DIR，值是下面这个目录（刻豆当前存放日程的位置）：\n" + dataDir + "\n";
+            return prompt + "它直接读写我电脑上刻豆的日程，提供查询、新增、修改和删除日程的工具。"
+                + "请按你自己的配置方式写入，完成后提醒我重启客户端，再试着问「这周有哪些日程？」。";
+        }
+
+        // 预览 → 确认 → 后台还原 → 回到界面线程报告结果。还原期间设置窗不可操作。
+        private void Import()
+        {
+            string path;
+            using (var dlg = new OpenFileDialog())
+            {
+                dlg.Filter = "配置备份 (*.txt)|*.txt";
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                path = dlg.FileName;
+            }
+            ConfigBundle.ImportPreview preview;
+            try { preview = ConfigBundle.Preview(path); }
+            catch (FormatException ex) { MessageBox.Show(this, "备份格式错误。\n" + ex.Message, Brand.DisplayName); return; }
+            catch (Exception ex) { MessageBox.Show(this, "无法读取备份或当前数据文件。\n" + ex.Message, Brand.DisplayName); return; }
+            if (MessageBox.Show(this, preview.Summary + "\n\n还原会暂停日历双向同步。恢复同步前请核对两端日程，恢复后按同步规则对账。", Brand.DisplayName,
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+            bool confirmedClear = false;
+            if (preview.ClearsAgenda)
+            {
+                confirmedClear = MessageBox.Show(this, "此备份没有有效日程。还原后会移除当前日程，原文件将保留为可恢复副本。确定继续？", "确认清空日程",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+                if (!confirmedClear) return;
+            }
+            Enabled = false;
+            UseWaitCursor = true;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                string error = null, recovery = null;
+                try { recovery = ConfigBundle.Import(preview, confirmedClear); }
+                catch (Exception ex) { error = "备份读取或写入失败。\n" + ex.Message; }
+                try
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (IsDisposed) return;
+                        Enabled = true;
+                        UseWaitCursor = false;
+                        if (error != null)
+                        {
+                            MessageBox.Show(this, error, Brand.DisplayName);
+                            return;
+                        }
+                        CalendarData.ReloadOverrides();
+                        CalDavSync.Initialize();
+                        if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
+                        string message = "本地备份已还原。日历双向同步已暂停，可在本页的同步设置中恢复。";
+                        if (recovery != null) message += "\n\n导入前的日程副本\n" + recovery;
+                        MessageBox.Show(this, message, Brand.DisplayName);
+                        // 导入可能换了主题或强调色：重载配色并重建当前页
+                        Retheme();
+                    });
+                }
+                catch (InvalidOperationException) { }
+            });
         }
 
         // ---------- 即时保存 ----------
@@ -1353,7 +862,7 @@ namespace ChinaClock
             bool calendarLayoutChanged = false;
             switch (_page)
             {
-                case 0:
+                case AppearancePage:
                     bool oldWeekNumbers = Settings.ShowWeekNumbers, oldPaging = Settings.CalendarWheelByMonth;
                     Settings.ShowWeekNumbers = _cbWeekNum.Checked;
                     if (_cboCalendarWheel.SelectedIndex >= 0) Settings.CalendarWheelByMonth = _cboCalendarWheel.SelectedIndex == 0;
@@ -1363,7 +872,7 @@ namespace ChinaClock
                     Settings.ThemeMode = _rbDark.Checked ? 2 : (_rbLight.Checked ? 1 : 0);
                     Settings.Accent = _accent;
                     break;
-                case 1:
+                case ClockPage:
                     Settings.ShowLocalClock = _cbLocal.Checked;
                     SettingsForm.TzItem mainTz = _cboMainTz.SelectedItem as SettingsForm.TzItem;
                     if (mainTz != null) Settings.MainTzId = mainTz.Id;
@@ -1377,43 +886,29 @@ namespace ChinaClock
                         // 标签不再单独占一行；切城市时自动用城市名，已有自定义配置在不变城市时保留。
                         if (changed || string.IsNullOrEmpty(Settings.SecondTzLabel)) Settings.SecondTzLabel = tz.Label;
                     }
-                    break;
-                case 2:
                     if (_cboClickL.SelectedIndex >= 0) Settings.ClickActionLeft = _cboClickL.SelectedIndex;
                     if (_cboClickM.SelectedIndex >= 0) Settings.ClickActionMiddle = _cboClickM.SelectedIndex;
-                    if (_cboAdv.SelectedIndex >= 0 && _cboAdv.SelectedIndex < _advValues.Length)
-                        Settings.RemindAdvanceMinutes = _advValues[_cboAdv.SelectedIndex];
                     if (_cboNextAgenda.SelectedIndex >= 0) Settings.NextAgendaTip = _cboNextAgenda.SelectedIndex;
                     Settings.HotkeyEnabled = _cbHotkey.Checked;
+                    break;
+                case AgendaPage:
+                    if (_cboAdv.SelectedIndex >= 0 && _cboAdv.SelectedIndex < _advValues.Length)
+                        Settings.RemindAdvanceMinutes = _advValues[_cboAdv.SelectedIndex];
+                    Settings.AutoFetchHolidays = _cbAutoFetch.Checked;
                     Settings.ReminderHistoryEnabled = _cbReminderHistory.Checked;
                     break;
-                case 3:
-                    Settings.AutoFetchHolidays = _cbAutoFetch.Checked;
-                    break;
-                case 4:
+                case DesktopPage:
                     Settings.CompanionEnabled = _cbCompanion.Checked;
-                    if (_cboCompanionActivity.SelectedIndex >= 0)
-                        Settings.CompanionActivity = _cboCompanionActivity.SelectedIndex;
-                    break;
-                case 5:
                     Settings.QuotaEnabled = _cbQuota.Checked;
-                    if (_cboQuotaRefresh.SelectedIndex >= 0 && _cboQuotaRefresh.SelectedIndex < _quotaRefreshValues.Length)
-                        Settings.QuotaRefreshMinutes = _quotaRefreshValues[_cboQuotaRefresh.SelectedIndex];
-                    if (_numQuotaWarning != null)
-                        Settings.QuotaWarningPercent = Decimal.ToInt32(_numQuotaWarning.Value);
-                    break;
-                case 7:
-                    ApplyWidgets();
+                    ApplyDesktop();
                     return;
+                case SyncPage:
                 case AboutPage:
-                    return; // 自动检查更新写的是 updates.json，见 SetAutoUpdate
-                case 6:
-                    ClockForm.SetAutoStart(_cbAutoStart.Checked);
-                    break;
+                    return; // 这两页没有即时保存的项；自动检查更新写的是 updates.json，见 SetAutoUpdate
             }
             Settings.Save();
             if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
-            if (_page == 0 && (Settings.ThemeMode != oldTheme ||
+            if (_page == AppearancePage && (Settings.ThemeMode != oldTheme ||
                 !string.Equals(Settings.Accent, oldAccent, StringComparison.OrdinalIgnoreCase)))
                 Retheme();
             else if (calendarLayoutChanged && _calendarPreview != null) ShowCalendarPreview();
@@ -1422,20 +917,21 @@ namespace ChinaClock
         private void CommitCalendarFont()
         {
             _calendarFontCommit.Stop();
-            if (_page == 0 && _calendarFontSlider != null && _calendarFontSlider.Value != Settings.CalendarFontSize)
+            if (_page == AppearancePage && _calendarFontSlider != null && _calendarFontSlider.Value != Settings.CalendarFontSize)
                 Apply();
         }
 
 
-        // 主题/强调色变更（或导入/恢复默认）后：重载配色并重建当前页
-        private void Retheme()
+        // 主题/强调色变更（或设置弹窗里的导入、恢复默认）后：重载配色并重建当前页
+        internal void Retheme()
         {
             bool showCalendarPreview = _calendarPreview != null;
             P = PanelPalette.Load();
+            _accent = Settings.Accent; // 色板的选中态跟着当前设置，否则下次保存会把旧强调色写回去
             BackColor = P.Back;
             _nav.BackColor = P.Back;
-            _content.BackColor = P.Back;
             MakeFonts(); // 旧字体在窗体关闭时统一释放
+            AddNavFooter();
             Invalidate();
             _nav.Invalidate();
             BuildPage();

@@ -6,35 +6,40 @@ using System.Windows.Forms;
 
 namespace ChinaClock
 {
+    // CalDAV 设置弹窗。按状态分两段：没配置、也没测试过时只有地址、账号、密码和两个查找按钮；
+    // 测试成功或已有配置时才出现「只读订阅 / 双向同步」两个下拉和保存，已保存配置后才有立即同步、断开连接。
     internal sealed class CalDavForm : ThemedDialog
     {
+        private const int DialogWidth = 536;
         private readonly TextBox _endpoint, _account, _password;
         private readonly ComboBox _subscription, _writer;
+        private readonly Label _subLabel, _writerLabel, _note, _feedback;
         private readonly RoundButton _test, _create, _save, _sync, _disconnect;
-        private readonly Label _feedback;
         private CalDavProfile _tested;
         private string _approval;
 
-        public CalDavForm() : base("CalDAV · iCloud 日历", 536, 436)
+        public CalDavForm() : base("CalDAV · iCloud 日历", DialogWidth, 436)
         {
             CalDavProfile profile = Settings.CalDav;
             LabelAt("iCloud 请使用 Apple 账户及应用专用密码。其他服务请填写 HTTPS CalDAV 地址。", 16, 46, 504, 36);
             _endpoint = TextAt("服务器地址", profile.IsConfigured ? profile.Endpoint : CalDavProfile.ICloudEndpoint, 88, false);
             _account = TextAt("账号", profile.Account, 124, false);
             _password = TextAt("密码", "", 160, true);
-            _test = ButtonAt("测试并查找日历", 128, 126, 196, false, Discover);
+            _test = ButtonAt("测试并查找日历", 126, 128, 196, false, Discover);
             _create = ButtonAt("创建「刻豆」日历", 266, 140, 196, false, CreateCalendar);
+            _subLabel = LabelAt("只读订阅", 16, 244, 108, 24);
             _subscription = ChoiceAt("只读订阅", 240);
+            _writerLabel = LabelAt("双向同步", 16, 282, 108, 24);
             _writer = ChoiceAt("双向同步", 278);
-            ShowSaved(profile);
-            LabelAt("双向同步只选专用「刻豆」日历。订阅只显示在月历和近期日程中。", 16, 316, 504, 20);
-            _feedback = LabelAt(CalDavSync.Status, 16, 341, 504, 48);
+            _note = LabelAt("双向同步只选专用「刻豆」日历。订阅只显示在月历和近期日程中。", 16, 316, 504, 20);
+            _feedback = LabelAt(profile.IsConfigured ? CalDavSync.Status : "填写后点「测试并查找日历」，再选择日历并保存。", 16, 341, 504, 48);
             _save = ButtonAt("保存配置", 16, 92, 391, true, SaveProfile);
             _sync = ButtonAt("立即同步", 119, 92, 391, false, SyncNow);
             _disconnect = ButtonAt("断开连接", 222, 92, 391, false, Disconnect);
             _endpoint.TextChanged += CredentialsChanged;
             _account.TextChanged += CredentialsChanged;
             _password.TextChanged += CredentialsChanged;
+            ShowSaved(profile);
         }
 
         private Label LabelAt(string text, int x, int y, int width, int height)
@@ -59,14 +64,32 @@ namespace ChinaClock
 
         private ComboBox ChoiceAt(string title, int y)
         {
-            LabelAt(title, 16, y + 4, 108, 24);
-            var box = new ComboBox {
-                AccessibleName = title, DropDownStyle = ComboBoxStyle.DropDownList,
-                BackColor = P.BtnBg, ForeColor = P.Text, Font = _fText
+            var box = new RoundComboBox {
+                AccessibleName = title, DropDownStyle = ComboBoxStyle.DropDownList, Font = _fText,
+                FillColor = P.BtnBg, BorderColor = P.Border, TextColor = P.Text, Accent = P.Accent
             };
             box.SetBounds(Scale(128), Scale(y), Scale(392), Scale(30));
             Controls.Add(box);
             return box;
+        }
+
+        // 测试成功或输入仍与已保存配置一致时才显示日历下拉和保存；已保存配置后才有立即同步、断开连接。
+        private void UpdateLayout()
+        {
+            CalDavProfile saved = Settings.CalDav;
+            bool configured = saved.IsConfigured;
+            bool choices = _tested != null || (configured && InputsMatch(saved));
+            foreach (Control c in new Control[] { _subLabel, _subscription, _writerLabel, _writer, _note, _save }) c.Visible = choices;
+            _sync.Visible = _disconnect.Visible = configured;
+            int feedbackY = choices ? 341 : 236, x = 16;
+            _feedback.SetBounds(Scale(16), Scale(feedbackY), Scale(504), Scale(48));
+            if (!choices && !configured) { ResizeTo(DialogWidth, feedbackY + 48 + 16); return; }
+            int buttonsY = feedbackY + 50;
+            if (choices) { _save.Location = new Point(Scale(x), Scale(buttonsY)); x += 92 + 11; }
+            _sync.Location = new Point(Scale(x), Scale(buttonsY));
+            x += 92 + 11;
+            _disconnect.Location = new Point(Scale(x), Scale(buttonsY));
+            ResizeTo(DialogWidth, buttonsY + 45);
         }
 
         private RoundButton ButtonAt(string text, int x, int width, int y, bool primary, Action click)
@@ -82,6 +105,7 @@ namespace ChinaClock
         {
             SetChoices(_subscription, profile.SubscriptionUrl, "已保存的订阅日历");
             SetChoices(_writer, profile.WriteUrl, "已保存的专用日历");
+            UpdateLayout();
         }
 
         private static void SetChoices(ComboBox box, string savedUrl, string savedLabel)
@@ -184,6 +208,7 @@ namespace ChinaClock
                 }
             }
             _tested = tested;
+            UpdateLayout();
         }
 
         private static bool IsDedicated(CalDavCalendar calendar)

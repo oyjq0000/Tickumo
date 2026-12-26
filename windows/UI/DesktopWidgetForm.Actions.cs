@@ -57,7 +57,7 @@ namespace ChinaClock
             if (_hoverDay == DateTime.MinValue || !Visible || _folded || _dragging || _menu.Visible) return;
             Point point = PointToClient(Cursor.Position);
             if (HitDay(point) != _hoverDay) return;
-            string text = PreviewText(_hoverDay, Settings.Widgets.Titles);
+            string text = PreviewText(_hoverDay, Settings.Widgets.MonthTitles);
             if (text.Length != 0) _preview.Show(text, this, point.X + S(12), point.Y + S(22), 9000);
         }
 

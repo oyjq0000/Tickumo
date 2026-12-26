@@ -2,20 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
-using System.IO;
 using System.Windows.Forms;
 
 namespace ChinaClock
 {
-    // 「关于与更新」页：版本、检查更新、更新日志，以及原来「更多」菜单里的入口都在这一页。
+    // 「关于与更新」页：版本与检查更新、开机自启、官网入口，以及各处的位置重置和恢复默认。
     internal sealed partial class SettingsForm
     {
-        internal const int AboutPage = 8; // --settings:8 直开本页
+        internal const int AboutPage = 5; // --settings:5 直开本页；导航最后一项
         private readonly AppUpdates _updates;
-        private Label _aboutVersion, _aboutHeading, _aboutHint, _aboutNotes, _aboutDiag, _aboutSep;
+        private Label _aboutVersion, _aboutHeading, _aboutHint, _aboutNotes, _aboutSep;
         private Panel _aboutScroll;
         private RoundButton _aboutCheck, _aboutPrimary, _aboutLater, _aboutSkip;
-        private CheckBox _cbAutoUpdate;
+        private CheckBox _cbAutoUpdate, _cbAutoStart;
         private AppRelease _displayed;
         // 结果区打开页面时收起，点「检查更新」后才展开；展开时下方的行整体下移。
         private bool _aboutShown;
@@ -23,17 +22,20 @@ namespace ChinaClock
         private List<Control> _aboutFrame, _aboutBelow;
         private List<int> _aboutBelowTop;
 
-        // 导航栏底部只显示版本号；检查更新在「关于与更新」页。
-        private void AddVersionLabel()
+        // 导航底部只有版本号。换肤时重建，颜色和字体跟着主题走。
+        private void AddNavFooter()
         {
+            while (_nav.Controls.Count > 0)
+            {
+                Control old = _nav.Controls[0];
+                _nav.Controls.RemoveAt(0);
+                old.Dispose();
+            }
             _nav.Controls.Add(new Label {
-                Bounds = new Rectangle(0, Scale(12) + NavItems.Length * Scale(44) + Scale(8), _nav.Width, Scale(24)),
+                Bounds = new Rectangle(0, _nav.Height - Scale(12) - Scale(24), _nav.Width, Scale(24)),
                 Text = UpdateVersionText(), Font = _fDesc, ForeColor = P.Sub,
                 TextAlign = ContentAlignment.MiddleCenter, Cursor = Cursors.Default
             });
-            _updates.Changed += UpdatesChanged;
-            // 下载期间关掉设置窗即取消重启（见 AppUpdates.Install）。
-            FormClosed += delegate { if (_updates.Installing) _updates.CancelRestart = true; };
         }
 
         private void UpdatesChanged()
@@ -48,13 +50,21 @@ namespace ChinaClock
             return "v" + BuildVersion.Number + (BuildVersion.Label.EndsWith("-preview", StringComparison.Ordinal) ? "  预览版" : "");
         }
 
+        // 预览版把同版本号的正式版也算作可更新（见 AppRelease.NewerThan）。这时说「正式版已发布」，
+        // 免得当前版本和「发现的新版本」是同一个版本号。
+        internal static string ReleaseNotice(string tag)
+        {
+            bool preview = BuildVersion.Label.EndsWith("-preview", StringComparison.Ordinal);
+            return preview && tag == "v" + BuildVersion.Number ? "正式版 " + tag + " 已发布" : "发现新版本 " + tag;
+        }
+
         private static void OpenLink(string url)
         {
             try { Process.Start(url); }
             catch (Exception) { MessageBox.Show("无法打开链接，请在浏览器中访问\n" + url, Brand.DisplayName); }
         }
 
-        // ---------- 页 8 关于与更新 ----------
+        // ---------- 页 5 关于与更新 ----------
 
         private void BuildAbout()
         {
@@ -72,26 +82,32 @@ namespace ChinaClock
             AddRow("自动检查更新", "默认关闭。开启后每天在后台检查一次，有新版本时在左侧「关于与更新」旁标记", _cbAutoUpdate, false);
             _cbAutoUpdate.CheckedChanged += delegate { SetAutoUpdate(_cbAutoUpdate.Checked); };
 
-            RoundButton release = NewButton("打开发布页", Scale(96), false);
-            AddRow("发布页", "安装包来自 GitHub，下载后校验 SHA-256，未做发布者签名", release, false);
-            release.Click += delegate { OpenLink(AppRelease.Repo + "/releases/latest"); };
+            _cbAutoStart = NewCheck(ClockForm.IsAutoStart());
+            _cbAutoStart.AccessibleName = "开机自启";
+            AddRow("开机自启", "登录 Windows 时自动启动", _cbAutoStart, false);
+            _cbAutoStart.CheckedChanged += delegate { SetAutoStart(_cbAutoStart.Checked); };
 
-            RoundButton guide = NewButton("查看指南", Scale(96), false);
-            AddRow("使用指南", "功能说明、快记写法与常见问题", guide, false);
-            guide.Click += delegate { OpenLink(AppRelease.Repo + "/blob/main/docs/guide.md"); };
+            RoundButton site = NewButton("打开", Scale(96), false);
+            site.AccessibleName = "打开官网";
+            AddRow("官网", "下载、使用指南、问题反馈和更新日志", site, false);
+            site.Click += delegate { OpenLink(AppRelease.Site); };
 
-            RoundButton feedback = NewButton("反馈问题", Scale(96), false);
-            AddRow("问题反馈", "在 GitHub Issues 提交建议或报告问题", feedback, false);
-            feedback.Click += delegate { OpenLink(AppRelease.Repo + "/issues"); };
-
-            RoundButton copy = NewButton("复制", Scale(64), false);
-            _aboutDiag = AddRow("诊断信息", "版本、系统环境和检查时间，不含日程和设置", copy, false);
-            copy.Click += delegate
+            RoundButton reset = NewButton("重置", Scale(96), false);
+            reset.AccessibleName = "重置";
+            AddRow("重置", "时钟、组件和悬浮窗回到默认位置，或恢复全部设置", reset, false);
+            reset.Click += delegate
             {
-                try { Clipboard.SetText(Diagnostics()); _aboutDiag.Text = "已复制到剪贴板"; }
-                catch (Exception) { _aboutDiag.Text = "剪贴板不可用，请重试"; }
+                CommitCalendarFont();
+                using (var dialog = new ResetDialog(_clock, Retheme)) dialog.ShowDialog(this);
             };
             RefreshAbout();
+        }
+
+        // 开机自启的开关只写注册表里的启动项；自动检查更新同理，只写 updates.json。
+        private void SetAutoStart(bool value)
+        {
+            if (_building || ClockForm.IsAutoStart() == value) return;
+            ClockForm.SetAutoStart(value);
         }
 
         // 可获得焦点的日志面板：滚轮消息发给焦点控件，鼠标停进日志区时焦点交给它，滚轮先滚动日志。
@@ -233,18 +249,18 @@ namespace ChinaClock
             // 结果区只在这次运行里查过更新（或正在查）时展开；没展开时，上次查到的新版本只在版本行提一句。
             _aboutShown = busy || r != null || u.Status != null;
             _aboutHeading.Text = u.Installing ? "正在下载并校验…" : u.Checking ? "正在检查更新…" :
-                r != null ? (upgrade ? "发现新版本 " + r.Tag : BuildVersion.Label != BuildVersion.Number ? "刻豆预览版" : "已是最新版本") :
-                u.Status != null ? "暂时无法检查更新" : knownNewer ? "发现新版本 " + known : "尚未检查更新";
+                r != null ? (upgrade ? ReleaseNotice(r.Tag) : BuildVersion.Label != BuildVersion.Number ? "刻豆预览版" : "已是最新版本") :
+                u.Status != null ? "暂时无法检查更新" : knownNewer ? ReleaseNotice(known) : "尚未检查更新";
             if (_displayed != r || r == null)
             {
                 _aboutNotes.Text = u.Checking ? "正在获取版本信息…" : r == null ? u.Status ?? (knownNewer
-                    ? "上次检查发现 " + known + "。点击「检查更新」获取更新日志。" : "点击「检查更新」获取最新正式版的更新日志。") :
+                    ? "上次检查：" + ReleaseNotice(known) + "。点击「检查更新」获取更新日志。" : "点击「检查更新」获取最新正式版的更新日志。") :
                     string.IsNullOrWhiteSpace(r.ChangeLog) ? "该版本暂无更新说明。" : r.ChangeLog;
                 _aboutScroll.AutoScrollPosition = Point.Empty;
                 _displayed = r;
             }
             string detail = u.CheckTime == "尚未检查" ? "尚未检查更新" : "上次检查 " + u.CheckTime;
-            if (!_aboutShown && knownNewer) detail = "发现新版本 " + known;
+            if (!_aboutShown && knownNewer) detail = ReleaseNotice(known);
             _aboutVersion.Text = UpdateVersionText() + " · " + detail;
             // 检查失败的原因已经写在日志区，这里只在有检查结果时补充提示。
             _aboutHint.Text = u.Installing ? "关闭设置窗口将取消本次重启。" : r == null ? "" :
@@ -269,28 +285,6 @@ namespace ChinaClock
             }
             _aboutCheck.Invalidate();
             LayoutReleaseBlock();
-        }
-
-        internal string Diagnostics()
-        {
-            // Whitelist only. In particular, never include settings, paths, server URLs or exception messages.
-            return Brand.FullName + " " + BuildVersion.Label + " (" + BuildVersion.Commit + ")\r\n" +
-                "MCP Bridge " + BridgeVersion() + "\r\nWindows Build " + TaskbarLayout.WindowsBuild +
-                (Environment.Is64BitOperatingSystem ? " (64-bit)" : " (32-bit)") + "\r\nCLR " + Environment.Version +
-                "\r\nDPI " + Math.Round(_s * 96) + "\r\n最近检查 " + _updates.CheckTime;
-        }
-
-        private static string BridgeVersion()
-        {
-            try
-            {
-                string path = Path.Combine(Path.GetDirectoryName(typeof(AppRelease).Assembly.Location), UpdateJob.Bridge);
-                if (!File.Exists(path)) return "未安装";
-                string v = FileVersionInfo.GetVersionInfo(path).ProductVersion;
-                if (v == "0.0.0.0") return "旧版，未标注版本";
-                return v == BuildVersion.Label ? UpdateVersionText() : "版本与主程序不一致";
-            }
-            catch (Exception) { return "无法读取版本"; }
         }
     }
 }

@@ -47,7 +47,13 @@ namespace ChinaClock
         internal readonly WidgetStyle[] Styles = { new WidgetStyle(), new WidgetStyle(), new WidgetStyle() };
         // 磁吸形成一列，顺序按组件索引记录，未加入的组件独立移动。
         internal string Column = "";
-        internal bool Pinned, AutoHide, ClickThrough, ImportantList, Titles;
+        internal bool Pinned, AutoHide, ClickThrough, ImportantList;
+        // 「显示日程标题」按组件各存一份。旧版只有一个总开关 Titles（WidgetTitles），
+        // 没有单项记录的组件沿用它；新版本只写出两个单项开关。
+        private bool? _todayTitles, _monthTitles;
+        internal bool Titles;
+        internal bool TodayTitles { get { return _todayTitles ?? Titles; } set { _todayTitles = value; } }
+        internal bool MonthTitles { get { return _monthTitles ?? Titles; } set { _monthTitles = value; } }
         internal int Opacity = 100, View;
         internal string Target = "festival", Previous = "", PeekKey = "K", QuickKey = "";
         internal bool Any { get { return Enabled[0] || Enabled[1] || Enabled[2]; } }
@@ -94,6 +100,8 @@ namespace ChinaClock
                 case "WidgetClickThrough": ClickThrough = flag; return;
                 case "WidgetImportantList": ImportantList = flag; return;
                 case "WidgetTitles": Titles = flag; return;
+                case "WidgetTodayTitles": TodayTitles = flag; return;
+                case "WidgetMonthTitles": MonthTitles = flag; return;
                 case "WidgetView": View = value == "3" ? 3 : value == "7" ? 7 : 0; return;
                 case "WidgetColumn":
                     if (value.Length <= 3 && value.All(c => c >= '0' && c <= '2') && value.Distinct().Count() == value.Length)
@@ -150,7 +158,8 @@ namespace ChinaClock
             lines.Add("WidgetAutoHide=" + AutoHide);
             lines.Add("WidgetClickThrough=" + ClickThrough);
             lines.Add("WidgetImportantList=" + ImportantList);
-            lines.Add("WidgetTitles=" + Titles);
+            lines.Add("WidgetTodayTitles=" + TodayTitles);
+            lines.Add("WidgetMonthTitles=" + MonthTitles);
             lines.Add("WidgetView=" + View);
             lines.Add("WidgetOpacity=" + Opacity);
             lines.Add("WidgetTarget=" + Target);

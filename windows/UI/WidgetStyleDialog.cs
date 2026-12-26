@@ -12,7 +12,7 @@ namespace ChinaClock
         private const int DialogWidth = 380;
         private readonly WidgetKind _kind;
         private readonly WidgetStyle _value;
-        private readonly CheckBox _pinned, _pass, _edge, _important;
+        private readonly CheckBox _pinned, _pass, _edge, _important, _titles;
         private readonly ComboBox _alpha, _size, _font, _radius, _view;
         private ComboBox _target; // 在 TargetRow 里赋值
         private readonly int[] _sizes = { 85, 100, 115, 130 }, _fonts = { 90, 100, 110 }, _radii = { 0, 8, 15, 24 };
@@ -24,7 +24,7 @@ namespace ChinaClock
 
         internal WidgetStyleDialog(WidgetKind kind)
             : base(DesktopWidgetForm.Names[(int)kind] + " · 设置", DialogWidth,
-                390 + (kind == WidgetKind.Month ? 44 : kind == WidgetKind.Countdown ? 92 : 0))
+                390 + (kind == WidgetKind.Month ? 88 : kind == WidgetKind.Countdown ? 92 : kind == WidgetKind.Today ? 44 : 0))
         {
             ShowInTaskbar = false;
             _kind = kind;
@@ -42,10 +42,19 @@ namespace ChinaClock
                 _important = Check(23, y + 48, "列表显示最近三个重要日", Settings.Widgets.ImportantList);
                 y += 92;
             }
+            if (kind == WidgetKind.Today)
+            {
+                // 只作用于这张卡的展开安排：关掉后显示时间和序号。
+                _titles = Check(23, y, "显示日程标题", Settings.Widgets.TodayTitles);
+                y += 44;
+            }
             if (kind == WidgetKind.Month)
             {
                 int view = Settings.Widgets.View;
                 _view = Row(y, "视图", new[] { "月视图", "三日视图", "周视图" }, view == 7 ? 2 : view == 3 ? 1 : 0);
+                y += 44;
+                // 只作用于这张卡的日期悬停和三日、周视图。
+                _titles = Check(23, y, "显示日程标题", Settings.Widgets.MonthTitles);
                 y += 44;
             }
             Caption(y, "外观");
@@ -96,6 +105,11 @@ namespace ChinaClock
             Settings.Widgets.Styles[(int)_kind] = _value;
             var w = Settings.Widgets;
             if (_important != null) w.ImportantList = _important.Checked;
+            if (_titles != null)
+            {
+                if (_kind == WidgetKind.Today) w.TodayTitles = _titles.Checked;
+                else w.MonthTitles = _titles.Checked;
+            }
             if (_target != null && _target.SelectedIndex >= 0 && w.Target != _targets[_target.SelectedIndex])
             {
                 w.Previous = w.Target;
@@ -113,6 +127,7 @@ namespace ChinaClock
             _pinned.Checked = _edge.Checked = _pass.Checked = false;
             _alpha.SelectedIndex = Array.IndexOf(_opacity, 100);
             if (_important != null) _important.Checked = false;
+            if (_titles != null) _titles.Checked = false;
             if (_view != null) _view.SelectedIndex = 0;
             if (_target != null) _target.SelectedIndex = 0;
         }
