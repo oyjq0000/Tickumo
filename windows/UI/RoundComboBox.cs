@@ -31,10 +31,13 @@ namespace ChinaClock
 
         private void DrawControl(Graphics g)
         {
+            // 进程是用 SetProcessDPIAware 声明缩放的，WinForms 不认，DeviceDpi 始终是 96；
+            // 圆角、内边距和箭头要按屏幕的实际 DPI 画，否则在高缩放下又挤又小。
+            float scale = g.DpiX / 96f;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Parent != null ? Parent.BackColor : SystemColors.Control);
             Rectangle bounds = new Rectangle(0, 0, Width - 1, Height - 1);
-            int radius = Math.Max(4, (int)Math.Round(6 * DeviceDpi / 96f));
+            int radius = Math.Max(4, (int)Math.Round(6 * scale));
             using (GraphicsPath path = UiDraw.RoundedPath(bounds, radius))
             {
                 Color fill = Enabled ? FillColor : PanelPalette.Blend(FillColor, BorderColor, 0.22f);
@@ -43,22 +46,22 @@ namespace ChinaClock
                 using (Pen pen = new Pen(outline)) g.DrawPath(pen, path);
             }
 
-            int padX = Math.Max(8, (int)Math.Round(10 * DeviceDpi / 96f));
-            int arrowX = Width - Math.Max(18, (int)Math.Round(22 * DeviceDpi / 96f));
+            int padX = Math.Max(8, (int)Math.Round(10 * scale));
+            int arrowX = Width - Math.Max(18, (int)Math.Round(22 * scale));
             string text = SelectedItem != null ? GetItemText(SelectedItem) : Text;
             Rectangle textRect = new Rectangle(padX, 0, Math.Max(0, arrowX - padX - 4), Height);
             Color foreground = Enabled ? TextColor : SystemColors.GrayText;
             TextRenderer.DrawText(g, text, Font, textRect, foreground,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
 
-            int cy = Height / 2;
-            using (Pen arrow = new Pen(foreground, 1.2f))
+            int cy = Height / 2, half = Math.Max(2, (int)Math.Round(2 * scale));
+            using (Pen arrow = new Pen(foreground, 1.2f * scale))
             {
                 arrow.StartCap = LineCap.Round;
                 arrow.EndCap = LineCap.Round;
                 g.DrawLines(arrow, new[]
                 {
-                    new Point(arrowX, cy - 2), new Point(arrowX + 4, cy + 2), new Point(arrowX + 8, cy - 2)
+                    new Point(arrowX, cy - half), new Point(arrowX + 2 * half, cy + half), new Point(arrowX + 4 * half, cy - half)
                 });
             }
         }

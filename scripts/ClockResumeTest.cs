@@ -455,10 +455,12 @@ internal static class ClockResumeTest
             int rows = 0;
             foreach (Control c in content.Controls) if (c is Label && c.Height == 1) rows++;
             if (rows != 6) throw new Exception("Expected three widget rows and three shared rows, found " + rows + " rows.");
+            // The show switch is labelled so it reads as "show on the desktop"; the adjust button has no ellipsis.
             for (int i = 0; i < 3; i++)
-                if (!adjust[i].Visible || !adjust[i].Enabled || adjust[i].Right >= enabled[i].Left ||
+                if (!adjust[i].Visible || !adjust[i].Enabled || adjust[i].Text.EndsWith("…") || enabled[i].Text != "在桌面显示" ||
+                    enabled[i].Right > adjust[i].Left ||
                     Math.Abs(adjust[i].Top + adjust[i].Height / 2 - enabled[i].Top - enabled[i].Height / 2) > 4)
-                    throw new Exception("The adjust button is not beside the switch of widget " + i + ".");
+                    throw new Exception("Widget " + i + " needs a labelled show switch beside its adjust button.");
             // Every widget off: shared options greyed out and the page fits without scrolling.
             if (titles.Enabled || reset.Enabled || content.DisplayRectangle.Height > content.ClientSize.Height || content.VerticalScroll.Visible)
                 throw new Exception("With every widget off, shared options stay usable or the page does not fit.");
