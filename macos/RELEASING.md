@@ -9,6 +9,22 @@
 - 无须为每次构建生成密钥。仅在建立全新、相互独立的发行渠道时，才能在没有原公钥的独立源码副本中运行 `xcrun swift macos/scripts/sign-update.swift init`。可用 `TICKUMO_RELEASE_KEY_DIR` 指定仓库外的独立密钥目录。旧客户端会拒绝更换公钥的包。丢失密钥后须安排可信的手动升级。
 - 独立分支如要发行自己的应用，还需修改 `MacRelease.repository` 和 `MacRelease.feed`，使用独立的 Bundle ID、数据目录和签名身份。
 
+## 本机固定签名
+
+本机调试可在登录钥匙串里保留一份专用的代码签名身份。已有签名证书及配套私钥时，用 `security find-identity -p codesigning` 找到证书的 40 位十六进制指纹。自签名身份可能只出现在第一组结果中。将下面的占位值替换为指纹，在可信的仓库副本里执行。
+
+```sh
+git config --local tickumo.localSigningIdentity '<证书指纹>'
+./macos/scripts/build.sh
+codesign -d -r- artifacts/macos/Tickumo.app
+```
+
+只有这个仓库的命令行构建会读取该配置。脚本会校验两个架构的 Bundle ID 和签名证书，配置有误或无法签名时停止。要恢复默认临时签名，运行 `git config --local --unset tickumo.localSigningIdentity`。CI 忽略本机配置，Xcode 使用工程设置，发布脚本对副本单独签名。不要提交私钥或把本机证书设为系统信任根。
+
+固定自签名证书可以保持签名身份，但[文件钥匙串还会检查应用的代码指纹](https://github.com/apple-oss-distributions/Security/blob/main/securityd/src/clientid.cpp#L267-L287)。切换证书、修改代码或资源后，系统可能需要重新授权。使用 Apple 签发的开发证书或 Developer ID 时，可按同一开发团队识别应用。正式分发仍需 Developer ID 和公证。
+
+可运行 `./macos/scripts/test-local-signing.sh` 验证本机行为。脚本用随机测试账号创建临时钥匙串项目，按同一路径替换程序，检查重启、相同代码重建、临时签名对照和修改代码后的读取结果，退出时删除测试项。返回 0 表示改动代码后仍能读取，77 表示签名校验通过但改动代码后需要重新授权。其他非零值表示诊断异常。
+
 ## 构建验证
 
 主线、拉取请求和 Mac 发布标签默认使用 Intel 的 macOS 26，并行执行两组检查。一组运行日历、CalDAV 和升级回滚测试，另一组验证 Xcode 工程，构建通用应用并检查挂载后的 DMG。在 GitHub Actions 的「macOS build and calendar tests」中手动选择 `macos-15` 或 `macos-latest`，可在 Apple 芯片上运行相同检查。该流程不发布版本。
