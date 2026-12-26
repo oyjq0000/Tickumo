@@ -235,7 +235,7 @@ namespace ChinaClock
                 menu.ActionItem(label, ToolGlyph(k), () => RunTool(k, anchor), k == "widgets" ? "›" : "");
             }
             if (menu.Items.Count > 0) menu.Divider();
-            menu.ActionItem("自定义工具栏…", "\uE70F", () => RunTool("custom", anchor));
+            menu.ActionItem("自定义工具栏", "\uE70F", () => RunTool("custom", anchor));
         }
 
         private ThemedMenu BuildToolMenu(string key, Rectangle anchor)
@@ -293,7 +293,7 @@ namespace ChinaClock
             arrange = menu.ActionItem("排成一列", "\uE8FD", delegate { if (HostClock != null) HostClock.ArrangeWidgets(); },
                 hint: "排列后，按住 Shift 拖动任意卡片可移动整组");
             menu.Divider();
-            menu.ActionItem("桌面组件设置…", "\uE713", () => RunTool("preferences", anchor));
+            menu.ActionItem("桌面组件设置", "\uE713", () => RunTool("preferences", anchor));
             refresh();
 
             // 在菜单里连续勾选，收起后一次性刷新窗口，避免新出现的卡片打断菜单焦点。

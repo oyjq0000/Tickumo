@@ -651,7 +651,7 @@ namespace ChinaClock
             }
             MarkSwatch(); // 当前强调色标"✓"
             RoundButton custom = new RoundButton();
-            custom.Text = "自定义…";
+            custom.Text = "自定义";
             custom.Size = new Size(Scale(76), Scale(28));
             custom.Location = new Point(swatches.Length * Scale(34) + Scale(2), Scale(1));
             custom.Primary = false;
@@ -691,7 +691,7 @@ namespace ChinaClock
             _cboCalendarWheel = NewCombo(Scale(130), Settings.CalendarWheelByMonth ? 0 : 1,
                 new[] { "按月翻页", "连续滚动" });
             AddRow("日历滚轮", "选择每格翻一月或连续浏览相邻月份", _cboCalendarWheel, false);
-            var toolbar = NewButton("自定义…", Scale(96), false);
+            var toolbar = NewButton("自定义", Scale(96), false);
             AddRow("月历工具栏", "选择底部入口并调整顺序", toolbar, false);
             toolbar.Click += delegate { using (var dialog = new ToolbarDialog()) dialog.ShowDialog(this); };
         }
@@ -701,7 +701,7 @@ namespace ChinaClock
         private void BuildClock()
         {
             AddPageTitle("时钟");
-            RoundButton taskbarTime = NewButton("调整…", Scale(96), false);
+            RoundButton taskbarTime = NewButton("调整", Scale(96), false);
             taskbarTime.AccessibleName = "调整任务栏时间";
             _lblTaskbarTime = AddRow("任务栏时间", TaskbarTimeSummary(), taskbarTime, false);
             taskbarTime.Click += delegate
@@ -733,7 +733,7 @@ namespace ChinaClock
             AddRow("显示本地时间", "本机时区≠主时区时显示；一致时自动隐藏", _cbLocal, false);
 
             // 原右键菜单的低频入口收编到设置窗（菜单只留高频项）
-            RoundButton ts = NewButton("打开…", Scale(96), false);
+            RoundButton ts = NewButton("打开", Scale(96), false);
             AddRow("系统时间设置", "打开 Windows 的日期与时间设置", ts, false);
             ts.Click += delegate
             {
@@ -841,7 +841,7 @@ namespace ChinaClock
                 });
             };
 
-            RoundButton hol = NewButton("配置…", Scale(96), false);
+            RoundButton hol = NewButton("配置", Scale(96), false);
             AddRow("节假日配置", "月历上点选标 休/班，再点一次取消；无需记格式", hol, false);
             hol.Click += delegate
             {
@@ -849,7 +849,7 @@ namespace ChinaClock
                 catch (Exception ex) { MessageBox.Show("打开节假日配置失败：" + ex.Message, Brand.DisplayName); }
             };
 
-            RoundButton ag = NewButton("管理…", Scale(96), false);
+            RoundButton ag = NewButton("管理", Scale(96), false);
             AddRow("日程管理", "结构化管理日程与倒数日；纯文本编辑为弹窗内可选入口", ag, false);
             ag.Click += delegate
             {
@@ -857,7 +857,7 @@ namespace ChinaClock
                 catch (Exception ex) { MessageBox.Show("打开日程管理失败：" + ex.Message, Brand.DisplayName); }
             };
 
-            RoundButton ics = NewButton("管理…", Scale(96), false);
+            RoundButton ics = NewButton("管理", Scale(96), false);
             Label icsStatus = AddRow("日历订阅（ICS）", IcsSubscriptions.Summary, ics, false);
             ics.Click += delegate
             {
@@ -865,7 +865,7 @@ namespace ChinaClock
                 if (!icsStatus.IsDisposed) icsStatus.Text = IcsSubscriptions.Summary;
             };
 
-            RoundButton fs = NewButton("设置…", Scale(96), false);
+            RoundButton fs = NewButton("设置", Scale(96), false);
             _lblFeishu = AddRow("飞书同步", FeishuSyncStatusText(), fs, false); // U5：行摘要与弹窗同一状态来源
             fs.Click += delegate
             {
@@ -878,7 +878,7 @@ namespace ChinaClock
                 catch (Exception ex) { MessageBox.Show("打开飞书同步失败：" + ex.Message, Brand.DisplayName); }
             };
 
-            RoundButton dav = NewButton("设置…", Scale(96), false);
+            RoundButton dav = NewButton("设置", Scale(96), false);
             Label davStatus = AddRow("CalDAV · iCloud", CalDavSync.Status, dav, false);
             dav.Click += delegate
             {
@@ -1225,7 +1225,7 @@ namespace ChinaClock
             _cbAutoStart = NewCheck(ClockForm.IsAutoStart());
             AddRow("开机自启", "登录 Windows 时自动启动", _cbAutoStart, false);
 
-            RoundButton exp = NewButton("导出…", Scale(96), false);
+            RoundButton exp = NewButton("导出", Scale(96), false);
             AddRow("导出配置", "设置+节假日+日程打包为单文件备份", exp, false);
             exp.Click += delegate
             {
@@ -1243,7 +1243,7 @@ namespace ChinaClock
                 catch (Exception ex) { MessageBox.Show("导出失败：" + ex.Message, Brand.DisplayName); }
             };
 
-            RoundButton imp = NewButton("导入…", Scale(96), false);
+            RoundButton imp = NewButton("导入", Scale(96), false);
             AddRow("导入配置", "还原本地配置与日程，暂停日历双向同步", imp, false);
             imp.Click += delegate
             {
@@ -1299,7 +1299,7 @@ namespace ChinaClock
                 });
             };
 
-            RoundButton reset = NewButton("恢复默认…", Scale(104), true);
+            RoundButton reset = NewButton("恢复默认", Scale(104), true);
             AddRow("恢复默认设置", "仅重置设置项；保留日程、节假日与同步配置", reset, true);
             reset.Click += delegate
             {

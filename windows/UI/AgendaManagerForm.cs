@@ -264,7 +264,7 @@ namespace ChinaClock
         private void BuildBottom()
         {
             int by = ClientSize.Height - Scale(44);
-            RoundButton add = NewBtn("添加…", 84, false);
+            RoundButton add = NewBtn("添加", 84, false);
             add.Location = new Point(Scale(12), by);
             add.Click += delegate
             {
@@ -277,7 +277,7 @@ namespace ChinaClock
             };
             Controls.Add(add);
 
-            RoundButton edit = NewBtn("编辑…", 84, false);
+            RoundButton edit = NewBtn("编辑", 84, false);
             edit.Location = new Point(Scale(104), by);
             edit.Click += delegate { DoEdit(); };
             Controls.Add(edit);
@@ -287,7 +287,7 @@ namespace ChinaClock
             del.Click += delegate { DoDelete(); };
             Controls.Add(del);
 
-            RoundButton txt = NewBtn("文本编辑…", 96, false);
+            RoundButton txt = NewBtn("文本编辑", 96, false);
             txt.Location = new Point(Scale(276), by);
             txt.Click += delegate
             {

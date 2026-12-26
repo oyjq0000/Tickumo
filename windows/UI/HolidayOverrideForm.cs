@@ -106,7 +106,7 @@ namespace ChinaClock
             Controls.Add(_list);
 
             int by = ClientSize.Height - Scale(44);
-            RoundButton txt = NewBtn("文本编辑…", 96, false);
+            RoundButton txt = NewBtn("文本编辑", 96, false);
             txt.Location = new Point(Scale(16), by);
             txt.Click += delegate
             {

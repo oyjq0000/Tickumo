@@ -622,8 +622,8 @@ namespace ChinaClock
             menu.ResetItems(_palette, _s);
             if (HasQuota) menu.ActionItem("刷新订阅额度", "\uE72C", () => _service.Refresh());
             menu.ActionItem("打开日历面板", "\uE787", RequestCalendarOpen);
-            if (HasCompanion) menu.ActionItem("桌面伙伴设置…", "\uE713", () => Raise(CompanionSettingsRequested));
-            if (HasQuota) menu.ActionItem("订阅额度设置…", "\uE713", () => Raise(QuotaSettingsRequested));
+            if (HasCompanion) menu.ActionItem("桌面伙伴设置", "\uE713", () => Raise(CompanionSettingsRequested));
+            if (HasQuota) menu.ActionItem("订阅额度设置", "\uE713", () => Raise(QuotaSettingsRequested));
             menu.Divider();
             if (HasCompanion) menu.ActionItem("关闭桌面伙伴", "\uE711", () => Raise(DisableCompanionRequested), close: true);
             if (HasQuota) menu.ActionItem("关闭订阅额度", "\uE711", () => Raise(DisableQuotaRequested), close: true);
