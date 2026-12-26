@@ -10,7 +10,8 @@ namespace ChinaClock
     // Stored separately from the calendar so a background check never rewrites settings or user data.
     internal sealed class UpdateState
     {
-        internal bool Automatic = true;
+        internal bool Automatic;        // 默认关闭：只有用户在设置里打开过，才每天自动检查
+        private bool automaticChosen;   // updates.json 里记录用户是否明确打开过自动检查
         internal long CheckedAt, RemindAt;
         internal string Known = "", Skipped = "", Later = "";
         private readonly string path;
@@ -22,24 +23,29 @@ namespace ChinaClock
             {
                 if (!File.Exists(path)) return;
                 var d = Json.Obj(Json.Parse(File.ReadAllText(path)));
-                if (d == null) { Automatic = false; return; }
-                Automatic = object.Equals(Json.Val(d, "auto"), true);
+                if (d == null) return;
+                // 旧版本不问用户就写入 auto:true；没有明确选择的记录时，按新的默认关闭处理。
+                automaticChosen = object.Equals(Json.Val(d, "autoChosen"), true);
+                Automatic = automaticChosen && object.Equals(Json.Val(d, "auto"), true);
                 long.TryParse(Json.Str(d, "checked"), out CheckedAt);
                 long.TryParse(Json.Str(d, "remind"), out RemindAt);
                 Known = Tag(Json.Str(d, "known"));
                 Skipped = Tag(Json.Str(d, "skip"));
                 Later = Tag(Json.Str(d, "later"));
             }
-            catch (Exception) { Automatic = false; }
+            catch (Exception) { Automatic = automaticChosen = false; }
         }
 
         private static string Tag(string value) { return AppRelease.ParseTag(value) == null ? "" : value; }
+
+        // 只有用户在设置里切换过，自动检查的选择才会在重启后保留。
+        internal void SetAutomatic(bool value) { Automatic = value; automaticChosen = true; }
 
         internal bool Save()
         {
             try
             {
-                string contents = "{\"auto\":" + (Automatic ? "true" : "false") +
+                string contents = "{\"auto\":" + (Automatic ? "true" : "false") + ",\"autoChosen\":" + (automaticChosen ? "true" : "false") +
                     ",\"checked\":\"" + CheckedAt + "\",\"remind\":\"" + RemindAt +
                     "\",\"known\":" + Json.Encode(Known) + ",\"skip\":" + Json.Encode(Skipped) +
                     ",\"later\":" + Json.Encode(Later) + "}";
@@ -169,7 +175,7 @@ namespace ChinaClock
         internal static bool Editing()
         {
             foreach (Form form in Application.OpenForms)
-                if (!form.IsDisposed && !(form is ClockForm || form is SettingsForm || form is UpdateDialog || form is CalendarPanel ||
+                if (!form.IsDisposed && !(form is ClockForm || form is SettingsForm || form is CalendarPanel ||
                     form is DesktopWidgetForm || form is DesktopOverlayForm)) return true;
             foreach (var source in IcsSubscriptions.All) if (source.Busy) return true;
             return FeishuSync.InProgress || CalDavSync.InProgress;
@@ -184,7 +190,8 @@ namespace ChinaClock
             return "程序目录不可写或文件被占用，请手动下载";
         }
 
-        internal void Install(UpdateDialog owner)
+        // owner 是「关于与更新」页所在的设置窗：下载期间它被关闭就取消重启。restart 在替换成功后关闭设置与时钟。
+        internal void Install(Form owner, Action restart)
         {
             if (clock == null || Checking || Installing || Latest == null || Latest.Digest == null ||
                 !Latest.NewerThan(BuildVersion.Label)) return;
@@ -213,7 +220,7 @@ namespace ChinaClock
                             {
                                 UpdateJob.Preflight();
                                 job.Commit();
-                                owner.DialogResult = DialogResult.OK;
+                                restart();
                                 return;
                             }
                         }

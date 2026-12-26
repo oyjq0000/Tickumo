@@ -55,7 +55,7 @@ namespace ChinaClock
                 "### 升级\n手动解压\n### 修复\n- 修复闪烁\n**Full Changelog**: https://example.org/compare";
             string withNotes = feed.Insert(1, "\"body\":" + Json.Encode(log) + ",");
             var notes = AppRelease.Parse(withNotes);
-            check("弹窗直接显示纯文本更新日志，略去重复标题和手动步骤", notes.Digest == hash &&
+            check("更新页直接显示纯文本更新日志，略去重复标题和手动步骤", notes.Digest == hash &&
                 notes.ChangeLog == "改进\r\n\r\n•  更流畅，支持 快捷键\r\n\r\n修复\r\n\r\n•  修复闪烁" &&
                 AppRelease.Parse(withNotes.Replace(hash, "1234")).ChangeLog == notes.ChangeLog, "");
             check("无日志时仍可检查，超长日志有边界", release.ChangeLog == "" &&
@@ -81,7 +81,9 @@ namespace ChinaClock
             string path = Path.Combine(dir, "preferences.json");
             var state = new UpdateState(path);
             long now = DateTime.UtcNow.Ticks;
-            check("首次允许检查", state.Due(now), "");
+            check("默认不自动检查，用户打开后才每天检查", !state.Due(now), "");
+            state.SetAutomatic(true);
+            check("打开自动检查后首次允许检查", state.Due(now), "");
             state.CheckedAt = now;
             state.Known = "v99.1";
             state.Later = state.Known;
@@ -97,6 +99,10 @@ namespace ChinaClock
             bool skip = !state.Notify(state.RemindAt);
             state.Known = "v99.2";
             check("关闭自动检查，跳过只针对指定版本", skip && !state.Due(state.RemindAt) && state.Notify(now), "");
+            // 旧版本不问用户就写入 auto:true：升级后按默认关闭，用户再次打开才恢复。
+            File.WriteAllText(path, "{\"auto\":true,\"checked\":\"" + now + "\",\"known\":\"v99.2\"}");
+            state = new UpdateState(path);
+            check("旧版本留下的自动检查在升级后关闭，已知新版本仍会提示", !state.Automatic && !state.Due(now) && state.Notify(now), "");
             string zip = Path.Combine(dir, "payload.zip");
             string digest = Package(zip, false, false);
             check("ZIP 摘要错误时不释放文件", Reject(delegate { UpdateJob.Extract(zip, hash, dir); })

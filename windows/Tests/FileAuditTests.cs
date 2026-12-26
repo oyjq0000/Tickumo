@@ -517,6 +517,24 @@ namespace ChinaClock
                 catch (InvalidDataException) { failed = true; }
                 check("其他异常设置仍阻止写入和导出，既有备份不被覆盖",
                     failed && !Settings.TrySave() && File.ReadAllText(backup) == framed, "");
+
+                File.WriteAllText(ini, "Accent=#4472C4\r\n");
+                Settings.Load();
+                string migratedAccent = Settings.Accent;
+                bool accentSaved = Settings.TrySave();
+                string accentFile = File.ReadAllText(ini, Encoding.UTF8);
+                File.WriteAllText(ini, "Accent=#4472C4\r\nAccentDefaultVersion=2\r\n");
+                Settings.Load();
+                string chosenAccent = Settings.Accent;
+                File.WriteAllText(ini, "Accent=#C94F4F\r\n");
+                Settings.Load();
+                string customAccent = Settings.Accent;
+                File.WriteAllText(ini, "");
+                Settings.Load();
+                check("旧版默认蓝首次载入换为橙色默认并记录新默认，之后选回蓝色或自定义颜色保持不变",
+                    migratedAccent == Settings.DefaultAccent && accentSaved
+                    && accentFile.Contains("Accent=" + Settings.DefaultAccent + "\r\nAccentDefaultVersion=2\r\n")
+                    && chosenAccent == "#4472C4" && customAccent == "#C94F4F" && Settings.Accent == Settings.DefaultAccent, "");
             }
             finally
             {

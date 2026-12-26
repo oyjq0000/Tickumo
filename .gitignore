@@ -6,6 +6,7 @@ fetch-result.txt
 TaskbarChinaClock.exe
 ChinaClockMcpBridge.exe
 /BuildVersion.g.cs
+/.tickumo-update-*/
 .DS_Store
 __pycache__/
 .vs/

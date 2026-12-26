@@ -55,7 +55,7 @@ namespace ChinaClock
                 if (notes.Length > 0) notes.Append("\r\n\r\n");
                 notes.Append(s);
             }
-            if (truncated) notes.Append("\r\n\r\n完整日志请在「更多」中查看发布页。");
+            if (truncated) notes.Append("\r\n\r\n完整日志请在「关于与更新」页打开发布页查看。");
             return notes.ToString();
         }
 

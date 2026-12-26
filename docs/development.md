@@ -27,7 +27,7 @@ powershell -File scripts/verify.ps1
 
 桌面检查的测试进程按 DPI 感知运行，布局跟随当前显示缩放，而不是被系统虚拟化成 96 DPI。在 125%、150% 这类非整数缩放的机器上，组件的手动尺寸按整 DIP 保存，拖动松手后对侧边缘可能有 1 个设备像素的取整误差，缩放检查对此留了余量；100% 缩放下仍要求完全吻合。
 
-主程序支持 `--show-panel`、`--settings`、`--settings:0` 至 `--settings:7`、`--settings:8`（直接打开更新弹窗）、`--agenda-demo`、`--list-demo`、`--picker-demo`、`--day-detail`、`--feishu-demo`、`--quota-demo` 等界面测试入口。可用 `--pretend-dock:left`、`--pretend-dock:top` 或 `--pretend-dock:right` 模拟任务栏停靠位置。
+主程序支持 `--show-panel`、`--settings`、`--settings:0` 至 `--settings:8`（8 直接打开「关于与更新」页）、`--agenda-demo`、`--list-demo`、`--picker-demo`、`--day-detail`、`--feishu-demo`、`--quota-demo` 等界面测试入口。可用 `--pretend-dock:left`、`--pretend-dock:top` 或 `--pretend-dock:right` 模拟任务栏停靠位置。
 
 ## 版本与程序更新
 
@@ -66,7 +66,7 @@ powershell -File windows/tools/update-deploy.ps1
 
 | 文件 | 内容 |
 | --- | --- |
-| `updates.json` | 软件自动检查开关、检查时间、最近正式版、跳过与稍后提醒记录 |
+| `updates.json` | 是否由用户打开自动检查、检查时间、最近正式版、跳过与稍后提醒记录 |
 | `settings.ini` | 时钟、时区、主题、交互、提醒及桌面组件设置 |
 | `holidays.txt` | 手动标记的休班日期，如 `休 2026-10-01 2026-10-08`、`班 2026-09-27`。每行是 `休` 或 `班` 加 `yyyy-MM-dd`，可再跟一个结束日期；范围最长十年，结束早于开始或超出十年的行按无效处理 |
 | `agenda.txt` | 本地日程，每行一条。示例见下方。 |
