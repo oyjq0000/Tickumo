@@ -23,12 +23,12 @@ namespace ChinaClock
                 menu.ActionItem("日历订阅", "\uE72E", delegate { }, scope).Enabled = false;
                 return;
             }
-            menu.ActionItem(row.Yearly || row.Repeat != "" ? "编辑整个系列…" : "编辑日程…",
+            menu.ActionItem(row.Yearly || row.Repeat != "" ? "编辑整个系列" : "编辑日程",
                 "\uE70F", edit, scope, newEntry: true);
             menu.ActionItem(ClockForm.PinLabel(row), "\uE718", () => ClockForm.PinAgenda(row));
             if (remove == null) return;
             menu.Divider();
-            menu.ActionItem("删除…", "\uE74D", remove, close: true);
+            menu.ActionItem("删除", "\uE74D", remove, close: true);
         }
 
         // 从跨天续日/重复实例进入编辑时，始终使用原始规则的日期与时间。

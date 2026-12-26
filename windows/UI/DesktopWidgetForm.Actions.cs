@@ -149,12 +149,12 @@ namespace ChinaClock
                     }, "显示下个节日");
             }
             _menu.Divider();
-            _menu.ActionItem("外观与交互…", "\uE790", EditStyle);
+            _menu.ActionItem("外观与交互", "\uE790", EditStyle);
             if (!_style.ManualSize.IsEmpty)
                 _menu.ActionItem("恢复预设大小", "\uE72C", ResetCardSize, _style.Size + "%");
             _menu.ActionItem("排成一列", "\uE8FD", () => _clock.MakeColumn(this),
                 hint: "排列后，按住 Shift 拖动任意卡片可移动整组");
-            _menu.ActionItem("桌面组件设置…", "\uE713", _clock.WidgetPreferences);
+            _menu.ActionItem("桌面组件设置", "\uE713", _clock.WidgetPreferences);
             _menu.Divider();
             _menu.ActionItem("关闭" + Names[Index], "\uE711", () => _clock.DisableWidget(_kind), close: true);
         }

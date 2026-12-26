@@ -738,7 +738,7 @@ internal static class ClockResumeTest
                 Application.DoEvents();
                 CheckToolPopup(panel, menu, anchor, "toolbar-dark-" + key);
                 if (key == "more" && (menu.Items.Count != 8 || menu.Items[0].Text != "新建日程" ||
-                    menu.Items[2].Text != "近期日程" || menu.Items[3].Text != "桌面组件" || menu.Items[7].Text != "自定义工具栏…"))
+                    menu.Items[2].Text != "近期日程" || menu.Items[3].Text != "桌面组件" || menu.Items[7].Text != "自定义工具栏"))
                     throw new Exception("Missing overflow items.");
                 if (key == "widgets" && (!((ToolStripMenuItem)menu.Items[0]).Checked ||
                     ((ToolStripMenuItem)menu.Items[1]).Checked || !menu.Items[4].Enabled ||
@@ -821,7 +821,7 @@ internal static class ClockResumeTest
         {
             Application.DoEvents();
             CheckToolPopup(panel, menu, anchor, "toolbar-more");
-            string[] expected = { "新建日程", "生日与倒数日", "桌面组件", "日程管理", "日历订阅与同步", "设置", "自定义工具栏…" };
+            string[] expected = { "新建日程", "生日与倒数日", "桌面组件", "日程管理", "日历订阅与同步", "设置", "自定义工具栏" };
             if (menu.Items.Count != expected.Length) throw new Exception("Duplicate or missing More entries.");
             for (int i = 0; i < expected.Length; i++)
                 if (menu.Items[i].Text != expected[i]) throw new Exception("More menu order mismatch: " + menu.Items[i].Text);
