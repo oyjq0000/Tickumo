@@ -46,7 +46,7 @@ struct Panel: View {
     var body: some View {
         Group {
             if model.screen == .settings {
-                SettingsView(model: model, palette: palette)
+                SettingsView(model: model, hub: model.connections, palette: palette)
             } else if model.screen == .almanac {
                 AlmanacView(model: model, palette: palette)
             } else if model.screen == .backup {

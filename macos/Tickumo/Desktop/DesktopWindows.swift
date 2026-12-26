@@ -167,7 +167,7 @@ final class DesktopController: NSObject, NSWindowDelegate {
     func open(_ action: CardAction) { menu?.desktopAction(action) }
     func configure(_ kind: CardKind) {
         model.cardSelection = kind
-        open(.settings)
+        menu?.desktopAction(.settings, settings: .cards)
     }
 
     func applyTheme() {

@@ -1,26 +1,12 @@
 import SwiftUI
 
-private struct OptionGroup<Content: View>: View {
-    let name: String
-    let palette: Palette
-    @ViewBuilder var content: () -> Content
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(name).font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.subtle)
-            VStack(alignment: .leading, spacing: 12) { content() }
-                .padding(13).frame(maxWidth: .infinity, alignment: .leading)
-                .background(palette.wash, in: RoundedRectangle(cornerRadius: 13))
-        }
-    }
-}
-
 struct CompanionSettings: View {
     @ObservedObject var companion: CompanionController
     let palette: Palette
     @State private var preview: CGImage?
 
     var body: some View {
-        OptionGroup(name: "桌面伙伴", palette: palette) {
+        SettingsGroup(name: "互动与外观", palette: palette, spacing: 12) {
             HStack(spacing: 12) {
                 if let preview {
                     Image(decorative: preview, scale: 2).resizable().scaledToFit().frame(width: 58, height: 87)
@@ -43,48 +29,41 @@ struct CompanionSettings: View {
                     set: { companion.options.scale = Int($0) }), in: 70...150, step: 5)
                 Text("\(companion.options.scale)%").monospacedDigit().frame(width: 44)
             }
-            HStack {
-                Toggle("伙伴与额度保持置顶", isOn: $companion.options.onTop)
-                Spacer()
-                Button("恢复位置") { companion.resetPosition() }
-            }
-            Text("拖动人物或额度条顶部的短横线，可以一起移动。")
+            Button("试试互动") { companion.click(head: false) }.disabled(companion.player == nil)
+            Text("拖动人物或额度条的短横线可一起移动，在「桌面」中可置顶或恢复位置。")
                 .font(.caption).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
         }
-        OptionGroup(name: "自定义形象", palette: palette) {
-            Text(companion.artNote).font(.caption).foregroundStyle(palette.subtle)
-            HStack {
-                Button("资源目录") { companion.openDirectory() }
-                Button("重新加载") { companion.reload() }
-                Spacer()
-                Button("试试互动") { companion.click(head: false) }.disabled(companion.player == nil)
-            }
-            Text("支持 Windows 版的 manifest.json 和透明 PNG。可只替换部分动作，其他动作继续使用内置形象。")
-                .font(.caption).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
+        DisclosureGroup("自定义形象") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Button("资源目录") { companion.openDirectory() }
+                    Button("重新加载") { companion.reload() }
+                }
+                Text("支持 Windows 版的 manifest.json 和透明 PNG。未替换的动作使用内置形象。")
+                    .font(.caption).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
+            }.padding(.top, 6)
         }
+        Text(companion.artNote).font(.caption).foregroundStyle(palette.subtle)
     }
 }
 
 struct QuotaSettings: View {
-    @ObservedObject var companion: CompanionController
     @ObservedObject var store: QuotaStore
     let palette: Palette
 
     var body: some View {
-        OptionGroup(name: "订阅额度", palette: palette) {
+        SettingsGroup(name: "CC Switch 来源", palette: palette, spacing: 12) {
             Toggle("显示订阅额度", isOn: $store.options.enabled).toggleStyle(.switch)
             Text("开启后，刻豆将只读访问本机 CC Switch，使用所选来源的凭据向供应商查询。首次优先选中当前使用的来源，最多三个。")
                 .font(.caption).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("重新扫描") { store.scan() }.disabled(store.scanning || store.refreshing)
                 Button("立即刷新") { store.refresh() }.disabled(!store.options.enabled || store.refreshing)
-                Spacer()
-                Button("恢复位置") { companion.resetPosition() }
             }
             Text(store.note).font(.caption).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
         }
         if store.hasScanned && (!store.sources.isEmpty || !store.selected.isEmpty) {
-            OptionGroup(name: "展示订阅 · \(store.selected.count)/3", palette: palette) {
+            SettingsGroup(name: "展示订阅 · \(store.selected.count)/3", palette: palette, spacing: 12) {
                 ForEach(store.sources) { info in
                     let picked = store.selected.contains(info.id)
                     Toggle(isOn: Binding(get: { picked }, set: { store.select(info.id, enabled: $0) })) {
@@ -100,7 +79,7 @@ struct QuotaSettings: View {
                 }
             }
         }
-        OptionGroup(name: "提醒与显示", palette: palette) {
+        SettingsGroup(name: "提醒与显示", palette: palette, spacing: 12) {
             HStack {
                 Text("自动刷新间隔")
                 Spacer()
@@ -113,19 +92,19 @@ struct QuotaSettings: View {
             Stepper("低额提醒　\(store.options.threshold)%", value: $store.options.threshold, in: 0...99)
             Text("低于阈值时改变颜色。设为 0 时仅提示耗尽。全部已选订阅都确认偏低时，伙伴会进入低能量状态。")
                 .font(.caption).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                swatch("正常", $store.options.normal, palette.teal)
-                swatch("偏低", $store.options.low, palette.orange)
-                swatch("耗尽", $store.options.empty, .red)
-            }
-            HStack {
-                Button("恢复主题色") {
-                    store.options.normal = nil
-                    store.options.low = nil
-                    store.options.empty = nil
-                }
-                Spacer()
-                Toggle("保持置顶", isOn: $companion.options.onTop)
+            DisclosureGroup("状态配色") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        swatch("正常", $store.options.normal, palette.teal)
+                        swatch("偏低", $store.options.low, palette.orange)
+                        swatch("耗尽", $store.options.empty, .red)
+                    }
+                    Button("恢复主题色") {
+                        store.options.normal = nil
+                        store.options.low = nil
+                        store.options.empty = nil
+                    }
+                }.padding(.top, 6)
             }
         }
         Text("内置 CC Switch 适配器 · 仅支持已识别的套餐和余额模板，不执行 JavaScript。")

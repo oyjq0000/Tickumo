@@ -228,6 +228,24 @@ extension CalendarTests {
         let empty = try vault.read()
         check(empty.isEmpty && requests == [true,false],"last disconnect releases the session key")
 
+        let peer = TestPeer()
+        let discovery = CalendarHub(vault: vault, http: CalendarHTTP { try await peer.send($0) })
+        let settings = try ClockModel(resources: resources, defaults: defaults, cache: root, now: date, agendaURL: url, hub: discovery)
+        var sample = CalendarLink(.dav, name: "", endpoint: "https://cal.test/")
+        sample.account = "test"
+        sample.secret = "test"
+        settings.showSettings(.dav)
+        discovery.discover(sample)
+        settings.backFromSettings()
+        until("cancelled calendar lookup") { !discovery.busy }
+        check(discovery.catalog == nil && settings.settingsPage == .agenda, "late discovery cannot reopen a discarded form")
+        settings.showSettings(.dav)
+        discovery.discover(sample)
+        until("new calendar lookup") { !discovery.busy }
+        check(discovery.catalog?.choices.first?.dedicated == true, "new CalDAV form accepts its own result")
+        settings.showToday()
+        check(discovery.catalog == nil, "closing settings clears discovered calendars")
+
         let alarm = """
         BEGIN:VCALENDAR
         BEGIN:VEVENT

@@ -4,9 +4,6 @@ struct ConnectionSettings: View {
     @ObservedObject var model:ClockModel
     @ObservedObject var hub:CalendarHub
     let palette:Palette
-    typealias Section = CalendarHub.Section
-
-    private var section:Section { hub.section }
     @State private var name = ""
     @State private var feed = ""
     @State private var endpoint = "https://caldav.icloud.com/"
@@ -23,51 +20,52 @@ struct ConnectionSettings: View {
     @State private var future = true
     @State private var limit = 30
 
-    var body:some View {
-        VStack(alignment:.leading,spacing:13) {
-            Picker("连接类型",selection:$hub.section) {
-                ForEach(Section.allCases,id:\.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).labelsHidden().disabled(hub.editing != nil)
-            if let id = hub.editing, let link = hub.links.first(where:{ $0.id == id }) {
-                ConnectionEditor(hub:hub,link:link,palette:palette).id(id)
-            } else if section == .mcp { mcp }
-            else if hub.locked {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if model.settingsPage == .mcp {
+                mcp
+            } else if hub.locked {
                 note(hub.message)
                 Button("重新读取连接") { hub.start(model) }
             } else {
-                VStack(alignment:.leading,spacing:10) {
-                    switch section {
-                    case .ics: subscription
-                    case .dav: dav
-                    case .feishu: feishu
-                    case .mcp: EmptyView()
-                    }
-                }.textFieldStyle(.roundedBorder).disabled(hub.busy)
+                if model.settingsPage != .agenda {
+                    VStack(alignment: .leading, spacing: 10) {
+                        switch model.settingsPage {
+                        case .ics: subscription
+                        case .dav: dav
+                        case .feishu: feishu
+                        default: EmptyView()
+                        }
+                    }.textFieldStyle(.roundedBorder).disabled(hub.busy)
+                }
                 if hub.busy {
                     HStack { ProgressView().controlSize(.small); note("正在连接日历服务…") }
-                } else if !hub.message.isEmpty { note(hub.message) }
-                if !hub.links.isEmpty {
-                    Divider()
-                    HStack {
-                        Text("我的日历 · \(hub.links.count)").font(.headline)
-                        Spacer()
-                        Button("全部刷新") { hub.syncAll() }.buttonStyle(.link)
-                    }
-                    ForEach(hub.links) { link in connection(link) }
+                } else if !hub.message.isEmpty {
+                    note(hub.message)
                 }
-                note("连接凭据和只读缓存加密保存在此 Mac。双向日程会写入本地 agenda.txt，只能同时绑定一个双向日历。")
+                if model.settingsPage == .agenda {
+                    ForEach(hub.displayedLinks) { link in connection(link) }
+                } else {
+                    note("连接凭据和只读缓存加密保存在此 Mac。双向日程会写入本地 agenda.txt，只能同时绑定一个双向日历。")
+                }
             }
         }
-        .onChange(of:section) { _ in confirm = ""; secret = ""; mobile = ""; hub.resetDiscovery() }
-        .onChange(of:mobile) { _ in confirm = "" }
-        .onChange(of:appID) { _ in confirm = "" }
-        .onChange(of:hub.links.count) { _ in feed = ""; name = ""; password = ""; secret = ""; mobile = "" }
-        .onDisappear { confirm = ""; secret = ""; mobile = ""; hub.resetDiscovery(); hub.editing = nil }
+        .onChange(of: mobile) { _ in confirm = "" }
+        .onChange(of: appID) { _ in confirm = "" }
+        .onChange(of: hub.links.count) { _ in
+            if [.ics, .dav, .feishu].contains(model.settingsPage) { model.showSettings(.agenda) }
+        }
+        .onDisappear {
+            confirm = ""
+            feed = ""
+            password = ""
+            secret = ""
+            mobile = ""
+            account = ""
+            appID = ""
+        }
     }
 
-    private func heading(_ title:String,_ icon:String) -> some View {
-        Label(title,systemImage:icon).font(.headline).foregroundStyle(palette.ink)
-    }
     private func note(_ text:String) -> some View {
         Text(text).font(.system(size:12)).foregroundStyle(palette.subtle)
             .fixedSize(horizontal:false,vertical:true).lineSpacing(2)
@@ -86,7 +84,6 @@ struct ConnectionSettings: View {
         }
     }
     @ViewBuilder private var subscription:some View {
-        heading("订阅外部日历","calendar.badge.plus")
         note("支持 Google 日历、课程表等的 iCal 订阅链接。只读显示过去约两个月至未来一年的日程，每 30 分钟刷新。")
         SecureField("https:// 或 webcal:// 订阅链接",text:$feed)
         TextField("名称（留空自动读取）",text:$name)
@@ -100,7 +97,6 @@ struct ConnectionSettings: View {
 
     private var writer:CalendarLink? { hub.links.first(where:\.writable) }
     @ViewBuilder private var dav:some View {
-        heading("CalDAV 与 iCloud","icloud")
         note("iCloud 请使用 Apple 账户和应用专用密码。也可以填写其他 CalDAV 服务的 HTTPS 地址。")
         TextField("服务器地址",text:$endpoint).onChange(of:endpoint) { _ in hub.resetDiscovery() }
         TextField("账号",text:$account).onChange(of:account) { _ in hub.resetDiscovery() }
@@ -133,7 +129,6 @@ struct ConnectionSettings: View {
     }
 
     @ViewBuilder private var feishu:some View {
-        heading("飞书 · 双向同步","paperplane")
         HStack {
             Link("飞书开发者后台",destination:URL(string:"https://open.feishu.cn/app")!)
             Spacer()
@@ -152,7 +147,7 @@ struct ConnectionSettings: View {
         }.font(.callout)
         if let writer, writer.kind != .feishu { note("已有双向日历，请先断开后再连接飞书。") }
         else if let writer {
-            note("已连接「"+writer.label+"」。请在下方编辑凭据、检查同步记录或修复共享。")
+            note("已连接「"+writer.label+"」。请返回「日程」编辑凭据、检查同步记录或修复共享。")
         } else {
             note("使用已开启机器人的企业自建应用，需要日历与通讯录权限。")
             TextField("App ID",text:$appID)
@@ -198,8 +193,15 @@ struct ConnectionSettings: View {
                     .font(.caption).foregroundStyle(palette.orange).fixedSize(horizontal:false,vertical:true)
             }
             if link.paused { note("已暂停，保留上次缓存。") }
-            else if link.needsShare == true { note("日历已创建，尚未授权。请修复后再同步。") }
-            else if let status = hub.messages[link.id] { note(status) }
+            else if link.needsShare == true {
+                Label("日历已创建，修复共享后即可同步。", systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(palette.orange)
+            } else if let status = hub.messages[link.id] {
+                Text(status).font(.callout).foregroundStyle(hub.requiresAction(link) ? palette.orange : palette.subtle)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if hub.requiresAction(link), let failure = link.failures?.first {
+                Text(failure.message).font(.caption).foregroundStyle(palette.orange)
+            }
             if let review = hub.reviews[link.id] {
                 note(review.text)
                 if link.lastSuccess == nil { note("确认后会持续同步符合条件的本地日程，含 MCP 写入的记录。时区为 \(link.zone)。") }
@@ -218,20 +220,31 @@ struct ConnectionSettings: View {
                         }
                     }
                 }
-                Button(link.paused ? "继续" : "暂停") {
-                    var next = link; next.paused.toggle(); hub.configure(next)
+                if link.paused {
+                    Button("继续") { var next = link; next.paused = false; hub.configure(next) }
                 }
-                if link.kind == .feishu {
+                if link.kind == .feishu && (link.needsShare == true || link.missingCalendar == true) {
                     Button("修复共享…") { confirm = "share-" + link.id }
                 }
-                Menu("\(link.interval) 分钟") {
-                    ForEach(link.kind == .feishu ? [1,2,5,10,15,30,60,120] : [5,10,15,30,60,120],id:\.self) { minutes in
-                        Button("每 \(minutes) 分钟") { var next = link; next.interval = minutes; hub.configure(next) }
-                    }
-                }.fixedSize()
-                Spacer()
                 Button("编辑") { confirm = ""; hub.message = ""; hub.editing = link.id }
-                Button("断开") { confirm = link.id }
+                Spacer()
+                Menu {
+                    if !link.paused {
+                        Button("暂停同步") { var next = link; next.paused = true; hub.configure(next) }
+                    }
+                    Menu("同步间隔 · \(link.interval) 分钟") {
+                        ForEach(link.kind == .feishu ? [1,2,5,10,15,30,60,120] : [5,10,15,30,60,120], id: \.self) { minutes in
+                            Button("每 \(minutes) 分钟") { var next = link; next.interval = minutes; hub.configure(next) }
+                        }
+                    }
+                    if link.kind == .feishu && link.needsShare != true && link.missingCalendar != true {
+                        Button("修复共享…") { confirm = "share-" + link.id }
+                    }
+                    Divider()
+                    Button("断开连接…") { confirm = link.id }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel("更多日历操作").help("同步间隔、暂停与断开")
             }.buttonStyle(.link).font(.system(size:12))
             if let failures = link.failures,!failures.isEmpty {
                 DisclosureGroup("最近错误 · \(failures.count)") {
@@ -304,7 +317,6 @@ struct ConnectionSettings: View {
     }
 
     @ViewBuilder private var mcp:some View {
-        heading("本地日程 MCP","terminal")
         note("客户端通过标准输入输出访问本地日程。退出刻豆后仍可用，不读取订阅链接或密码。")
         Picker("访问方式",selection:$readOnly) {
             Text("只读 · 3 个工具").tag(true)
@@ -347,7 +359,7 @@ private struct RecipientField: View {
     }
 }
 
-private struct ConnectionEditor: View {
+struct ConnectionEditor: View {
     @State private var mobile = ""
     @ObservedObject var hub: CalendarHub
     let link: CalendarLink
@@ -361,15 +373,6 @@ private struct ConnectionEditor: View {
 
     var body:some View {
         VStack(alignment:.leading,spacing:11) {
-            HStack {
-                Text("编辑 " + link.kind.rawValue).font(.headline)
-                Spacer()
-                Button("取消") { hub.message = ""; hub.editing = nil }
-                Button("验证并保存") {
-                    hub.edit(link.id,name:name,color:color,endpoint:endpoint,account:account,secret:secret,
-                             mobile:link.needsShare == true ? mobile : nil)
-                }.buttonStyle(.borderedProminent)
-            }
             TextField("日历名称",text:$name)
             if link.kind == .ics {
                 HStack {
@@ -402,6 +405,13 @@ private struct ConnectionEditor: View {
             }
             if hub.busy { ProgressView().controlSize(.small) }
             else if !hub.message.isEmpty { info(hub.message) }
+            HStack {
+                Spacer()
+                Button("验证并保存") {
+                    hub.edit(link.id,name:name,color:color,endpoint:endpoint,account:account,secret:secret,
+                             mobile:link.needsShare == true ? mobile : nil)
+                }.buttonStyle(.borderedProminent)
+            }
         }
         .textFieldStyle(.roundedBorder)
         .disabled(hub.busy)

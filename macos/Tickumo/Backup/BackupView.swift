@@ -106,7 +106,7 @@ struct BackupView: View {
         }.frame(maxWidth:.infinity,alignment:.leading).padding(14).background(palette.wash,in:RoundedRectangle(cornerRadius:12))
         note("还原会替换以上本机数据，并先保存当前副本。系统登录、Apple 日历授权与额度账号保留。")
         if value.writerID != nil {
-            Text("双向同步将暂停。核对本地与云端后，请到「连接」手动继续。").foregroundStyle(palette.orange)
+            Text("双向同步将暂停。核对本地与云端后，请到「日程」的日历来源中手动继续。").foregroundStyle(palette.orange)
                 .fixedSize(horizontal:false,vertical:true)
         }
         if value.clearsAgenda {

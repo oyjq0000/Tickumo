@@ -17,6 +17,21 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="brand/icon-small.svg" type="image/svg+xml">
 <link rel="stylesheet" href="site.css">
+<script>
+  // Only the public project page should contribute visits, never previews or forks.
+  if (location.origin === 'https://oyjq0000.github.io' && location.pathname.startsWith('/Tickumo/')) {
+    const tracker = document.createElement('script');
+    tracker.src = 'https://www.pvuv.ai/f.js';
+    tracker.async = true;
+    tracker.dataset.site = 'gqSHhaeC';
+    tracker.dataset.api = 'https://in.pvuv.ai';
+    tracker.dataset.ns = 'xuezjogz';
+    tracker.dataset.cookieless = 'always';
+    tracker.dataset.sensors = 'off';
+    tracker.dataset.spa = 'false';
+    document.head.appendChild(tracker);
+  }
+</script>
 </head>
 <body>
 <a class="skip" href="#main">跳到正文</a>
@@ -48,8 +63,8 @@
       <h1>小小一颗，<br>记着每一刻。</h1>
       <p class="lead">在 Windows 任务栏或 Mac 菜单栏查看<strong>北京时间</strong>，点开月历就能查<strong>农历、节气、黄历和调休</strong>，记录日程、设置提醒。无需修改系统时区。</p>
       <div class="hero-actions">
-        <a class="btn btn-primary" href="https://github.com/oyjq0000/Tickumo/releases/latest" target="_blank" rel="noopener">下载 Windows 版<span class="ext" aria-hidden="true">↗</span></a>
-        <a class="btn btn-ghost" href="https://github.com/oyjq0000/Tickumo/releases/tag/macos-v0.11.0-preview" target="_blank" rel="noopener">macOS 预览版</a>
+        <a class="btn btn-primary" href="https://github.com/oyjq0000/Tickumo/releases/latest" data-pvuv-event="download_click" data-pvuv-platform="windows" data-pvuv-placement="hero" target="_blank" rel="noopener">下载 Windows 版<span class="ext" aria-hidden="true">↗</span></a>
+        <a class="btn btn-ghost" href="https://github.com/oyjq0000/Tickumo/releases/tag/macos-v0.11.0-preview" data-pvuv-event="download_click" data-pvuv-platform="macos" data-pvuv-placement="hero" target="_blank" rel="noopener">macOS 预览版</a>
       </div>
       <p class="release-line">Windows <a href="https://github.com/oyjq0000/Tickumo/releases/tag/v1.14.2" target="_blank" rel="noopener">v1.14.2</a> · <a href="https://github.com/oyjq0000/Tickumo/releases/tag/v1.14.2" target="_blank" rel="noopener">发布说明</a> · <a href="https://github.com/oyjq0000/Tickumo/releases/tag/macos-v0.11.0-preview" target="_blank" rel="noopener">macOS 0.11.0 预览版</a></p>
       <ul class="hero-meta">
@@ -231,7 +246,7 @@
       <h2 class="section-title">下载与上手</h2>
       <p class="req"><strong>macOS 13 及以上</strong>　适用于 Apple 芯片和 Intel。预览版使用临时签名，未经 Apple 公证，系统可能阻止启动。可查看 <a href="https://github.com/oyjq0000/Tickumo/blob/main/macos/README.md">Mac 安装与构建指南</a>。</p>
       <ol class="steps">
-        <li><strong>Windows 下载</strong>　前往 <a href="https://github.com/oyjq0000/Tickumo/releases/latest" target="_blank" rel="noopener">GitHub Releases</a> 获取最新发布包，内含主程序、MCP bridge、接入配置示例与 SHA256 校验值。</li>
+        <li><strong>Windows 下载</strong>　前往 <a href="https://github.com/oyjq0000/Tickumo/releases/latest" data-pvuv-event="download_click" data-pvuv-platform="windows" data-pvuv-placement="steps" target="_blank" rel="noopener">GitHub Releases</a> 获取最新发布包，内含主程序、MCP bridge、接入配置示例与 SHA256 校验值。</li>
         <li><strong>运行</strong>　解压后双击 <code>TaskbarChinaClock.exe</code>。首次启动时「开机自启（推荐）」默认勾选，可取消后再点「开始使用」。</li>
         <li><strong>使用</strong>　左键点击时钟或按 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd> 打开月历，右键可新建日程或打开设置。选择「退出刻豆」即可恢复系统时钟。</li>
         <li><strong>更新</strong>　在「设置 → 关于与更新」里点「检查更新」查看更新日志并确认升级，默认不自动检查版本。v1.13 及更早版本请先退出刻豆，手动替换程序文件。</li>
@@ -242,8 +257,8 @@
       <img src="brand/icon.svg" alt="" width="96" height="96">
       <h3>刻豆 · Tickumo</h3>
       <p>免费开源 · MIT 许可</p>
-      <a class="btn btn-primary btn-block" href="https://github.com/oyjq0000/Tickumo/releases/latest" target="_blank" rel="noopener">下载 Windows 版<span class="ext" aria-hidden="true">↗</span></a>
-      <a class="btn btn-ghost btn-block" href="https://github.com/oyjq0000/Tickumo/releases/tag/macos-v0.11.0-preview" target="_blank" rel="noopener">下载 macOS 预览版</a>
+      <a class="btn btn-primary btn-block" href="https://github.com/oyjq0000/Tickumo/releases/latest" data-pvuv-event="download_click" data-pvuv-platform="windows" data-pvuv-placement="card" target="_blank" rel="noopener">下载 Windows 版<span class="ext" aria-hidden="true">↗</span></a>
+      <a class="btn btn-ghost btn-block" href="https://github.com/oyjq0000/Tickumo/releases/tag/macos-v0.11.0-preview" data-pvuv-event="download_click" data-pvuv-platform="macos" data-pvuv-placement="card" target="_blank" rel="noopener">下载 macOS 预览版</a>
       <a class="btn btn-ghost btn-block" href="https://github.com/oyjq0000/Tickumo#readme" target="_blank" rel="noopener">从源码构建 / 完整文档</a>
     </aside>
   </div>
@@ -258,6 +273,7 @@
     </details>
     <details>
       <summary>我的数据保存在哪里？</summary>
+      <p>本官网使用 <a href="https://www.pvuv.ai/privacy" target="_blank" rel="noopener">PVUV.ai</a> 的无 Cookie 模式统计访问量、访客数和下载入口点击。统计只在官网运行，不读取刻豆应用中的日程或设置。</p>
       <p>Mac 版使用系统偏好设置，日程位于 <code>~/Library/Application Support/Tickumo/</code>，连接密钥保存在登录钥匙串。Windows 版设置和本地日程默认保存在 <code>%APPDATA%\ChinaClock\</code>。ICS 订阅链接和缓存按当前 Windows 用户加密保存；飞书与 CalDAV 凭据同样经 DPAPI 加密，双向同步只连接你选择的服务。开启订阅额度后，刻豆会向所选供应商发起只读查询，不经过第三方中转服务。</p>
     </details>
     <details>
