@@ -267,10 +267,11 @@ namespace ChinaClock
 
         private void ShowKeyStatus()
         {
+            // 说明区只有九个汉字宽，这行右侧排了两个下拉框，提示要短。
             string text;
-            if (_clock != null && _clock.PeekUnavailable) text = "临时查看快捷键被占用";
-            else if (_clock != null && _clock.QuickUnavailable) text = "快捷新建快捷键被占用";
-            else if (!Settings.Widgets.Any && Settings.Widgets.PeekKey != "") text = "启用组件后可临时查看";
+            if (_clock != null && _clock.PeekUnavailable) text = "临时查看键已被占用";
+            else if (_clock != null && _clock.QuickUnavailable) text = "快捷新建键已被占用";
+            else if (!Settings.Widgets.Any && Settings.Widgets.PeekKey != "") text = "启用组件后生效";
             else text = "";
             _keyStatus.Text = text;
             _keyStatus.ForeColor = text.EndsWith("被占用", StringComparison.Ordinal) ? P.Red : P.Sub;
