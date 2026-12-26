@@ -34,7 +34,6 @@ namespace ChinaClock
 
         private bool _building;            // 构建页面期间抑制即时保存事件
         private int _rowY;                 // 构建当前页时的行游标
-        private int _rowIndent;            // 当前行的左缩进（隶属于上一行的子设置）
 
         // 当前页控件引用（切页重建；即时保存模式下无跨页脏状态）
         private CheckBox _cbLocal, _cbWeekNum, _cbAutoFetch, _cbAutoStart, _cbHotkey, _cbReminderHistory;
@@ -322,7 +321,6 @@ namespace ChinaClock
             Controls.Add(_content);
             _content.BringToFront();
             _rowY = 0;
-            _rowIndent = 0;
             switch (_page)
             {
                 case 0: BuildAppearance(); break;
@@ -341,9 +339,8 @@ namespace ChinaClock
             tail.Location = new Point(0, _rowY);
             tail.BackColor = P.Back;
             _content.Controls.Add(tail);
-            // 「关于与更新」的结果区、「桌面组件」里各组设置行展开或收起时，要连同尾部留白一起移动下方的行。
+            // 「关于与更新」的结果区展开或收起时，要连同尾部留白一起移动下方的行。
             if (_page == AboutPage) FinishAboutLayout();
-            if (_page == 7) FinishWidgetLayout();
             _content.Select(); // 滚轮消息发给焦点控件：把焦点交给内容面板，切页后滚轮即可直接滚动
             }
             finally { _building = false; }
@@ -362,26 +359,11 @@ namespace ChinaClock
             _rowY = Scale(16) + Scale(36);
         }
 
-        // 分组小标题：加粗一行，上面不加分隔线，后面照常接行。
-        private void AddSectionTitle(string text)
-        {
-            Label l = new Label();
-            l.Text = text;
-            l.Font = AddFont(new Font(_fTitle, FontStyle.Bold));
-            l.ForeColor = P.Text;
-            l.BackColor = P.Back;
-            l.AutoSize = true;
-            l.UseMnemonic = false;
-            l.Location = new Point(Scale(28) + _rowIndent, _rowY + Scale(8));
-            _content.Controls.Add(l);
-            _rowY += Scale(32);
-        }
-
         // 一行：左侧标题(+灰色说明)，右侧控件，底部 1px 分隔线。
         // 返回说明 Label（无说明时返回 null）——「立即更新」行的动态状态文本用。
         private Label AddRow(string title, string desc, Control right, bool danger)
         {
-            int padL = Scale(28) + _rowIndent, padR = Scale(24);
+            int padL = Scale(28), padR = Scale(24);
             int rowH = desc != null ? Scale(58) : Scale(44);
             int rightWidth = right == null ? 0 : right is CheckBox ? right.GetPreferredSize(Size.Empty).Width : right.Width;
             int textWidth = Math.Max(Scale(60), _content.Width - padL - padR - rightWidth - (right == null ? 0 : Scale(16)));

@@ -101,6 +101,7 @@ namespace ChinaClock
                 using (var form = new WidgetStyleDialog(_kind))
                 {
                     form.Location = Location;
+                    form.AgendaChanged = delegate { _clock.UpdateWidgetData(); };
                     if (form.ShowDialog(this) == DialogResult.OK) _clock.WidgetChanged();
                 }
             }

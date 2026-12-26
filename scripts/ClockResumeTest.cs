@@ -426,9 +426,20 @@ internal static class ClockResumeTest
     private static void CheckWidgetSettingsPage(Assembly app, string data)
     {
         const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        const BindingFlags any = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
         string settings = Path.Combine(data, "settings.ini");
         File.WriteAllText(settings, "HotkeyEnabled=False\nAutoFetchHolidays=False\nWidgetToday=False\nWidgetCountdown=False\nWidgetMonth=False\nThemeMode=1\n");
         var type = app.GetType("ChinaClock.ClockForm", true);
+        var styleType = app.GetType("ChinaClock.WidgetStyleDialog", true);
+        var kindType = app.GetType("ChinaClock.WidgetKind", true);
+        // Settings may be re-parsed on save, so read the current values every time instead of holding on to them.
+        Func<object> current = delegate { return app.GetType("ChinaClock.Settings", true).GetField("Widgets", any).GetValue(null); };
+        Func<int, bool> edgeHide = delegate(int kind)
+        {
+            object style = ((Array)current().GetType().GetField("Styles", fields).GetValue(current())).GetValue(kind);
+            return (bool)style.GetType().GetField("AutoHide", fields).GetValue(style);
+        };
+        Func<int> monthView = delegate { return (int)current().GetType().GetField("View", fields).GetValue(current()); };
         using (var clock = (Form)Activator.CreateInstance(type, false, 7, false, false, false, false, false, false, false))
         {
             clock.Show();
@@ -437,40 +448,53 @@ internal static class ClockResumeTest
             Type t = form.GetType();
             var content = (Panel)t.GetField("_content", fields).GetValue(form);
             var enabled = (CheckBox[])t.GetField("_widgetChecks", fields).GetValue(form);
-            var calendar = (ComboBox)t.GetField("_calendarView", fields).GetValue(form);
-            var target = (ComboBox)t.GetField("_widgetTarget", fields).GetValue(form);
-            var pass = (CheckBox)t.GetField("_widgetPass", fields).GetValue(form);
+            var adjust = (Control[])t.GetField("_widgetAdjust", fields).GetValue(form);
             var titles = (CheckBox)t.GetField("_showTitles", fields).GetValue(form);
             var reset = (Control)t.GetField("_widgetReset", fields).GetValue(form);
-            float scale = (float)t.GetField("_s", fields).GetValue(form);
-            Func<int, int> px = delegate(int v) { return (int)Math.Round(v * scale); };
-            // Every widget off: no widget-specific rows, general settings greyed out, and the page fits without scrolling.
-            if (calendar.Visible || target.Visible || !pass.Visible || pass.Enabled || titles.Enabled || reset.Enabled ||
-                content.DisplayRectangle.Height > content.ClientSize.Height || content.VerticalScroll.Visible)
-                throw new Exception("With every widget off, widget rows are shown or general settings stay usable.");
-            int closedTop = reset.Top;
-            // Turning a widget on reveals only its own indented rows under its switch and moves the rest down.
+            // One switch and one adjust button per widget, on the same row; nothing else belongs to a single widget.
+            int rows = 0;
+            foreach (Control c in content.Controls) if (c is Label && c.Height == 1) rows++;
+            if (rows != 6) throw new Exception("Expected three widget rows and three shared rows, found " + rows + " rows.");
+            for (int i = 0; i < 3; i++)
+                if (!adjust[i].Visible || !adjust[i].Enabled || adjust[i].Right >= enabled[i].Left ||
+                    Math.Abs(adjust[i].Top + adjust[i].Height / 2 - enabled[i].Top - enabled[i].Height / 2) > 4)
+                    throw new Exception("The adjust button is not beside the switch of widget " + i + ".");
+            // Every widget off: shared options greyed out and the page fits without scrolling.
+            if (titles.Enabled || reset.Enabled || content.DisplayRectangle.Height > content.ClientSize.Height || content.VerticalScroll.Visible)
+                throw new Exception("With every widget off, shared options stay usable or the page does not fit.");
+            // Ticking a switch shows that widget and unlocks the shared options.
             enabled[2].Checked = true;
             Application.DoEvents();
-            Label view = null;
-            foreach (Control c in content.Controls) if (c.Text == "视图" && c.Visible) view = c as Label;
-            if (!calendar.Visible || target.Visible || !pass.Enabled || !reset.Enabled || !titles.Enabled || view == null ||
-                view.Left != px(28) + px(18) || calendar.Top <= enabled[2].Top + px(40) || reset.Top - closedTop != px(116) ||
+            var widgets = (Form[])type.GetField("_widgets", fields).GetValue(clock);
+            if (widgets[2] == null || !widgets[2].Visible || !titles.Enabled || !reset.Enabled ||
                 !File.ReadAllText(settings).Contains("WidgetMonth=True"))
-                throw new Exception("Enabling a widget did not show just its own rows under its switch.");
+                throw new Exception("Enabling a widget did not show it or unlock the shared options.");
+            // A dialog commits to its own card only.
+            using (var dialog = (Form)Activator.CreateInstance(styleType, fields, null, new[] { Enum.ToObject(kindType, 2) }, null))
+            {
+                ((CheckBox)styleType.GetField("_edge", fields).GetValue(dialog)).Checked = true;
+                ((ComboBox)styleType.GetField("_view", fields).GetValue(dialog)).SelectedIndex = 2;
+                styleType.GetMethod("Commit", fields).Invoke(dialog, null);
+            }
+            if (!edgeHide(2) || edgeHide(0) || edgeHide(1) || monthView() != 7)
+                throw new Exception("A card dialog changed other cards or lost its own choices.");
+            using (var dialog = (Form)Activator.CreateInstance(styleType, fields, null, new[] { Enum.ToObject(kindType, 2) }, null))
+            {
+                ((CheckBox)styleType.GetField("_edge", fields).GetValue(dialog)).Checked = true;
+                styleType.GetMethod("Restore", fields).Invoke(dialog, null);
+                styleType.GetMethod("Commit", fields).Invoke(dialog, null);
+            }
+            if (edgeHide(2) || monthView() != 0)
+                throw new Exception("Restore did not return the card to its defaults.");
             enabled[2].Checked = false;
-            enabled[1].Checked = true;
             Application.DoEvents();
-            if (calendar.Visible || !target.Visible || reset.Top - closedTop != px(174))
-                throw new Exception("Switching widgets did not swap their rows.");
-            enabled[1].Checked = false;
-            Application.DoEvents();
-            if (target.Visible || reset.Top != closedTop || content.DisplayRectangle.Height > content.ClientSize.Height)
-                throw new Exception("Turning the last widget off did not restore the compact page.");
+            widgets = (Form[])type.GetField("_widgets", fields).GetValue(clock);
+            if (widgets[2] != null || titles.Enabled || content.DisplayRectangle.Height > content.ClientSize.Height)
+                throw new Exception("Turning the last widget off did not hide it and grey out the shared options.");
             Snapshot(form, "widget-settings-compact");
             clock.Close();
         }
-        Console.WriteLine("PASS Widget settings: compact with every widget off, each widget reveals only its own rows.");
+        Console.WriteLine("PASS Widget settings: switch and adjust button per widget, shared options greyed until a widget is on, each dialog commits to its own card.");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1464,16 +1488,27 @@ internal static class ClockResumeTest
             var form = (Form)type.GetField("_settings", fields).GetValue(clock);
             Snapshot(form, "widget-settings");
             var enabled = (CheckBox[])form.GetType().GetField("_widgetChecks", fields).GetValue(form);
-            var pass = (CheckBox)form.GetType().GetField("_widgetPass", fields).GetValue(form);
-            pass.Checked = false;
-            var target = (ComboBox)form.GetType().GetField("_widgetTarget", fields).GetValue(form);
-            if (target.Items.Count != 3) throw new Exception("Countdown was not selectable.");
-            target.SelectedIndex = 2;
+            // 置顶、贴边、穿透和倒数目标都在各组件自己的弹窗里，改了只记在这张卡上。
+            var styleType = app.GetType("ChinaClock.WidgetStyleDialog", true);
+            var kindType = app.GetType("ChinaClock.WidgetKind", true);
+            using (var dialog = (Form)Activator.CreateInstance(styleType, fields, null, new[] { Enum.ToObject(kindType, 1) }, null))
+            {
+                var target = (ComboBox)styleType.GetField("_target", fields).GetValue(dialog);
+                if (target.Items.Count != 3) throw new Exception("Countdown was not selectable.");
+                target.SelectedIndex = 2;
+                styleType.GetMethod("Commit", fields).Invoke(dialog, null);
+            }
+            using (var dialog = (Form)Activator.CreateInstance(styleType, fields, null, new[] { Enum.ToObject(kindType, 2) }, null))
+            {
+                ((CheckBox)styleType.GetField("_pass", fields).GetValue(dialog)).Checked = false;
+                ((CheckBox)styleType.GetField("_edge", fields).GetValue(dialog)).Checked = true;
+                styleType.GetMethod("Commit", fields).Invoke(dialog, null);
+            }
+            type.GetMethod("SyncWidgets", fields).Invoke(clock, null);
+            // WidgetStyle.Encode：独立、置顶、贴边、穿透、不透明度……
             var saved = File.ReadAllText(settings);
-            if (saved.Contains("项目发布") || !saved.Contains("WidgetClickThrough=False"))
-                throw new Exception("Widget settings should not include agenda titles.");
-            var hide = (CheckBox)form.GetType().GetField("_widgetAutoHide", fields).GetValue(form);
-            hide.Checked = true;
+            if (saved.Contains("项目发布") || !saved.Contains("WidgetMonthStyle=True,False,True,False,"))
+                throw new Exception("Widget settings should not include agenda titles, or card options were not saved.");
             Rectangle work = Screen.PrimaryScreen.WorkingArea;
             var widgetType = month.GetType();
             widgetType.GetMethod("Reposition", fields).Invoke(month, new object[] { work.Location, false });
