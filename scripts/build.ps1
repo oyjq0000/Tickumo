@@ -9,8 +9,9 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
+$windowsRoot = Join-Path $repoRoot 'windows'
 if (-not $OutputDirectory) { $OutputDirectory = $repoRoot }
-if (-not $IconPath) { $IconPath = Join-Path $repoRoot 'TaskbarChinaClock.ico' }
+if (-not $IconPath) { $IconPath = Join-Path $windowsRoot 'TaskbarChinaClock.ico' }
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 $icon = [IO.Path]::GetFullPath($IconPath)
 New-Item -ItemType Directory -Force -Path $output | Out-Null
@@ -57,19 +58,19 @@ foreach ($assembly in @('UIAutomationClient', 'UIAutomationTypes', 'WindowsBase'
 
 $mainSources = @($versionSource)
 foreach ($directory in @('Core', 'Calendar', 'Agenda', 'Sync', 'Quota', 'UI', 'Taskbar', 'Interop', 'Tests', 'Shared')) {
-    $mainSources += @(Get-ChildItem -LiteralPath (Join-Path $repoRoot $directory) -Filter '*.cs' -Recurse -File |
+    $mainSources += @(Get-ChildItem -LiteralPath (Join-Path $windowsRoot $directory) -Filter '*.cs' -Recurse -File |
         Sort-Object FullName | ForEach-Object { $_.FullName })
 }
-$sharedSources = @($versionSource, (Join-Path $repoRoot 'Core\LocalDataFile.cs')) + @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'Shared') -Filter '*.cs' -File |
+$sharedSources = @($versionSource, (Join-Path $windowsRoot 'Core\LocalDataFile.cs')) + @(Get-ChildItem -LiteralPath (Join-Path $windowsRoot 'Shared') -Filter '*.cs' -File |
     Sort-Object FullName | ForEach-Object { $_.FullName })
 
 $mainExe = Join-Path $output 'TaskbarChinaClock.exe'
 $mainArgs = @('-nologo', '-codepage:65001', '-target:winexe', ('-win32icon:' + $icon), ('-out:' + $mainExe))
 foreach ($reference in $references) { $mainArgs += '-r:' + $reference }
-$companionTiming = Get-Content -LiteralPath (Join-Path $repoRoot 'Resources\Companion\animations.json') -Raw | ConvertFrom-Json
+$companionTiming = Get-Content -LiteralPath (Join-Path $repoRoot 'common\companion\animations.json') -Raw | ConvertFrom-Json
 $companionActions = @($companionTiming.animations.PSObject.Properties | ForEach-Object { $_.Name })
 foreach ($action in $companionActions) {
-    $frames = Join-Path $repoRoot "Resources\Companion\$action.png"
+    $frames = Join-Path $repoRoot "common\companion\$action.png"
     if (Test-Path -LiteralPath $frames) {
         $mainArgs += "-resource:$frames,ChinaClock.Companion.$action.png"
     } elseif ($action -eq 'idle') {
@@ -77,11 +78,11 @@ foreach ($action in $companionActions) {
     }
 }
 foreach ($resource in @('animations.json', 'REPLACE_GUIDE.txt')) {
-    $path = Join-Path $repoRoot "Resources\Companion\$resource"
+    $path = Join-Path $repoRoot "common\companion\$resource"
     if (-not (Test-Path -LiteralPath $path)) { throw ('Missing companion resource: ' + $path) }
     $mainArgs += "-resource:$path,ChinaClock.Companion.$resource"
 }
-$quotaPluginRoot = Join-Path $repoRoot 'Resources\QuotaPlugins'
+$quotaPluginRoot = Join-Path $repoRoot 'common\quota-plugins'
 foreach ($directory in @(Get-ChildItem -LiteralPath $quotaPluginRoot -Directory | Sort-Object Name)) {
     if ($directory.Name -notmatch '^[a-z0-9-]{1,64}$') { throw ('Invalid quota plugin directory: ' + $directory.Name) }
     $manifest = Join-Path $directory.FullName 'plugin.json'
@@ -92,5 +93,5 @@ foreach ($directory in @(Get-ChildItem -LiteralPath $quotaPluginRoot -Directory 
 if ($LASTEXITCODE -ne 0) { throw ('Main application compilation failed: ' + $LASTEXITCODE) }
 
 $bridgeExe = Join-Path $output 'ChinaClockMcpBridge.exe'
-& $csc -nologo -codepage:65001 -target:exe ('-out:' + $bridgeExe) -r:System.dll (Join-Path $repoRoot 'ChinaClockMcpBridge.cs') @sharedSources
+& $csc -nologo -codepage:65001 -target:exe ('-out:' + $bridgeExe) -r:System.dll (Join-Path $windowsRoot 'ChinaClockMcpBridge.cs') @sharedSources
 if ($LASTEXITCODE -ne 0) { throw ('MCP bridge compilation failed: ' + $LASTEXITCODE) }

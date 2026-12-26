@@ -13,7 +13,7 @@
 - 自动切换 CC Switch 账号、修改供应商配置或执行其自定义脚本。
 - 任意原生代码、任意命令行和不受限的网络访问。
 
-CC Switch 适配器是随主程序分发的可信内置插件。其不可变清单位于 `Resources/QuotaPlugins/cc-switch/plugin.json`，构建时嵌入单 EXE；注册表只在发现或查询时创建适配器，并按 `ProviderKind` 路由。清单不携带代码、端点或秘密，用户不需要编辑。第三方插件作者也不需要了解 CC Switch 数据库结构。
+CC Switch 适配器是随主程序分发的可信内置插件。其不可变清单位于 `common/quota-plugins/cc-switch/plugin.json`，构建时嵌入单 EXE；注册表只在发现或查询时创建适配器，并按 `ProviderKind` 路由。清单不携带代码、端点或秘密，用户不需要编辑。第三方插件作者也不需要了解 CC Switch 数据库结构。
 
 ## 2. 身份与生命周期
 

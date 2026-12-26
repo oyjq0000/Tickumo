@@ -1,6 +1,6 @@
 # 刻豆使用指南
 
-[下载与启动](../README.md#安装与使用) · [日历订阅与同步](calendar-sync.md) · [MCP 接入](mcp.md)
+[下载与启动](../README.md#windows-版安装与使用) · [日历订阅与同步](calendar-sync.md) · [MCP 接入](mcp.md)
 
 ## 常用操作
 

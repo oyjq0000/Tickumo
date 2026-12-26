@@ -82,7 +82,7 @@ def main() -> None:
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parents[1]
-    source = root / "Resources" / "Companion"
+    source = root / "common" / "companion"
     work = root / "artifacts" / ("png-zopfli-" + datetime.now().strftime("%Y%m%d-%H%M%S"))
     candidates = work / "candidates"
     backup = work / "originals"

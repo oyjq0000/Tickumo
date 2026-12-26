@@ -66,11 +66,11 @@ function Get-IcoFrameLayout([byte[]]$Bytes) {
 Start-Transcript -Path (Join-Path $ArtifactDirectory 'verification.log') -Force | Out-Null
 Push-Location $repoRoot
 try {
-    $committedIcon = Join-Path $repoRoot 'TaskbarChinaClock.ico'
+    $committedIcon = Join-Path $repoRoot 'windows\TaskbarChinaClock.ico'
     $committedIconBytes = [IO.File]::ReadAllBytes($committedIcon)
     $iconPath = Join-Path $ArtifactDirectory 'TaskbarChinaClock.ico'
     $iconPreviewDirectory = Join-Path $ArtifactDirectory 'icons'
-    & (Join-Path $repoRoot 'make-ico.ps1') -OutputPath $iconPath -PreviewDirectory $iconPreviewDirectory
+    & (Join-Path $repoRoot 'windows\tools\make-ico.ps1') -OutputPath $iconPath -PreviewDirectory $iconPreviewDirectory
     if (-not (Test-Path -LiteralPath $iconPath)) {
         throw 'Icon generation did not produce TaskbarChinaClock.ico.'
     }
@@ -84,7 +84,7 @@ try {
             @($committedFrames | Where-Object { $_ -notmatch ':png$' }).Count -gt 0) {
             throw ('The checked-in ICO structure differs from the shared C# renderer. ' +
                 'committed=[' + ($committedFrames -join ',') + '] regenerated=[' + ($regeneratedFrames -join ',') + ']. ' +
-                'Regenerate with make-ico.ps1, commit, and rerun verification.')
+                'Regenerate with windows\tools\make-ico.ps1, commit, and rerun verification.')
         }
         Write-Host 'ICO bytes differ by renderer environment (expected); frame structure matches.'
     }
@@ -105,7 +105,7 @@ try {
     Assert-PassingReport 'Main self-test' $mainReport 686
 
     # Use a separate process so loading the assembly never locks it in the build shell.
-    $zoneLines = @(& powershell.exe -NoProfile -File (Join-Path $repoRoot 'tz-logic-test.ps1') -ExePath $mainExe)
+    $zoneLines = @(& powershell.exe -NoProfile -File (Join-Path $repoRoot 'windows\tools\tz-logic-test.ps1') -ExePath $mainExe)
     $zoneExit = $LASTEXITCODE
     $zoneReport = $zoneLines -join [Environment]::NewLine
     Save-Report 'timezone-selftest.txt' $zoneReport
@@ -148,7 +148,7 @@ try {
     Assert-PassingReport 'Bridge self-test' $bridgeReport 81
 
     # The protocol script owns a temporary agenda directory, never the user's data.
-    $protocolLines = @(& (Join-Path $repoRoot 'mcp-bridge-test.ps1') -ExePath $bridgeExe)
+    $protocolLines = @(& (Join-Path $repoRoot 'windows\tools\mcp-bridge-test.ps1') -ExePath $bridgeExe)
     $protocolExit = $LASTEXITCODE
     $protocolReport = $protocolLines -join [Environment]::NewLine
     Save-Report 'mcp-protocol-test.txt' $protocolReport

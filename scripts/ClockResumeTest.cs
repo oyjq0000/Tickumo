@@ -47,7 +47,7 @@ internal static class ClockResumeTest
             if (desktop == IntPtr.Zero || !SetThreadDesktop(desktop))
                 throw new System.ComponentModel.Win32Exception();
             // Program.Main is never run here, so declare DPI awareness the way the product does
-            // (Core/Program.cs) or Windows virtualizes this process to 96 DPI.
+            // (windows/Core/Program.cs) or Windows virtualizes this process to 96 DPI.
             SetProcessDPIAware();
             Assembly app = Assembly.LoadFrom(args[0]);
             if (args.Length > 1 && args[1] == "--panel-startup") { CheckPanelStartup(app, data, true); return 0; }

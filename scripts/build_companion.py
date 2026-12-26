@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from PIL import Image
 
-TIMING_MANIFEST = Path(__file__).resolve().parents[1] / "Resources" / "Companion" / "animations.json"
+TIMING_MANIFEST = Path(__file__).resolve().parents[1] / "common" / "companion" / "animations.json"
 
 
 def main():

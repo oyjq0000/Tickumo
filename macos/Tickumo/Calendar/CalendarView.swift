@@ -1,0 +1,481 @@
+import SwiftUI
+
+struct Palette {
+    // Keep the small lunar caption legible on the same orange in either appearance.
+    static let todayFill = Color(red: 1, green: 0.42, blue: 0.16)
+    static let todayInk = Color(red: 0.14, green: 0.09, blue: 0.19)
+    let dark: Bool
+    var paper: Color { dark ? Color(white: 0.135) : Color(white: 0.998) }
+    var ink: Color { dark ? .white : Color(red: 0.16, green: 0.12, blue: 0.21) }
+    var orange: Color { dark ? Color(red: 1, green: 0.56, blue: 0.32) : Color(red: 0.78, green: 0.28, blue: 0.07) }
+    var violet: Color { dark ? Color(red: 0.78, green: 0.72, blue: 1) : Color(red: 0.39, green: 0.27, blue: 0.69) }
+    var teal: Color { dark ? Color(red: 0.42, green: 0.87, blue: 0.76) : Color(red: 0.03, green: 0.49, blue: 0.39) }
+    var subtle: Color { ink.opacity(dark ? 0.68 : 0.60) }
+    func source(_ index: Int?) -> Color {
+        switch index {
+        case 0: return teal
+        case 1: return .blue
+        case 2: return orange
+        case 3: return .pink
+        default: return violet
+        }
+    }
+    var wash: Color { violet.opacity(dark ? 0.12 : 0.075) }
+}
+
+struct PrimaryActionStyle: ButtonStyle {
+    let palette: Palette
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.system(size: 13, weight: .semibold))
+            .padding(.horizontal, 15).frame(height: 31)
+            .foregroundStyle(palette.paper)
+            .background(palette.violet, in: Capsule())
+            .opacity(enabled ? (configuration.isPressed ? 0.78 : 1) : 0.45)
+    }
+}
+
+struct Panel: View {
+    @ObservedObject var model: ClockModel
+    @Environment(\.colorScheme) private var scheme
+    static let width: CGFloat = 400
+    static let height: CGFloat = 592
+    private var palette: Palette { Palette(dark: scheme == .dark) }
+
+    var body: some View {
+        Group {
+            if model.screen == .settings {
+                SettingsView(model: model, palette: palette)
+            } else if model.screen == .almanac {
+                AlmanacView(model: model, palette: palette)
+            } else if model.screen == .backup {
+                BackupView(model:model,hub:model.connections,palette:palette)
+            } else if model.screen == .agenda {
+                // A new request from a card must clear stale searches before scrolling to its row.
+                AgendaList(model: model, palette: palette).id(model.agendaPresentation)
+            } else if model.screen == .editor {
+                AgendaEditor(model: model, palette: palette)
+            } else if model.screen == .importing {
+                AgendaImportView(model: model, palette: palette)
+            } else {
+                VStack(spacing: 0) {
+                    clocks
+                    Divider().padding(.horizontal, 18)
+                    if model.screen == .months {
+                        MonthPicker(model: model, palette: palette)
+                    } else {
+                        navigation
+                        month
+                        details
+                        agendaBar
+                    }
+                }
+            }
+        }
+        .frame(width: Self.width, height: Self.height)
+        .background(palette.paper)
+        .foregroundStyle(palette.ink)
+        .tint(palette.violet)
+        .environment(\.locale, Locale(identifier: "zh_CN"))
+    }
+
+    private var clocks: some View {
+        HStack(spacing: 10) {
+            if let url = Bundle.main.url(forResource: "mark", withExtension: "svg"),
+               let art = NSImage(contentsOf: url) {
+                Image(nsImage: art).resizable().frame(width: 36, height: 36).accessibilityHidden(true)
+            }
+            city(model.reading.main)
+            if let second = model.reading.second {
+                Divider().frame(height: 26).padding(.horizontal, 2)
+                city(second)
+            }
+            Spacer(minLength: 0)
+            Button {
+                model.showSettings()
+            } label: {
+                Image(systemName: "gearshape").font(.system(size: 16)).frame(width: 28, height: 28)
+            }
+            .buttonStyle(.borderless)
+            .help("设置")
+            .accessibilityLabel("设置")
+            .keyboardShortcut(",", modifiers: .command)
+        }
+        .padding(.horizontal, 17)
+        .frame(height: 62)
+    }
+
+    private func city(_ city: ClockReading.City) -> some View {
+        HStack(spacing: 7) {
+            Text(city.time)
+                .font(.system(size: model.reading.second == nil ? 25 : 20, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+            VStack(alignment: .leading, spacing: 1) {
+                Text(city.title).font(.system(size: 11, weight: .medium))
+                Text("\(city.day.month)/\(city.day.day) 周\(Day.weekdays[city.day.weekday])")
+                    .font(.system(size: 10)).foregroundStyle(palette.subtle)
+            }
+        }.lineLimit(1).fixedSize()
+    }
+
+    private var navigation: some View {
+        HStack(spacing: 6) {
+            Button {
+                model.screen = .months
+            } label: {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 5) {
+                        Text("\(String(model.selected.year))年\(model.selected.month)月").font(.system(size: 18, weight: .semibold))
+                        Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+                    }
+                    let year = model.almanac.monthYear(model.selected)
+                    if !year.isEmpty { Text(year).font(.system(size: 11)).foregroundStyle(palette.subtle) }
+                }
+            }.buttonStyle(.plain).help("选择年月")
+            Spacer()
+            Button("今天") { model.showToday() }
+                .buttonStyle(.plain).font(.system(size: 12, weight: .medium))
+                .foregroundStyle(palette.violet)
+                .padding(.horizontal, 11).frame(height: 26)
+                .background(palette.wash, in: Capsule())
+                .keyboardShortcut("t", modifiers: [])
+            arrow(-1, name: "上个月")
+            arrow(1, name: "下个月")
+        }
+        .padding(.leading, 21).padding(.trailing, 16)
+        .frame(height: 53)
+    }
+
+    private func arrow(_ offset: Int, name: String) -> some View {
+        let next = model.selected.adding(months: offset)
+        return Button {
+            model.select(next)
+        } label: {
+            Image(systemName: offset < 0 ? "chevron.left" : "chevron.right")
+                .font(.system(size: 13, weight: .semibold)).frame(width: 25, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(!Day.bounds.contains(next))
+        .accessibilityLabel(name).help(name)
+
+    }
+
+    private var month: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                if model.options.weekNumbers {
+                    Text("周").font(.system(size: 10)).foregroundStyle(palette.subtle)
+                        .frame(width: 28).help("ISO 周数，以当行星期一为准")
+                }
+                ForEach(0..<7, id: \.self) { column in
+                    let weekday = (column + (model.options.mondayFirst ? 1 : 0)) % 7
+                    Text(Day.weekdays[weekday])
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(weekday == 0 || weekday == 6 ? palette.orange : palette.subtle)
+                        .frame(width: model.options.weekNumbers ? 48 : 52, height: 24)
+                }
+            }
+            MonthPages(model: model, viewport: model.viewport, palette: palette)
+        }
+        .background(CalendarWheelArea(model: model))
+    }
+
+    private var agendaBar: some View {
+        let items = model.rows(on: model.selected)
+        let next = items.first { item in
+            guard model.selected == model.today, let minute = item.minute else { return false }
+            return Day.clock(minute) >= model.reading.main.time
+        } ?? items.first
+        return HStack(spacing: 12) {
+            Button { model.showAgenda() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "list.bullet.rectangle").font(.system(size: 16)).foregroundStyle(palette.violet)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Text(items.isEmpty ? "当日安排" : "当日安排 · \(items.count)").font(.system(size: 13, weight: .medium))
+                            Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                                .foregroundStyle(palette.violet).accessibilityHidden(true)
+                        }
+                        if let next {
+                            Text((next.minute.map { Day.clock($0) + "  " } ?? "") + next.title)
+                                .lineLimit(1).font(.caption).foregroundStyle(palette.subtle)
+                        } else if model.agenda.readError != nil || model.agenda.warning != nil {
+                            Text("检查日程文件").font(.caption).foregroundStyle(palette.orange)
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).help("查看当日安排")
+            Button("近期日程") { model.showAgenda(.upcoming) }
+                .buttonStyle(.plain).foregroundStyle(palette.violet).keyboardShortcut("l").help("查看未来 14 天的日程 ⌘L")
+            Button { model.scope = .day; model.edit() } label: {
+                Label("新建", systemImage: "plus")
+                    .font(.system(size: 13, weight: .medium)).padding(.horizontal, 13).frame(height: 31)
+                    .background(palette.violet, in: Capsule()).foregroundStyle(palette.paper)
+            }.buttonStyle(.plain).keyboardShortcut("n").help("新建日程 ⌘N")
+        }.padding(.horizontal, 20).padding(.bottom, 12).frame(height: 58)
+    }
+
+    private var details: some View {
+        let item = model.detail
+        let mark = model.schedule.mark(item, override: model.overrides[item.date.iso], includePeriod: true)
+        let day = item.date
+        let difference = model.today.days(to: day)
+        let distance = difference == 0 ? "今天" : "\(abs(difference)) 天" + (difference < 0 ? "前" : "后")
+        let reason = mark?.reason ?? (day.weekend ? "周末" : "工作日")
+        let notes = (item.festivals + [item.term].compactMap { $0 }).filter { !reason.contains($0) }
+        let hasSchedule = model.schedule.years.contains(day.year)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 7) {
+                Text(day.label).font(.system(size: 14, weight: .semibold))
+                Text(distance).font(.system(size: 11)).foregroundStyle(palette.subtle)
+                Spacer()
+                Text(item.lunar?.title ?? "超出农历范围")
+                    .font(.system(size: 13, weight: .medium)).foregroundStyle(palette.violet)
+            }
+            HStack(spacing: 6) {
+                if let mark {
+                    Badge(kind: mark.kind, palette: palette)
+                }
+                Text((notes + [reason, mark?.period].compactMap { $0 }).joined(separator: " · "))
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+                if !hasSchedule {
+                    let reason = model.holidayFailures[day.year]
+                    Button {
+                        model.refreshHolidays(year:day.year)
+                    } label: {
+                        Text(model.refreshing ? "正在更新…" : (reason.map { $0 + " · 重试" } ?? "暂无调休 · 获取"))
+                            .font(.system(size:11,weight:.medium)).foregroundStyle(palette.violet)
+                    }.buttonStyle(.plain).disabled(model.refreshing).fixedSize()
+                        .help("从 holiday-cn 获取 \(day.year) 年调休，仅更新这一年")
+                        .accessibilityLabel("获取 \(day.year) 年调休数据")
+                }
+            }
+            .font(.system(size: 12)).foregroundStyle(palette.subtle)
+            HStack(spacing: 6) {
+                Text("第\(day.isoWeek)周 · 第\(day.dayOfYear)天 · 年进度 \(day.yearPercent)%")
+                    .font(.system(size: 11)).foregroundStyle(palette.subtle)
+                Spacer()
+                Button { model.screen = .almanac } label: {
+                    HStack(spacing: 3) {
+                        Text("黄历详情").font(.system(size: 12, weight: .medium))
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
+                    }.foregroundStyle(palette.violet).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("查看黄历详情 ↩")
+            }
+        }
+        .padding(.horizontal, 14).frame(maxWidth: .infinity).frame(height: 85)
+        .background(palette.wash, in: RoundedRectangle(cornerRadius: 14))
+        .padding(.horizontal, 18).frame(maxHeight: .infinity)
+    }
+}
+
+private struct MonthPages: View {
+    @ObservedObject var model: ClockModel
+    @ObservedObject var viewport: MonthViewport
+    let palette: Palette
+
+    var body: some View {
+        let height = MonthWheel.height
+        let offset = viewport.offset
+        return ZStack {
+            MonthPage(model: model, palette: palette, month: model.selected.first, days: model.grid)
+                .offset(y: -offset)
+            if offset != 0 {
+                let direction = offset > 0 ? 1 : -1
+                let adjacent = model.selected.first.adding(months: direction)
+                MonthPage(model: model, palette: palette, month: adjacent,
+                          days: direction > 0 ? model.followingGrid : model.precedingGrid)
+                    .offset(y: CGFloat(direction) * height - offset)
+            }
+        }.frame(width: 364, height: height).clipped().contentShape(Rectangle())
+    }
+}
+
+private struct MonthPage: View {
+    @ObservedObject var model: ClockModel
+    let palette: Palette
+    let month: Day
+    let days: [DayInfo]
+
+    var body: some View {
+        let rows = days.count / 7
+        let continuous = !model.options.wheelByMonth
+        let height = (MonthWheel.height - (continuous ? 22 : 0)) / CGFloat(max(1, rows))
+        return VStack(spacing: 0) {
+            if continuous {
+                HStack(spacing: 10) {
+                    Rectangle().fill(palette.wash).frame(height: 1)
+                    Text("\(String(month.year)) 年 \(month.month) 月")
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.violet).fixedSize()
+                    Rectangle().fill(palette.wash).frame(height: 1)
+                }.frame(height: 22)
+            }
+            ForEach(0..<rows, id: \.self) { week in
+                HStack(spacing: 0) {
+                    if model.options.weekNumbers {
+                        let monday = days[week * 7 + (model.options.mondayFirst ? 0 : 1)].date
+                        Text(String(monday.isoWeek)).font(.system(size: 11, design: .rounded)).monospacedDigit()
+                            .foregroundStyle(palette.subtle).frame(width: 24, height: height - 8)
+                            .background(palette.wash, in: RoundedRectangle(cornerRadius: 7))
+                            .padding(.trailing, 4).accessibilityLabel("第\(monday.isoWeek)周")
+                    }
+                    ForEach(0..<7, id: \.self) { column in
+                        cell(days[week * 7 + column], height: height)
+                    }
+                }
+            }
+        }.frame(width: 364, height: MonthWheel.height)
+    }
+
+    private func cell(_ info: DayInfo, height: CGFloat) -> some View {
+        DayButton(info: info, mark: model.mark(for: info), hasEvents: model.hasEvents(info),
+                  source: model.externalRows[info.date]?.first?.externalColor, today: model.today,
+                  selected: model.selected, month: month, width: model.options.weekNumbers ? 48 : 52,
+                  height: height, palette: palette) {
+            model.select(info.date)
+        }
+        .contextMenu {
+            Button("黄历详情") { model.select(info.date); model.screen = .almanac }
+            Button("新建日程") {
+                model.select(info.date)
+                model.scope = .day
+                model.edit()
+            }
+            Button("查看当日安排") { model.select(info.date); model.showAgenda() }
+            Divider()
+            Button("标记为休息日") { model.setOverride(.rest, for: info.date) }
+            Button("标记为上班日") { model.setOverride(.work, for: info.date) }
+            Divider()
+            Button("恢复默认") { model.setOverride(nil, for: info.date) }
+                .disabled(model.overrides[info.date.iso] == nil)
+        }
+        .disabled(!Day.bounds.contains(info.date))
+    }
+}
+
+private struct Badge: View {
+    let kind: HolidaySchedule.Kind
+    let palette: Palette
+
+    var body: some View {
+        let color = kind == .rest ? palette.teal : palette.orange
+        Text(kind.rawValue)
+            .font(.system(size: 9, weight: .semibold))
+            .frame(width: 13, height: 13)
+            .foregroundStyle(color)
+            .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: 4))
+    }
+}
+
+private struct DayButton: View {
+    let info: DayInfo
+    let mark: HolidaySchedule.Mark?
+    let hasEvents: Bool
+    let source: Int?
+    let today: Day
+    let selected: Day
+    let month: Day
+    let width, height: CGFloat
+    let palette: Palette
+    let choose: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        let current = info.date == today
+        let picked = info.date == selected
+        let rest = mark.map { $0.kind == .rest } ?? info.date.weekend
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let fill = current ? Palette.todayFill : (hover || picked ? palette.wash : .clear)
+        Button(action: choose) {
+            VStack(spacing: 1) {
+                Text("\(info.date.day)")
+                    .font(.system(size: 16, weight: current || picked ? .bold : .medium, design: .rounded))
+                    .foregroundStyle(current ? Palette.todayInk : rest ? palette.orange : palette.ink)
+                Text(info.caption)
+                    .font(.system(size: 10.5, weight: info.notable ? .medium : .regular))
+                    .foregroundStyle(current ? Palette.todayInk : info.notable ? palette.violet : palette.subtle)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(width: width - 4, height: min(61, height - 5))
+            .background(fill, in: shape)
+            .overlay { if picked && !current { shape.stroke(palette.violet, lineWidth: 1.2) } }
+            .overlay(alignment: .topLeading) {
+                if hasEvents {
+                    Circle().fill(current ? Palette.todayInk : palette.source(source)).frame(width: 5, height: 5).padding(5)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if let mark {
+                    Badge(kind: mark.kind, palette: palette)
+                        .background(palette.paper, in: RoundedRectangle(cornerRadius: 4))
+                        .offset(x: 1, y: -1)
+                }
+            }
+            .frame(width: width, height: height)
+            .opacity(current || info.date.month == month.month ? 1 : 0.47)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .accessibilityLabel([current ? "今天" : nil, info.date.label, info.lunar?.title, info.caption, mark?.reason, hasEvents ? "有日程" : nil]
+            .compactMap { $0 }.joined(separator: "，"))
+        .accessibilityAddTraits(picked ? .isSelected : [])
+    }
+}
+
+private struct MonthPicker: View {
+    @ObservedObject var model: ClockModel
+    let palette: Palette
+    @State private var year: Int
+
+    init(model: ClockModel, palette: Palette) {
+        self.model = model
+        self.palette = palette
+        _year = State(initialValue: model.selected.year)
+    }
+
+    private func yearCaption(_ year: Int) -> String {
+        guard let cny = model.almanac.solarDate(lunarYear: year, month: 1, day: 1),
+              let title = model.almanac.lunar(cny)?.yearTitle else { return String(year) + "年" }
+        return "\(year) · \(title) · \(cny.month)月\(cny.day)日春节"
+    }
+
+    var body: some View {
+        VStack(spacing: 24) {
+            HStack {
+                Button { model.screen = .calendar } label: { Label("月历",systemImage:"chevron.left") }
+                    .buttonStyle(.borderless)
+                Spacer()
+                Text("选择年月").font(.headline)
+                Spacer()
+                Button("今天") { model.showToday() }.buttonStyle(.borderless)
+            }
+            HStack(spacing: 14) {
+                Button { year -= 1 } label: { Image(systemName: "chevron.left") }.disabled(year <= 1901)
+                Picker("年份", selection: $year) {
+                    ForEach(1901...2100, id: \.self) { value in
+                        Text(yearCaption(value)).tag(value)
+                    }
+                }.labelsHidden().frame(width: 244)
+                Button { year += 1 } label: { Image(systemName: "chevron.right") }.disabled(year >= 2100)
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 12) {
+                ForEach(1...12, id: \.self) { month in
+                    let active = model.selected.year == year && model.selected.month == month
+                    Button {
+                        model.select(Day(year, month, min(model.selected.day, Day(year, month, 1).length)))
+                        model.screen = .calendar
+                    } label: {
+                        Text("\(month) 月").font(.system(size: 16, weight: .medium))
+                            .frame(maxWidth: .infinity).frame(height: 61)
+                            .foregroundStyle(active ? palette.paper : palette.violet)
+                            .background(active ? palette.violet : palette.wash, in: RoundedRectangle(cornerRadius: 12))
+                    }.buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(22).frame(maxHeight: .infinity)
+    }
+}

@@ -5,13 +5,15 @@ caldav-selftest-result.txt
 fetch-result.txt
 TaskbarChinaClock.exe
 ChinaClockMcpBridge.exe
+/BuildVersion.g.cs
+.DS_Store
+__pycache__/
 .vs/
 *.user
 
 preview/
 .zcode/
 artifacts/
+update-ed25519.key
 
 .codegraph/
-
-/BuildVersion.g.cs

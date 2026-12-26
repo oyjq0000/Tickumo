@@ -218,4 +218,4 @@ frames\
 | 日历日期位置不合适 | 检查自定义 `calendar` 是否沿用 512 × 768 画布及 `(260, 352)` 日期中心 |
 | 想恢复全部内置形象 | 删除或移走 `manifest.json`，再点击「重新加载」；PNG 可以保留，之后放回清单即可恢复 |
 
-更精简的随程序说明见 `Resources/Companion/REPLACE_GUIDE.txt`。
+更精简的随程序说明见 `common/companion/REPLACE_GUIDE.txt`。
