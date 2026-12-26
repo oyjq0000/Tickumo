@@ -67,12 +67,26 @@ final class ClockModel: ObservableObject {
             desktop?.update(from: oldValue)
         }
     }
-    enum SettingsTab: String, CaseIterable {
-        case menu = "菜单栏", desktop = "桌面组件", companion = "伙伴", quota = "额度", agenda = "日程和提醒", connect = "连接", general = "通用"
-        var label: String { self == .agenda ? "日程" : self == .desktop ? "组件" : rawValue }
+    enum SettingsPage: String, CaseIterable {
+        case menu = "菜单栏", desktop = "桌面", agenda = "日程", general = "通用"
+        case cards = "卡片设置", companion = "桌面伙伴", quota = "订阅额度"
+        case ics = "订阅外部日历", dav = "CalDAV 与 iCloud", feishu = "飞书双向同步", mcp = "本地日程 MCP"
+
+        var parent: Self? {
+            switch self {
+            case .menu, .desktop, .agenda, .general: return nil
+            case .cards, .companion, .quota: return .desktop
+            case .ics, .dav, .feishu, .mcp: return .agenda
+            }
+        }
+        static let tabs = allCases.filter { $0.parent == nil }
     }
-    @Published var settingsTab: SettingsTab = .menu
-    @Published var screen: Screen = .calendar
+    @Published private(set) var settingsPage: SettingsPage = .menu
+    @Published var screen: Screen = .calendar {
+        didSet {
+            if oldValue == .settings && screen != .settings { endSettingsForm() }
+        }
+    }
     @Published private(set) var reading: ClockReading
     @Published private(set) var selected: Day
     @Published private(set) var grid: [DayInfo] = []
@@ -235,9 +249,24 @@ final class ClockModel: ObservableObject {
         if changingMonth { reloadGrid() }
     }
 
-    func showSettings(_ tab: SettingsTab = .menu) {
-        settingsTab = tab
+    func showSettings(_ page: SettingsPage = .menu) {
+        if screen == .settings { endSettingsForm() }
+        settingsPage = page
         screen = .settings
+    }
+
+    private func endSettingsForm() {
+        if connections.editing != nil { connections.editing = nil }
+        if settingsPage == .dav { connections.resetDiscovery() }
+    }
+
+    var settingsParent: SettingsPage? {
+        connections.editing == nil ? settingsPage.parent : .agenda
+    }
+
+    func backFromSettings() {
+        if let parent = settingsParent { showSettings(parent) }
+        else { screen = .calendar }
     }
 
     func showToday() {

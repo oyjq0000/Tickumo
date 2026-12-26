@@ -10,8 +10,6 @@ final class CalendarHub: ObservableObject {
     @Published var message = ""
     @Published var preview: String?
     @Published var editing: String?
-    enum Section:String,CaseIterable { case ics = "ICS", dav = "CalDAV", feishu = "飞书", mcp = "MCP" }
-    @Published var section = Section.ics
     @Published var catalog: DavCatalog?
     var feishuAttention: String? {
         guard let link = links.first(where:{ $0.kind == .feishu }) else { return nil }
@@ -24,6 +22,25 @@ final class CalendarHub: ObservableObject {
         return nil
     }
 
+    func requiresAction(_ link: CalendarLink) -> Bool {
+        if link.missingCalendar == true || link.needsShare == true || link.restored == true || reviews[link.id] != nil {
+            return true
+        }
+        guard !link.paused, let lastFailure = link.failures?.first else { return false }
+        return lastFailure.date > (link.lastSuccess ?? .distantPast)
+    }
+
+    var needsAttention: Bool { locked || links.contains(where: requiresAction) }
+
+    var displayedLinks: [CalendarLink] {
+        // The status item links directly to Feishu issues. Keep the other sources in their saved order.
+        let pending = links.filter(requiresAction)
+        return pending.filter { $0.kind == .feishu } + pending.filter { $0.kind != .feishu }
+            + links.filter { !requiresAction($0) }
+    }
+
+    // Closing the form must also invalidate an in-flight discovery response.
+    private var discoveryID = UUID()
     private var discovered: CalendarLink?
     private var retry = [String:Date]()
     private var lastZone = ""
@@ -272,15 +289,17 @@ final class CalendarHub: ObservableObject {
     }
 
     func discover(_ link:CalendarLink) {
+        guard !busy, !locked else { return }
+        resetDiscovery()
+        let request = discoveryID
         perform { [self] in
-            catalog = nil
-            discovered = nil
             let result = try await DavClient(http:http,link:link).discover()
+            guard request == discoveryID else { return }
             discovered = link
             catalog = result
         }
     }
-    func resetDiscovery() { catalog = nil; discovered = nil }
+    func resetDiscovery() { discoveryID = UUID(); catalog = nil; discovered = nil }
 
     func createCalendar() {
         guard let link = discovered,let home = catalog?.home else { return }

@@ -2,6 +2,69 @@ import SwiftUI
 
 struct DesktopSettings: View {
     @ObservedObject var model: ClockModel
+    @ObservedObject var companion: CompanionController
+    @ObservedObject var store: QuotaStore
+    let palette: Palette
+
+    var body: some View {
+        SettingsGroup(name: "桌面卡片", palette: palette, spacing: 12) {
+            ForEach(CardKind.allCases) { kind in
+                HStack {
+                    Image(systemName: kind.symbol).frame(width: 19)
+                        .foregroundStyle(kind == .countdown ? palette.orange : palette.violet)
+                    Text(kind.title)
+                    Spacer()
+                    Toggle(kind.title, isOn: $model.widgets[kind].enabled)
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                }.frame(height: 24)
+            }
+            if !model.widgets.enabled.isEmpty {
+                HStack {
+                    Button(model.desktopPeeking ? "结束查看" : "临时查看") { model.desktop?.togglePeek() }
+                    Button("排成一列") { model.desktop?.arrange() }.disabled(model.widgets.enabled.count < 2)
+                    Button("恢复位置") { model.desktop?.arrange(reset: true) }
+                }
+            }
+            Divider()
+            SettingsLink(title: "卡片内容与外观", icon: "slider.horizontal.3", palette: palette) {
+                if let first = model.widgets.enabled.first, !model.widgets[model.cardSelection].enabled {
+                    model.cardSelection = first
+                }
+                model.showSettings(.cards)
+            }
+        }
+        SettingsGroup(name: "桌面伙伴与额度", palette: palette, spacing: 12) {
+            HStack {
+                SettingsLink(title: "桌面伙伴", icon: "pawprint.fill", palette: palette) {
+                    model.showSettings(.companion)
+                }
+                Toggle("显示桌面伙伴", isOn: $companion.options.enabled)
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }
+            Divider()
+            HStack {
+                SettingsLink(title: "订阅额度", icon: "chart.bar.fill", palette: palette) {
+                    model.showSettings(.quota)
+                }
+                Toggle("显示订阅额度", isOn: $store.options.enabled)
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }
+            Text("开启后会读取本机 CC Switch 配置，用所选凭据向供应商查询额度。可先点「订阅额度」选择来源。")
+                .font(.caption).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
+            if companion.options.enabled || store.options.enabled {
+                Divider()
+                HStack {
+                    Toggle("保持置顶", isOn: $companion.options.onTop)
+                    Spacer()
+                    Button("恢复位置") { companion.resetPosition() }
+                }
+            }
+        }
+    }
+}
+
+struct CardSettings: View {
+    @ObservedObject var model: ClockModel
     let palette: Palette
     private var selected: CardKind { model.cardSelection }
     private var style: Binding<CardStyle> { $model.widgets[selected] }
@@ -9,30 +72,9 @@ struct DesktopSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            section("桌面卡片") {
-                ForEach(CardKind.allCases) { kind in
-                    HStack {
-                        Image(systemName: kind.symbol).frame(width: 19)
-                            .foregroundStyle(kind == .countdown ? palette.orange : palette.violet)
-                        Text(kind.title)
-                        Spacer()
-                        Toggle(kind.title, isOn: $model.widgets[kind].enabled)
-                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                    }.frame(height: 24)
-                }
-                Divider()
-                HStack {
-                    Button(model.desktopPeeking ? "结束查看" : "临时查看") { model.desktop?.togglePeek() }
-                        .disabled(prefs.enabled.isEmpty)
-                    Button("排成一列") { model.desktop?.arrange() }.disabled(prefs.enabled.count < 2)
-                    Button("恢复位置") { model.desktop?.arrange(reset: true) }.disabled(prefs.enabled.isEmpty)
-                }
-                note("拖动顶部短横线移动卡片，拖动边缘缩放。按住 Shift 移动整列，按住 ⌥ 暂停吸附。")
-            }
-
-            section("显示内容") {
+            SettingsGroup(name: "显示内容", palette: palette) {
                 Toggle("显示日程标题", isOn: $model.widgets.titles)
-                note("普通日程默认只显示时间和类型。倒数日和重要日始终显示目标名称。")
+                note("默认隐藏普通日程标题。倒数日和重要日始终显示名称。")
                 Toggle("展开今明两天的定时日程", isOn: $model.widgets.expanded)
                 Toggle("列出最近三个重要日", isOn: $model.widgets.important)
                 HStack {
@@ -61,10 +103,10 @@ struct DesktopSettings: View {
                     }.labelsHidden().pickerStyle(.segmented).frame(width: 192)
                 }
             }
-            section("外观与交互") {
-                Picker("单卡设置", selection: $model.cardSelection) {
+            SettingsGroup(name: "外观与交互", palette: palette) {
+                Picker("调整卡片", selection: $model.cardSelection) {
                     ForEach(CardKind.allCases) { kind in Text(kind.title).tag(kind) }
-                }.pickerStyle(.segmented).labelsHidden()
+                }
                 HStack {
                     percent("预设大小", value: Binding(get: { prefs[selected].size }, set: { value in
                         var new = prefs[selected]
@@ -92,14 +134,11 @@ struct DesktopSettings: View {
                         model.widgets[selected] = new
                     }))
                 interaction(prefs[selected].independent ? style.interaction : $model.widgets.common)
-                note("置顶会浮在其他窗口上方。开启穿透后，用临时查看快捷键或右键菜单栏图标恢复操作。")
+                note("鼠标穿透后，可通过菜单栏右键或临时查看快捷键操作。")
             }
-
-            section("全局快捷键") {
-                shortcut("临时查看", key: $model.widgets.peekKey, other: prefs.quickKey)
-                shortcut("快捷新建日程", key: $model.widgets.quickKey, other: prefs.peekKey)
-                if !model.desktopKeyError.isEmpty { Text(model.desktopKeyError).font(.caption).foregroundStyle(palette.orange) }
-                note("临时查看时，按 Esc 或切回其他应用即可退出。快捷新建无需开启卡片，按 ⌘Return 保存。")
+            DisclosureGroup("如何移动和缩放卡片？") {
+                note("拖动顶部短横线移动卡片，拖动边缘缩放。按住 Shift 移动整列，按住 ⌥ 暂停吸附。")
+                    .padding(.top, 5)
             }
         }
     }
@@ -129,31 +168,8 @@ struct DesktopSettings: View {
         }.frame(maxWidth: .infinity)
     }
 
-    private func shortcut(_ name: String, key: Binding<String>, other: String) -> some View {
-        HStack {
-            Text(name)
-            Spacer()
-            Picker(name, selection: key) {
-                Text("关闭").tag("")
-                ForEach(DesktopKeys.codes.keys.sorted(), id: \.self) { letter in
-                    Text("⌃⌥" + letter).tag(letter).disabled(other == letter || letter == prefs.calendarKey)
-                }
-            }.frame(width: 128).labelsHidden()
-        }
-    }
-
     private func note(_ text: String) -> some View {
         Text(text).font(.system(size: 12)).foregroundStyle(palette.subtle)
             .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func section<Content: View>(_ name: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(name).font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.subtle)
-            VStack(alignment: .leading, spacing: 9) { content() }
-                .padding(.horizontal, 13).padding(.vertical, 11)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(palette.wash, in: RoundedRectangle(cornerRadius: 12))
-        }
     }
 }

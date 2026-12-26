@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import SwiftUI
 
 @main @MainActor
@@ -98,8 +99,13 @@ struct CalendarTests {
         model.setOverride(.rest, for: work.date)
         model.options.mondayFirst = false
         model.options.secondary = "America/Los_Angeles"
+        let vault = CalendarVault(file: temp.appendingPathComponent("sample-links"), testingKey: SymmetricKey(size: .bits256))
+        let hub = CalendarHub(vault: vault, http: CalendarHTTP { _ in
+            fatalError("Rendering settings must not contact a provider")
+        })
         let restored = try ClockModel(resources: resources, defaults: defaults, cache: temp, now: cny,
-                                      quotaClient: SampleQuota.client)
+                                      quotaClient: SampleQuota.client, hub: hub)
+        settingsNavigation(restored)
         check(restored.mark(for: work)?.kind == .rest && restored.grid.first?.date.weekday == 0 &&
               restored.reading.second?.title == "洛杉矶", "persistence")
         check(restored.options.menu.mode == .dayIcon, "restore menu style")
@@ -137,6 +143,32 @@ struct CalendarTests {
         print("PASS — \(checks) checks")
     }
 
+    static func settingsNavigation(_ model: ClockModel) {
+        typealias Page = ClockModel.SettingsPage
+        check(Page.tabs == [.menu, .desktop, .agenda, .general], "four primary settings sections")
+        model.showSettings()
+        check(model.settingsPage == .menu && model.settingsParent == nil, "default preview")
+        for (parent, details) in [(Page.desktop, [Page.cards, .companion, .quota]), (.agenda, [.ics, .dav, .feishu, .mcp])] {
+            for detail in details {
+                model.showSettings(detail)
+                check(model.settingsParent == parent, "direct settings destination \(detail)")
+                model.backFromSettings()
+                check(model.screen == .settings && model.settingsPage == parent, "back to \(parent)")
+                model.backFromSettings()
+                check(model.screen == .calendar, "back to calendar from \(parent)")
+            }
+        }
+        model.showSettings(.agenda)
+        model.connections.editing = "sample"
+        model.backFromSettings()
+        check(model.connections.editing == nil && model.settingsPage == .agenda && model.screen == .settings,
+              "cancel editing without leaving agenda settings")
+        model.connections.editing = "sample"
+        model.showToday()
+        check(model.connections.editing == nil && !model.updateBlocked, "leaving settings releases sync and updates")
+        check(!model.companion.quota.hasScanned && !model.companion.options.enabled, "navigation does not opt into desktop features")
+    }
+
     static func images(model: ClockModel, directory: URL, now: Date) throws {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
@@ -153,7 +185,10 @@ struct CalendarTests {
         menu.presentSettings()
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
         check(menu.popover.isShown && model.screen == .settings, "open settings from menu")
+        model.showSettings(.agenda)
+        model.connections.editing = "sample"
         menu.popover.performClose(nil)
+        check(model.screen == .calendar && model.connections.editing == nil, "closing popover releases connection editor")
         try releaseImages(menu:menu,directory:directory)
         try menuImages(menu, directory: directory, now: now)
         try model.save(["2027-02-06|09:30 给家里拜年", "2027-02-06|18:00 家庭聚餐", "农历 01-02|回娘家",
@@ -175,9 +210,11 @@ struct CalendarTests {
             ("long-menu", .light, .settings), ("missing-year", .dark, .calendar),
             ("test-notice", .dark, .settings),
             ("settings-desktop", .light, .settings), ("settings-agenda", .light, .settings), ("settings-general", .dark, .settings),
-            ("settings-companion", .light, .settings), ("settings-quota", .dark, .settings),
+            ("settings-cards", .light, .settings), ("settings-companion", .light, .settings), ("settings-quota", .dark, .settings),
             ("backup", .light, .backup), ("settings-connect", .light, .settings), ("settings-mcp", .dark, .settings),
             ("settings-dav", .light, .settings), ("settings-feishu", .light, .settings),
+            ("settings-desktop-active", .dark, .settings), ("settings-general-light", .light, .settings),
+            ("settings-sync", .light, .settings), ("settings-repair", .dark, .settings), ("settings-edit", .light, .settings),
             ("almanac", .light, .almanac), ("almanac-dark", .dark, .almanac),
             ("almanac-boundary", .light, .almanac), ("weeks", .light, .calendar),
             ("continuous", .dark, .calendar), ("months", .dark, .months), ("agenda", .light, .agenda),
@@ -231,13 +268,42 @@ struct CalendarTests {
             if name == "import" {
                 model.draft.text = "2027-02-06|09:30 给家里拜年\n分钟 15 工作日 2027-02-14|09:30 站会\n农历 08-15|中秋团聚"
             }
+            if name == "settings-desktop-active" {
+                model.widgets.today.enabled = true
+                model.companion.options.enabled = true
+            } else if name == "settings-general-light" {
+                model.widgets.today.enabled = false
+                model.companion.options.enabled = false
+            }
+            if name == "settings-sync" {
+                var calendar = CalendarLink(.ics, name: "课程表", endpoint: "https://example.invalid/feed")
+                calendar.lastSuccess = Date()
+                calendar.sourceZone = model.agendaCalendar.zone.identifier
+                calendar.paused = true
+                model.connections.configure(calendar)
+                var link = CalendarLink(.feishu, name: "刻豆 · 日程", endpoint: "sample", color: 1)
+                link.writable = true
+                link.zone = calendar.sourceZone
+                link.sourceZone = calendar.sourceZone
+                link.lastSuccess = Date()
+                model.connections.configure(link)
+                check(!model.connections.needsAttention && model.connections.displayedLinks.first?.kind == .ics,
+                      "healthy calendars stay in stored order")
+            } else if name == "settings-repair" {
+                var link = model.connections.links.last!
+                link.needsShare = true
+                model.connections.configure(link)
+                check(model.connections.needsAttention && model.connections.displayedLinks.first?.kind == .feishu &&
+                      model.connections.links.first?.kind == .ics, "Feishu issue on top without reordering storage")
+            }
             if screen == .settings {
-                let tabs: [String: ClockModel.SettingsTab] = ["settings-desktop": .desktop, "settings-agenda": .agenda,
+                let tabs: [String: ClockModel.SettingsPage] = ["settings-desktop": .desktop, "settings-agenda": .agenda,
                     "settings-general": .general, "settings-companion": .companion, "settings-quota": .quota,
-                    "settings-connect": .connect, "settings-mcp": .connect, "settings-dav": .connect, "settings-feishu": .connect]
-                model.connections.section = name == "settings-mcp" ? .mcp : name == "settings-dav" ? .dav :
-                    name == "settings-feishu" ? .feishu : .ics
+                    "settings-cards": .cards, "settings-connect": .ics, "settings-mcp": .mcp, "settings-dav": .dav,
+                    "settings-feishu": .feishu, "settings-general-light": .general, "settings-desktop-active": .desktop,
+                    "settings-sync": .agenda, "settings-repair": .agenda, "settings-edit": .agenda]
                 model.showSettings(name == "test-notice" ? .agenda : (tabs[name] ?? .menu))
+                if name == "settings-edit" { model.connections.editing = model.connections.links.last?.id }
             } else {
                 model.screen = screen
             }
