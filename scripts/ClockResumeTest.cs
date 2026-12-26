@@ -56,6 +56,7 @@ internal static class ClockResumeTest
             if (args.Length > 1 && args[1] == "--widget-menu") { CheckWidgetMenu(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--resize") { CheckWidgetResizing(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--about") { CheckAboutPage(app, data); return 0; }
+            if (args.Length > 1 && args[1] == "--widget-settings") { CheckWidgetSettingsPage(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--owned-modal") { CheckOwnedModal(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--toolbar") { CheckToolbar(app, data); return 0; }
             Check(app);
@@ -67,6 +68,7 @@ internal static class ClockResumeTest
             CheckWidgetActions(app, data);
             CheckToolbar(app, data);
             CheckAboutPage(app, data);
+            CheckWidgetSettingsPage(app, data);
             CheckWidgetResizing(app, data);
             CheckWidgetMenu(app, data);
             CheckAgendaActions(app, data);
@@ -418,6 +420,57 @@ internal static class ClockResumeTest
             }
         }
         Console.WriteLine("PASS About page: collapsed until asked, no check on open, retry, changelog, manual download, confirmation, editor and restart guards, automatic choice in both themes.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckWidgetSettingsPage(Assembly app, string data)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        string settings = Path.Combine(data, "settings.ini");
+        File.WriteAllText(settings, "HotkeyEnabled=False\nAutoFetchHolidays=False\nWidgetToday=False\nWidgetCountdown=False\nWidgetMonth=False\nThemeMode=1\n");
+        var type = app.GetType("ChinaClock.ClockForm", true);
+        using (var clock = (Form)Activator.CreateInstance(type, false, 7, false, false, false, false, false, false, false))
+        {
+            clock.Show();
+            Application.DoEvents();
+            var form = (Form)type.GetField("_settings", fields).GetValue(clock);
+            Type t = form.GetType();
+            var content = (Panel)t.GetField("_content", fields).GetValue(form);
+            var enabled = (CheckBox[])t.GetField("_widgetChecks", fields).GetValue(form);
+            var calendar = (ComboBox)t.GetField("_calendarView", fields).GetValue(form);
+            var target = (ComboBox)t.GetField("_widgetTarget", fields).GetValue(form);
+            var pass = (CheckBox)t.GetField("_widgetPass", fields).GetValue(form);
+            var titles = (CheckBox)t.GetField("_showTitles", fields).GetValue(form);
+            var reset = (Control)t.GetField("_widgetReset", fields).GetValue(form);
+            float scale = (float)t.GetField("_s", fields).GetValue(form);
+            Func<int, int> px = delegate(int v) { return (int)Math.Round(v * scale); };
+            // Every widget off: no widget-specific rows, general settings greyed out, and the page fits without scrolling.
+            if (calendar.Visible || target.Visible || !pass.Visible || pass.Enabled || titles.Enabled || reset.Enabled ||
+                content.DisplayRectangle.Height > content.ClientSize.Height || content.VerticalScroll.Visible)
+                throw new Exception("With every widget off, widget rows are shown or general settings stay usable.");
+            int closedTop = reset.Top;
+            // Turning a widget on reveals only its own indented rows under its switch and moves the rest down.
+            enabled[2].Checked = true;
+            Application.DoEvents();
+            Label view = null;
+            foreach (Control c in content.Controls) if (c.Text == "视图" && c.Visible) view = c as Label;
+            if (!calendar.Visible || target.Visible || !pass.Enabled || !reset.Enabled || !titles.Enabled || view == null ||
+                view.Left != px(28) + px(18) || calendar.Top <= enabled[2].Top + px(40) || reset.Top - closedTop != px(116) ||
+                !File.ReadAllText(settings).Contains("WidgetMonth=True"))
+                throw new Exception("Enabling a widget did not show just its own rows under its switch.");
+            enabled[2].Checked = false;
+            enabled[1].Checked = true;
+            Application.DoEvents();
+            if (calendar.Visible || !target.Visible || reset.Top - closedTop != px(174))
+                throw new Exception("Switching widgets did not swap their rows.");
+            enabled[1].Checked = false;
+            Application.DoEvents();
+            if (target.Visible || reset.Top != closedTop || content.DisplayRectangle.Height > content.ClientSize.Height)
+                throw new Exception("Turning the last widget off did not restore the compact page.");
+            Snapshot(form, "widget-settings-compact");
+            clock.Close();
+        }
+        Console.WriteLine("PASS Widget settings: compact with every widget off, each widget reveals only its own rows.");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
