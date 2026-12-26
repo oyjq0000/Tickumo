@@ -339,6 +339,8 @@ namespace ChinaClock
             tail.Location = new Point(0, _rowY);
             tail.BackColor = P.Back;
             _content.Controls.Add(tail);
+            // 「关于与更新」的结果区展开或收起时，要连同尾部留白一起移动下方的行。
+            if (_page == AboutPage) FinishAboutLayout();
             _content.Select(); // 滚轮消息发给焦点控件：把焦点交给内容面板，切页后滚轮即可直接滚动
             }
             finally { _building = false; }

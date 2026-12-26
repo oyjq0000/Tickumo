@@ -320,22 +320,28 @@ internal static class ClockResumeTest
                 var installing = service.GetField("Installing", f);
                 var status = service.GetField("Status", f);
                 var content = (Panel)t.GetField("_content", f).GetValue(form);
+                var versionLabel = (Label)t.GetField("_aboutVersion", f).GetValue(form);
                 var heading = (Label)t.GetField("_aboutHeading", f).GetValue(form);
                 var notes = (Label)t.GetField("_aboutNotes", f).GetValue(form);
+                var log = (Panel)t.GetField("_aboutScroll", f).GetValue(form);
                 var check = (Control)t.GetField("_aboutCheck", f).GetValue(form);
                 var primary = (Control)t.GetField("_aboutPrimary", f).GetValue(form);
                 var later = (Control)t.GetField("_aboutLater", f).GetValue(form);
                 var skip = (Control)t.GetField("_aboutSkip", f).GetValue(form);
                 var auto = (CheckBox)t.GetField("_cbAutoUpdate", f).GetValue(form);
-                if ((bool)checking.GetValue(updates) || auto.Checked || heading.Text != "尚未检查更新" ||
-                    !notes.Text.Contains("检查更新") || check.Text != "检查更新" || !check.Enabled ||
-                    primary.Visible || later.Visible || skip.Visible)
-                    throw new Exception("Opening the page started a check or offered an action: " + heading.Text);
+                float scale = (float)t.GetField("_s", f).GetValue(form);
+                int blockTop = (int)t.GetField("_aboutBlockTop", f).GetValue(form);
+                Func<int, int> px = delegate(int v) { return (int)Math.Round(v * scale); };
+                // The result block stays collapsed until the user asks, so the rows below follow the version row.
+                if ((bool)checking.GetValue(updates) || auto.Checked || heading.Visible || log.Visible ||
+                    !versionLabel.Text.Contains("尚未检查更新") || check.Text != "检查更新" || !check.Enabled ||
+                    primary.Visible || later.Visible || skip.Visible || auto.Top >= blockTop + px(58))
+                    throw new Exception("Opening the page started a check, showed the result block or offered an action: " + heading.Text);
                 // Simulate an in-flight request. The regular desktop suite stays offline.
                 checking.SetValue(updates, true);
                 refresh();
-                if (heading.Text != "正在检查更新…" || check.Enabled || primary.Visible)
-                    throw new Exception("Update action available before release lookup completed.");
+                if (heading.Text != "正在检查更新…" || check.Enabled || primary.Visible || !log.Visible || auto.Top < log.Bottom)
+                    throw new Exception("The result block did not expand on request, or an update action was available early.");
                 string diag = (string)t.GetMethod("Diagnostics", f).Invoke(form, null);
                 if (!diag.Contains(FileVersionInfo.GetVersionInfo(app.Location).ProductVersion) ||
                     diag.Contains(data) || diag.Contains(Environment.UserName + "\\"))
@@ -348,14 +354,17 @@ internal static class ClockResumeTest
                 status.SetValue(updates, null);
                 latest.SetValue(updates, Activator.CreateInstance(releaseType, f, null, new object[] { "v0.1", null, "" }, null));
                 refresh();
-                if (check.Text != "重新检查" || !notes.Text.Contains("暂无") || primary.Visible || heading.Text.Contains("v0.1"))
-                    throw new Exception("Downgrade or missing log.");
+                if (check.Text != "重新检查" || !notes.Text.Contains("暂无") || primary.Visible || heading.Text.Contains("v0.1") ||
+                    log.Height >= px(112) || log.VerticalScroll.Visible)
+                    throw new Exception("Downgrade, missing log or an empty frame around a one-line log.");
                 latest.SetValue(updates, Activator.CreateInstance(releaseType, f, null,
                     new object[] { newer, null, "手动升级。" }, null));
                 refresh();
                 if (heading.Text != "发现新版本 " + newer || primary.Text != "手动下载" ||
-                    !primary.Visible || !later.Visible || !skip.Visible)
-                    throw new Exception("Offered an unverified update.");
+                    !primary.Visible || !later.Visible || !skip.Visible ||
+                    (bool)primary.GetType().GetField("Primary", f).GetValue(primary) ||
+                    (Color)primary.GetType().GetField("TextC", f).GetValue(primary) == Color.White)
+                    throw new Exception("Offered an unverified update or hid the manual download button.");
                 string sample = "•  精简月历底栏，常用操作更容易找到。\r\n\r\n" +
                     "•  调整桌面组件的圆角和边框，让卡片与壁纸自然过渡。\r\n\r\n" +
                     "•  修复自定义工具栏偶尔被月历遮挡的问题。";
@@ -365,8 +374,16 @@ internal static class ClockResumeTest
                 refresh();
                 Snapshot(form, "update" + suffix);
                 if (heading.Text != "发现新版本 " + newer || primary.Text != "确认更新" || !primary.Visible || !primary.Enabled ||
+                    !(bool)primary.GetType().GetField("Primary", f).GetValue(primary) ||
+                    (Color)primary.GetType().GetField("TextC", f).GetValue(primary) != Color.White ||
                     notes.UseMnemonic || !notes.Text.Contains("圆角") || (bool)installing.GetValue(updates) || (bool)editing.Invoke(null, null))
                     throw new Exception("Missing release details or confirmation.");
+                // A long log scrolls inside the capped box instead of stretching the page.
+                latest.SetValue(updates, Activator.CreateInstance(releaseType, f, null,
+                    new object[] { newer, new string('a', 64), sample + "\r\n\r\n" + sample + "\r\n\r\n" + sample }, null));
+                refresh();
+                if (log.Height != px(112) || !log.VerticalScroll.Visible)
+                    throw new Exception("Long changelog is not scrolled inside the log box.");
                 foreach (Control c in content.Controls)
                     if (c.Left < 0 || c.Right > content.ClientSize.Width)
                         throw new Exception("Page overflow: " + c.Text);
@@ -400,7 +417,7 @@ internal static class ClockResumeTest
                 clock.Close();
             }
         }
-        Console.WriteLine("PASS About page: no check on open, retry, changelog, manual download, confirmation, editor and restart guards, automatic choice in both themes.");
+        Console.WriteLine("PASS About page: collapsed until asked, no check on open, retry, changelog, manual download, confirmation, editor and restart guards, automatic choice in both themes.");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
