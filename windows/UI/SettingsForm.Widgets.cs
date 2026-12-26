@@ -63,7 +63,7 @@ namespace ChinaClock
             for (int i = 0; i < titles.Length; i++)
             {
                 var kind = (WidgetKind)i;
-                var adjust = _widgetAdjust[i] = NewButton("调整…", Scale(84), false);
+                var adjust = _widgetAdjust[i] = NewButton("调整", Scale(64), false);
                 adjust.AccessibleName = "调整" + titles[i];
                 adjust.Click += delegate
                 {
@@ -73,12 +73,14 @@ namespace ChinaClock
                         if (dialog.ShowDialog(this) == DialogResult.OK && _clock != null) _clock.SyncWidgets();
                     }
                 };
+                // 勾选框带上“在桌面显示”几个字，才看得出它是显示开关。
                 var cb = _widgetChecks[i] = NewCheck(w.Enabled[i]);
-                cb.AccessibleName = titles[i];
+                cb.Text = "在桌面显示";
+                cb.AccessibleName = "在桌面显示" + titles[i];
                 var row = new Panel { Height = Scale(32), BackColor = P.Back };
                 row.Controls.Add(adjust);
                 row.Controls.Add(cb);
-                row.Width = PlaceIn(row, cb, PlaceIn(row, adjust, 0) + Scale(16));
+                row.Width = PlaceIn(row, adjust, PlaceIn(row, cb, 0) + Scale(18));
                 AddRow(titles[i], notes[i], row, false);
             }
 

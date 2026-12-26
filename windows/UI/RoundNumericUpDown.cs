@@ -25,7 +25,8 @@ namespace ChinaClock
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle bounds = new Rectangle(0, 0, Width - 1, Height - 1);
-            int radius = Math.Max(4, (int)Math.Round(6 * DeviceDpi / 96f));
+            // 同 RoundComboBox：DeviceDpi 在这里是 96，圆角要按屏幕的实际 DPI 画。
+            int radius = Math.Max(4, (int)Math.Round(6 * g.DpiX / 96f));
             using (GraphicsPath path = UiDraw.RoundedPath(bounds, radius))
             {
                 using (Region outside = new Region(ClientRectangle))
