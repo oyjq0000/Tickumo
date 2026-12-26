@@ -30,7 +30,9 @@ namespace ChinaClock
         public static int CalendarFontSize = 0;      // 100% 起，每档增加 10%
         public static bool ShowLocalClock = true;    // 本机时间行（F2）：本机时区≠主时区时显示（一致自动隐藏）
         public static int ThemeMode = 0;             // 0=跟随系统 1=浅色 2=深色（C1）
-        public static string Accent = "#4472C4";     // 强调色（C3）
+        internal const string DefaultAccent = "#FF6B28"; // 品牌亮橙（docs/brand）
+        private const string LegacyAccent = "#4472C4";   // v1.14.2 及更早版本的默认蓝
+        public static string Accent = DefaultAccent;     // 强调色（C3）
         public static bool AutoFetchHolidays = true; // B1：每日自动更新假日数据
         public static string HolidaysFetchedAt = "";
         public static int ClickActionLeft = 0;       // 时钟左键单击：0=日历面板 1=设置 2=新建日程 3=无 4=通知中心
@@ -223,13 +225,14 @@ namespace ChinaClock
             ResetFeishu();
             CalendarSyncPausedAfterRestore = false;
             var calDav = new Dictionary<string, string>(StringComparer.Ordinal);
-            string toolbarVersion = null;
+            string toolbarVersion = null, accentDefault = null;
             foreach (string raw in lines)
             {
                 int i = raw.IndexOf('=');
                 if (i <= 0) continue;
                 string key = raw.Substring(0, i).Trim(), value = raw.Substring(i + 1).Trim();
                 if (key == "ToolbarOrderVersion") toolbarVersion = value;
+                else if (key == "AccentDefaultVersion") accentDefault = value;
                 else if (key.StartsWith("CalDav", StringComparison.Ordinal)) calDav[key] = value;
                 else ApplyLine(key, value);
             }
@@ -237,6 +240,9 @@ namespace ChinaClock
             if ((toolbarVersion == null && ToolbarOrder == CalendarToolbar.LegacyDefault) ||
                 (toolbarVersion == "2" && ToolbarOrder == CalendarToolbar.PreviousDefault))
                 ToolbarOrder = CalendarToolbar.Default;
+            // 旧默认蓝一次性换成橙色默认；之后仍可在色板里选回蓝色。
+            if (accentDefault == null && string.Equals(Accent, LegacyAccent, StringComparison.OrdinalIgnoreCase))
+                Accent = DefaultAccent;
             CalDavProfile loaded = CalDavProfile.Load(calDav);
             if (!CalDav.SameAs(loaded)) CalDav = loaded;
             if (FeishuAppId != oldAppId || FeishuSecretEnc != oldSecret) FeishuApi.InvalidateToken();
@@ -423,6 +429,7 @@ namespace ChinaClock
                 lines.Add("ShowLocalClock=" + ShowLocalClock);
                 lines.Add("ThemeMode=" + ThemeMode);
                 lines.Add("Accent=" + Accent);
+                lines.Add("AccentDefaultVersion=2");
                 lines.Add("AutoFetchHolidays=" + AutoFetchHolidays);
                 lines.Add("HolidaysFetchedAt=" + HolidaysFetchedAt);
                 lines.Add("ClickActionLeft=" + ClickActionLeft);
@@ -507,7 +514,7 @@ namespace ChinaClock
             CalendarFontSize = 0;
             ShowLocalClock = true;
             ThemeMode = 0;
-            Accent = "#4472C4";
+            Accent = DefaultAccent;
             AutoFetchHolidays = true;
             HolidaysFetchedAt = "";
             ClickActionLeft = 0;

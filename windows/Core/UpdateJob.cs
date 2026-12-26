@@ -367,7 +367,7 @@ namespace ChinaClock
                 job.Discard();
                 try { using (Start(main, "--settings:8")) { } }
                 catch (Exception) { }
-                MessageBox.Show("更新未完成，旧版程序已保留。请在更新弹窗的「更多」中打开发布页手动下载。", Brand.DisplayName);
+                MessageBox.Show("更新未完成，旧版程序已保留。请在设置的「关于与更新」页打开发布页手动下载。", Brand.DisplayName);
             }
         }
     }

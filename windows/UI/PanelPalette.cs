@@ -95,7 +95,7 @@ namespace ChinaClock
         private static Color ParseAccent()
         {
             try { return ColorTranslator.FromHtml(Settings.Accent); }
-            catch { return Color.FromArgb(68, 114, 196); }
+            catch { return ColorTranslator.FromHtml(Settings.DefaultAccent); }
         }
 
         public static Color Blend(Color a, Color b, float t)

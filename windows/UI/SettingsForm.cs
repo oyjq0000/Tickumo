@@ -27,7 +27,7 @@ namespace ChinaClock
         private readonly List<Font> _fonts = new List<Font>(); // 统一在窗体关闭时释放
 
         private Panel _nav, _content;
-        private int _page;                 // 0 外观 1 时钟 2 提醒与交互 3 假日与日程 4 桌面伙伴 5 订阅额度 6 数据与备份 7 桌面组件
+        private int _page;                 // 0 外观 1 时钟 2 提醒与交互 3 假日与日程 4 桌面伙伴 5 订阅额度 6 数据与备份 7 桌面组件 8 关于与更新
         private int _navHot = -1;
         private bool _closeHot;
         private Rectangle _closeRect;
@@ -66,7 +66,7 @@ namespace ChinaClock
         private Button[] _swatchBtns;   // 强调色色板（选中态标 ✓）
         private string[] _swatchHtml;
 
-        private static readonly string[] NavItems = { "外观", "时钟", "提醒与交互", "假日与日程", "桌面伙伴", "订阅额度", "数据与备份", "桌面组件" };
+        private static readonly string[] NavItems = { "外观", "时钟", "提醒与交互", "假日与日程", "桌面伙伴", "订阅额度", "数据与备份", "桌面组件", "关于与更新" };
 
         // 时钟点击动作文案（下标即动作枚举：0=面板 1=设置 2=新建日程 3=无 4=通知中心）
         private static readonly string[] ClickActions = { "打开日历面板", "打开设置", "新建日程", "无操作", "Windows 通知中心" };
@@ -212,14 +212,14 @@ namespace ChinaClock
 
             // 右侧内容区由 BuildPage() 按当前页整块创建（每次切页重建，无滚动残留）
 
-            AddUpdateButton(startPage);
+            AddVersionLabel();
             _calendarFontCommit.Tick += delegate { CommitCalendarFont(); };
             Deactivate += delegate { CloseCalendarPreview(); };
             ResizeEnd += delegate { if (_calendarPreview != null) ShowCalendarPreview(); };
             Disposed += delegate
             {
                 CloseCalendarPreview();
-                _updates.Changed -= RefreshUpdateButton;
+                _updates.Changed -= UpdatesChanged;
                 _calendarFontCommit.Dispose();
                 if (_quotaStatusTimer != null) { _quotaStatusTimer.Stop(); _quotaStatusTimer.Dispose(); }
             };
@@ -278,6 +278,13 @@ namespace ChinaClock
                 }
                 TextRenderer.DrawText(g, NavItems[i], _fNav, r, i == _page ? P.Accent : P.Text,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                // 有尚未处理的新版本时，在「关于与更新」右侧点一个强调色圆点。
+                if (i == AboutPage && _updates != null && _updates.State.Notify(DateTime.UtcNow.Ticks))
+                {
+                    int size = Scale(6);
+                    using (SolidBrush dot = new SolidBrush(P.Accent))
+                        g.FillEllipse(dot, new Rectangle(r.Right - Scale(14), r.Top + (r.Height - size) / 2, size, size));
+                }
             }
         }
 
@@ -324,6 +331,7 @@ namespace ChinaClock
                 case 5: BuildQuota(); break;
                 case 6: BuildData(); break;
                 case 7: BuildWidgets(); break;
+                case AboutPage: BuildAbout(); break;
             }
             // 尾部 8px 留白加窗体底部的 10px 圆角，保持原有的滚动余量。
             Label tail = new Label();
@@ -621,7 +629,7 @@ namespace ChinaClock
             Panel pn = new Panel();
             pn.BackColor = P.Back;
             pn.Size = new Size(Scale(318), Scale(30));
-            string[] swatches = { "#4472C4", "#C94F4F", "#2E8B57", "#D97941", "#7A5FB5", "#0F8A8A" };
+            string[] swatches = { Settings.DefaultAccent, "#4472C4", "#C94F4F", "#2E8B57", "#7A5FB5", "#0F8A8A" };
             _swatchHtml = swatches;
             _swatchBtns = new Button[swatches.Length];
             for (int i = 0; i < swatches.Length; i++)
@@ -1395,6 +1403,8 @@ namespace ChinaClock
                 case 7:
                     ApplyWidgets();
                     return;
+                case AboutPage:
+                    return; // 自动检查更新写的是 updates.json，见 SetAutoUpdate
                 case 6:
                     ClockForm.SetAutoStart(_cbAutoStart.Checked);
                     break;

@@ -55,7 +55,7 @@ internal static class ClockResumeTest
             if (args.Length > 1 && args[1] == "--widgets") { CheckWidgetActions(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--widget-menu") { CheckWidgetMenu(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--resize") { CheckWidgetResizing(app, data); return 0; }
-            if (args.Length > 1 && args[1] == "--about") { CheckUpdateDialog(app, data); return 0; }
+            if (args.Length > 1 && args[1] == "--about") { CheckAboutPage(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--owned-modal") { CheckOwnedModal(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--toolbar") { CheckToolbar(app, data); return 0; }
             Check(app);
@@ -66,7 +66,7 @@ internal static class ClockResumeTest
             CheckDesktopWidgets(app, data);
             CheckWidgetActions(app, data);
             CheckToolbar(app, data);
-            CheckUpdateDialog(app, data);
+            CheckAboutPage(app, data);
             CheckWidgetResizing(app, data);
             CheckWidgetMenu(app, data);
             CheckAgendaActions(app, data);
@@ -282,28 +282,31 @@ internal static class ClockResumeTest
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void CheckUpdateDialog(Assembly app, string data)
+    private static void CheckAboutPage(Assembly app, string data)
     {
         const BindingFlags f = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
         var clockType = app.GetType("ChinaClock.ClockForm", true);
         var releaseType = app.GetType("ChinaClock.AppRelease", true);
-        var dialogType = app.GetType("ChinaClock.UpdateDialog", true);
         var version = app.GetName().Version;
         string newer = "v" + version.Major + "." + (version.Minor + 1);
+        string preferences = Path.Combine(data, "updates.json");
         foreach (int theme in new[] { 1, 2 })
         {
             File.WriteAllText(Path.Combine(data, "settings.ini"),
                 "AutoFetchHolidays=False\nHotkeyEnabled=False\nAccent=#D97941\nThemeMode=" + theme + "\n");
-            using (var clock = (Form)Activator.CreateInstance(clockType, false, 0, false, false, false, false, false, false, false))
+            File.Delete(preferences);
+            // --settings:8 opens the about page directly; opening it must not start a release lookup.
+            using (var clock = (Form)Activator.CreateInstance(clockType, false, 8, false, false, false, false, false, false, false))
             {
                 clock.Show();
                 Application.DoEvents();
                 var form = (Form)clockType.GetField("_settings", f).GetValue(clock);
                 var t = form.GetType();
-                var button = (Control)t.GetField("_checkUpdates", f).GetValue(form);
-                Rectangle widgets = (Rectangle)t.GetMethod("NavRect", f).Invoke(form, new object[] { 7 });
-                if (button.Top <= widgets.Bottom || !button.Visible || !button.Parent.ClientRectangle.Contains(button.Bounds))
-                    throw new Exception("Update button is unreachable.");
+                var nav = (Panel)t.GetField("_nav", f).GetValue(form);
+                Rectangle last = (Rectangle)t.GetMethod("NavRect", f).Invoke(form, new object[] { 8 });
+                if ((int)t.GetField("_page", f).GetValue(form) != 8 || nav.Controls.Count != 1 || !(nav.Controls[0] is Label) ||
+                    nav.Controls[0].Top < last.Bottom || !nav.ClientRectangle.Contains(nav.Controls[0].Bounds))
+                    throw new Exception("The navigation bottom is not just the version label below nine pages.");
                 string suffix = theme == 1 ? "-light" : "-dark";
                 Snapshot(form, "settings" + suffix);
                 var updates = t.GetField("_updates", f).GetValue(form);
@@ -311,96 +314,93 @@ internal static class ClockResumeTest
                 var state = service.GetField("State", f).GetValue(updates);
                 var editing = service.GetMethod("Editing", BindingFlags.Static | BindingFlags.NonPublic);
                 var click = typeof(Control).GetMethod("OnClick", f);
-                Action refresh = delegate { service.GetMethod("Refresh", f).Invoke(updates, null); };
+                Action refresh = delegate { service.GetMethod("Refresh", f).Invoke(updates, null); Application.DoEvents(); };
                 var checking = service.GetField("Checking", f);
                 var latest = service.GetField("Latest", f);
                 var installing = service.GetField("Installing", f);
-                for (int round = 0; round < 2; round++)
+                var status = service.GetField("Status", f);
+                var content = (Panel)t.GetField("_content", f).GetValue(form);
+                var heading = (Label)t.GetField("_aboutHeading", f).GetValue(form);
+                var notes = (Label)t.GetField("_aboutNotes", f).GetValue(form);
+                var check = (Control)t.GetField("_aboutCheck", f).GetValue(form);
+                var primary = (Control)t.GetField("_aboutPrimary", f).GetValue(form);
+                var later = (Control)t.GetField("_aboutLater", f).GetValue(form);
+                var skip = (Control)t.GetField("_aboutSkip", f).GetValue(form);
+                var auto = (CheckBox)t.GetField("_cbAutoUpdate", f).GetValue(form);
+                if ((bool)checking.GetValue(updates) || auto.Checked || heading.Text != "尚未检查更新" ||
+                    !notes.Text.Contains("检查更新") || check.Text != "检查更新" || !check.Enabled ||
+                    primary.Visible || later.Visible || skip.Visible)
+                    throw new Exception("Opening the page started a check or offered an action: " + heading.Text);
+                // Simulate an in-flight request. The regular desktop suite stays offline.
+                checking.SetValue(updates, true);
+                refresh();
+                if (heading.Text != "正在检查更新…" || check.Enabled || primary.Visible)
+                    throw new Exception("Update action available before release lookup completed.");
+                string diag = (string)t.GetMethod("Diagnostics", f).Invoke(form, null);
+                if (!diag.Contains(FileVersionInfo.GetVersionInfo(app.Location).ProductVersion) ||
+                    diag.Contains(data) || diag.Contains(Environment.UserName + "\\"))
+                    throw new Exception("Incorrect or private diagnostics.");
+                checking.SetValue(updates, false);
+                status.SetValue(updates, "连接失败，请检查网络或手动下载");
+                refresh();
+                if (heading.Text != "暂时无法检查更新" || check.Text != "重新检查" || !check.Enabled || !notes.Text.Contains("连接失败"))
+                    throw new Exception("No retry.");
+                status.SetValue(updates, null);
+                latest.SetValue(updates, Activator.CreateInstance(releaseType, f, null, new object[] { "v0.1", null, "" }, null));
+                refresh();
+                if (check.Text != "重新检查" || !notes.Text.Contains("暂无") || primary.Visible || heading.Text.Contains("v0.1"))
+                    throw new Exception("Downgrade or missing log.");
+                latest.SetValue(updates, Activator.CreateInstance(releaseType, f, null,
+                    new object[] { newer, null, "手动升级。" }, null));
+                refresh();
+                if (heading.Text != "发现新版本 " + newer || primary.Text != "手动下载" ||
+                    !primary.Visible || !later.Visible || !skip.Visible)
+                    throw new Exception("Offered an unverified update.");
+                string sample = "•  精简月历底栏，常用操作更容易找到。\r\n\r\n" +
+                    "•  调整桌面组件的圆角和边框，让卡片与壁纸自然过渡。\r\n\r\n" +
+                    "•  修复自定义工具栏偶尔被月历遮挡的问题。";
+                latest.SetValue(updates, Activator.CreateInstance(releaseType, f, null,
+                    new object[] { newer, new string('a', 64), sample }, null));
+                state.GetType().GetField("Known", f).SetValue(state, newer);
+                refresh();
+                Snapshot(form, "update" + suffix);
+                if (heading.Text != "发现新版本 " + newer || primary.Text != "确认更新" || !primary.Visible || !primary.Enabled ||
+                    notes.UseMnemonic || !notes.Text.Contains("圆角") || (bool)installing.GetValue(updates) || (bool)editing.Invoke(null, null))
+                    throw new Exception("Missing release details or confirmation.");
+                foreach (Control c in content.Controls)
+                    if (c.Left < 0 || c.Right > content.ClientSize.Width)
+                        throw new Exception("Page overflow: " + c.Text);
+                using (var editor = new Form())
                 {
-                    // Simulate an in-flight request. The regular desktop suite stays offline.
-                    checking.SetValue(updates, true);
-                    Exception failure = null;
-                    Form dialog = null;
-                    using (var timer = new System.Windows.Forms.Timer { Interval = 70 })
-                    {
-                        timer.Tick += delegate {
-                            timer.Stop();
-                            try
-                            {
-                                foreach (Form open in Application.OpenForms)
-                                    if (open.GetType() == dialogType) dialog = open;
-                                if (dialog == null || dialog.Owner != form || !dialog.Modal)
-                                    throw new Exception("Update dialog missing or not owned by settings.");
-                                var action = (Control)dialogType.GetField("_action", f).GetValue(dialog);
-                                var notes = (Label)dialogType.GetField("_notes", f).GetValue(dialog);
-                                if (action.Visible || (bool)installing.GetValue(updates))
-                                    throw new Exception("Update action available before release lookup completed.");
-                                if (round == 1) return;
-                                string diag = (string)dialogType.GetMethod("Diagnostics", f).Invoke(dialog, null);
-                                if (!diag.Contains(FileVersionInfo.GetVersionInfo(app.Location).ProductVersion) ||
-                                    diag.Contains(data) || diag.Contains(Environment.UserName + "\\"))
-                                    throw new Exception("Incorrect or private diagnostics.");
-                                checking.SetValue(updates, false);
-                                service.GetField("Status", f).SetValue(updates, "连接失败，请检查网络或手动下载");
-                                refresh();
-                                if (action.Text != "重新检查" || !notes.Text.Contains("连接失败")) throw new Exception("No retry.");
-                                service.GetField("Status", f).SetValue(updates, null);
-                                latest.SetValue(updates, Activator.CreateInstance(releaseType, f, null,
-                                    new object[] { "v0.1", null, "" }, null));
-                                refresh();
-                                if (action.Text != "关闭" || !notes.Text.Contains("暂无")) throw new Exception("Downgrade or missing log.");
-                                latest.SetValue(updates, Activator.CreateInstance(releaseType, f, null,
-                                    new object[] { newer, null, "手动升级。" }, null));
-                                refresh();
-                                if (action.Text != "手动下载") throw new Exception("Offered an unverified update.");
-                                string sample = "•  精简月历底栏，常用操作更容易找到。\r\n\r\n" +
-                                    "•  调整桌面组件的圆角和边框，让卡片与壁纸自然过渡。\r\n\r\n" +
-                                    "•  修复自定义工具栏偶尔被月历遮挡的问题。";
-                                var release = Activator.CreateInstance(releaseType, f, null,
-                                    new object[] { newer, new string('a', 64), sample }, null);
-                                latest.SetValue(updates, release);
-                                state.GetType().GetField("Known", f).SetValue(state, newer);
-                                refresh();
-                                Application.DoEvents();
-                                Snapshot(dialog, "update" + suffix);
-                                if (action.Text != "确认更新" || !action.Visible || !action.Enabled ||
-                                    notes.UseMnemonic || !notes.Text.Contains("圆角") ||
-                                    (bool)installing.GetValue(updates) || (bool)editing.Invoke(null, null))
-                                    throw new Exception("Missing release details or confirmation.");
-                                foreach (Control c in dialog.Controls)
-                                    if (!dialog.ClientRectangle.Contains(c.Bounds)) throw new Exception("Dialog overflow: " + c.Text);
-                                using (var editor = new Form())
-                                {
-                                    editor.Show();
-                                    if (!(bool)editing.Invoke(null, null)) throw new Exception("Restart allowed with editor open.");
-                                    click.Invoke(action, new object[] { EventArgs.Empty });
-                                    if ((bool)installing.GetValue(updates) || service.GetField("Status", f).GetValue(updates) == null)
-                                        throw new Exception("Editor did not block install.");
-                                }
-                                installing.SetValue(updates, true);
-                                refresh();
-                                if (action.Visible) throw new Exception("Double confirmation enabled.");
-                            }
-                            catch (Exception ex) { failure = ex; }
-                            finally { if (dialog != null) dialog.Close(); }
-                        };
-                        timer.Start();
-                        click.Invoke(button, new object[] { EventArgs.Empty });
-                    }
-                    if (failure != null) throw failure;
-                    if (dialog == null || !dialog.IsDisposed || (int)t.GetField("_page", f).GetValue(form) != 0 ||
-                        !(bool)service.GetField("CancelRestart", f).GetValue(updates))
-                        throw new Exception("Closing the dialog failed to cancel restart or changed settings pages.");
-                    installing.SetValue(updates, false);
-                    checking.SetValue(updates, false);
-                    refresh();
-                    Application.DoEvents();
+                    editor.Show();
+                    if (!(bool)editing.Invoke(null, null)) throw new Exception("Restart allowed with editor open.");
+                    click.Invoke(primary, new object[] { EventArgs.Empty });
+                    if ((bool)installing.GetValue(updates) || status.GetValue(updates) == null)
+                        throw new Exception("Editor did not block install.");
                 }
+                status.SetValue(updates, null);
+                // Automatic checks stay off until the user chooses; the choice is what gets persisted.
+                auto.Checked = true;
+                if (!(bool)state.GetType().GetField("Automatic", f).GetValue(state) ||
+                    !File.ReadAllText(preferences).Contains("\"auto\":true,\"autoChosen\":true"))
+                    throw new Exception("Automatic checks were not saved as a user choice.");
+                auto.Checked = false;
+                if ((bool)state.GetType().GetField("Automatic", f).GetValue(state) ||
+                    !File.ReadAllText(preferences).Contains("\"auto\":false,\"autoChosen\":true"))
+                    throw new Exception("Turning automatic checks off was not saved.");
+                installing.SetValue(updates, true);
+                refresh();
+                if (primary.Visible || later.Visible || skip.Visible || check.Enabled)
+                    throw new Exception("Double confirmation enabled.");
+                // Closing settings while the package is being verified cancels the restart.
                 form.Close();
+                if (!(bool)service.GetField("CancelRestart", f).GetValue(updates))
+                    throw new Exception("Closing settings failed to cancel restart.");
+                installing.SetValue(updates, false);
                 clock.Close();
             }
         }
-        Console.WriteLine("PASS Single update button, owned dialog, changelog, offline retry, editor and restart guards in both themes.");
+        Console.WriteLine("PASS About page: no check on open, retry, changelog, manual download, confirmation, editor and restart guards, automatic choice in both themes.");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

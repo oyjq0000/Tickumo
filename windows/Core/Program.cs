@@ -137,13 +137,13 @@ namespace ChinaClock
             }
             bool openPanel = Array.IndexOf(a, "--show-panel") >= 0;
             bool quotaDemo = Array.IndexOf(a, "--quota-demo") >= 0;
-            int openSettings = Array.IndexOf(a, "--settings") >= 0 ? 0 : -1; // Z5：--settings 或 --settings:N 直开设置窗（-1=不开；N=页号 0..7，8 打开更新弹窗）
+            int openSettings = Array.IndexOf(a, "--settings") >= 0 ? 0 : -1; // Z5：--settings 或 --settings:N 直开设置窗（-1=不开；N=页号 0..7，8 打开「关于与更新」）
             foreach (string x in a)
                 if (x.StartsWith("--settings:", StringComparison.OrdinalIgnoreCase))
                 {
                     int pg;
                     if (int.TryParse(x.Substring("--settings:".Length).Trim(), out pg)
-                        && pg >= 0 && pg <= SettingsForm.UpdateShortcut) openSettings = pg;
+                        && pg >= 0 && pg <= SettingsForm.AboutPage) openSettings = pg;
                 }
             bool agendaDemo = Array.IndexOf(a, "--agenda-demo") >= 0;
             bool listDemo = Array.IndexOf(a, "--list-demo") >= 0;
