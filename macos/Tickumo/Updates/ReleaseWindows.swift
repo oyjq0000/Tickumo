@@ -49,8 +49,8 @@ final class ReleaseWindows: NSObject, NSWindowDelegate {
         guard let model = menu?.model else { return }
         if updates == nil {
             let view = SoftwareUpdateView(updates:model.updates,close:{ [weak self] in self?.updates?.close() },
-                install:{ [weak self] in
-                    model.updates.install { [weak self,weak model] in
+                install:{ [weak self, weak model] in
+                    model?.updates.install { [weak self, weak model] in
                         self?.updates?.isVisible != true || self?.welcoming == true || model?.updateBlocked != false
                     }
                 })
@@ -103,7 +103,7 @@ struct AutomaticUpdateSwitch: View {
     @ObservedObject var updates: AppUpdates
     var body: some View {
         Toggle("每天检查软件更新",isOn:Binding(get:{updates.prefs.automatic},set:{updates.automatic($0)}))
-            .toggleStyle(.switch).controlSize(.small).labelsHidden()
+            .toggleStyle(SettingsToggleStyle(.switchOnly)).labelsHidden()
     }
 }
 
@@ -155,7 +155,7 @@ struct WelcomeView: View {
             }
             Spacer(minLength:0)
             HStack {
-                Button("跳过，不保存更改") { close(false) }.buttonStyle(.plain).foregroundStyle(palette.subtle)
+                Button("跳过，不保存更改") { close(false) }.quietButton().foregroundStyle(palette.subtle)
                     .keyboardShortcut(.cancelAction).help("下次启动不再显示，可从菜单栏右键菜单重新打开")
                 Spacer()
                 Button("开始使用") {
@@ -171,9 +171,10 @@ struct WelcomeView: View {
                     if let holidayChoice { model.automaticHolidays = holidayChoice }
                     if let softwareChoice { updates.automatic(softwareChoice) }
                     close(true)
-                }.keyboardShortcut(.defaultAction).buttonStyle(PrimaryActionStyle(palette:palette))
+                }.keyboardShortcut(.defaultAction).buttonStyle(PrimaryActionStyle(palette:palette)).buttonFocus(radius: 16)
             }
         }
+        .toggleStyle(SettingsToggleStyle(.check))
         .onAppear { login = model.loginStatus == .enabled || model.loginStatus == .requiresApproval }
         .padding(24).frame(width:Self.size.width,height:Self.size.height)
         .background(palette.paper).foregroundStyle(palette.ink).tint(palette.violet)

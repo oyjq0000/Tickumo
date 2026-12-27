@@ -58,6 +58,7 @@ jobs:
       - name: Verify Xcode scheme
         run: |
           python3 macos/Tests/check-sources.py
+          ./macos/scripts/vault.sh typecheck
           xcodebuild -project macos/Tickumo.xcodeproj -scheme Tickumo -configuration Release \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" -destination 'generic/platform=macOS' build
       - name: Build universal preview and verify disk image

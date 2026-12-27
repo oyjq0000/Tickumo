@@ -1,6 +1,6 @@
 # 用 MCP 读写本地日程
 
-Mac 版使用 `Tickumo --mcp`，设置默认复制带 `--read-only` 的只读配置。下文的接入步骤面向 Windows。Mac 版用 `query` 修改和删除时要求完整标题且唯一匹配。关键词可用于搜索或 `dry_run` 预览，核对目标后用原行 `ref` 写入。参见 [Mac 配置与工具范围](../macos/README.md#本地日程-mcp)。
+Mac 版在「设置 → 日程 → 本地日程 MCP」点「复制提示词」，粘贴到 AI 客户端的对话框。默认只读，使用 `Tickumo --mcp --read-only`。下文的接入步骤面向 Windows。Mac 版用 `query` 修改和删除时要求完整标题且唯一匹配。关键词可用于搜索或 `dry_run` 预览，核对目标后用原行 `ref` 写入。参见 [Mac 配置与工具范围](../macos/README.md#本地日程-mcp)。
 
 刻豆随 Windows 发布包提供 `ChinaClockMcpBridge.exe`。支持 MCP 的 AI 客户端可以通过它查询和修改本地 `agenda.txt`，即使刻豆没有运行也能使用。只读日历订阅不在查询范围内。
 

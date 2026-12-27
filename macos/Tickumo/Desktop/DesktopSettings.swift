@@ -15,7 +15,7 @@ struct DesktopSettings: View {
                     Text(kind.title)
                     Spacer()
                     Toggle(kind.title, isOn: $model.widgets[kind].enabled)
-                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .labelsHidden().toggleStyle(SettingsToggleStyle(.switchOnly))
                 }.frame(height: 24)
             }
             if !model.widgets.enabled.isEmpty {
@@ -39,7 +39,7 @@ struct DesktopSettings: View {
                     model.showSettings(.companion)
                 }
                 Toggle("显示桌面伙伴", isOn: $companion.options.enabled)
-                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    .labelsHidden().toggleStyle(SettingsToggleStyle(.switchOnly))
             }
             Divider()
             HStack {
@@ -47,7 +47,7 @@ struct DesktopSettings: View {
                     model.showSettings(.quota)
                 }
                 Toggle("显示订阅额度", isOn: $store.options.enabled)
-                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    .labelsHidden().toggleStyle(SettingsToggleStyle(.switchOnly))
             }
             Text("开启后会读取本机 CC Switch 配置，用所选凭据向供应商查询额度。可先点「订阅额度」选择来源。")
                 .font(.caption).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
@@ -134,11 +134,12 @@ struct CardSettings: View {
                         model.widgets[selected] = new
                     }))
                 interaction(prefs[selected].independent ? style.interaction : $model.widgets.common)
-                note("鼠标穿透后，可通过菜单栏右键或临时查看快捷键操作。")
-            }
-            DisclosureGroup("如何移动和缩放卡片？") {
-                note("拖动顶部短横线移动卡片，拖动边缘缩放。按住 Shift 移动整列，按住 ⌥ 暂停吸附。")
-                    .padding(.top, 5)
+                HStack {
+                    note("鼠标穿透后，可通过菜单栏右键或临时查看快捷键操作。")
+                    Spacer()
+                    HelpButton(model: model, title: "如何移动和缩放卡片？",
+                               text: "拖动顶部短横线移动卡片。拖任一边缘调整宽或高，拖四角同时调整宽高。按住 Shift 移动整列，按住 ⌥ 暂停吸附。")
+                }
             }
         }
     }

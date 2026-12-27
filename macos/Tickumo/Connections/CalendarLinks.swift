@@ -1,6 +1,5 @@
 import Foundation
 import CryptoKit
-import Security
 
 enum LinkKind: String, Codable {
     case ics = "ICS", dav = "CalDAV", feishu = "飞书"
@@ -78,73 +77,87 @@ struct CalendarPull {
     }
 }
 
-/// One Keychain key protects the URLs, credentials, cached occurrences and correspondence table.
-/// With no connections there is no Keychain access, including when launching in MCP mode.
-@MainActor
+/// The hub serializes all access. In XPC previews startup reads run off the
+/// main thread, with editing, restore and sync suspended until completion.
 final class CalendarVault {
     let file: URL
-    private let loadKey: (Bool) throws -> SymmetricKey
-    // One vault belongs to one CalendarHub. The Keychain remains the only
-    // persistent key store, including when macOS grants access just once.
-    private var sessionKey: SymmetricKey?
+    private let session: VaultSession
+    private var fingerprint: SHA256.Digest?
+    private var unlocked = false
 
-    init(file:URL, loadKey:@escaping (Bool) throws -> SymmetricKey) {
+    init(file: URL, session: VaultSession) {
         self.file = file
-        self.loadKey = loadKey
+        self.session = session
     }
 
-    convenience init(file:URL, testingKey:SymmetricKey? = nil) {
-        self.init(file:file) { create in
+    #if TICKUMO_XPC
+    convenience init(file: URL) {
+        self.init(file: file, session: VaultClient(file: file))
+    }
+    #else
+    convenience init(file: URL, loadKey: @escaping (Bool) throws -> SymmetricKey) {
+        self.init(file: file, session: VaultCipher(loadKey: loadKey))
+    }
+
+    convenience init(file: URL, testingKey: SymmetricKey? = nil) {
+        self.init(file: file) { create in
             if let testingKey { return testingKey }
-            return try Self.keychainKey(file:file,create:create)
+            return try VaultKeychain.load(file: file, create: create)
         }
     }
+    #endif
 
-    func endSession() { sessionKey = nil }
+    func endSession() {
+        unlocked = false
+        session.endSession()
+    }
 
-    private static func keychainKey(file:URL,create:Bool) throws -> SymmetricKey {
-        let account = Data(SHA256.hash(data:Data(file.path.utf8))).base64EncodedString()
-        let identity: [String:Any] = [kSecClass as String:kSecClassGenericPassword,
-            kSecAttrService as String:"io.github.oyjq0000.Tickumo.calendar.v1", kSecAttrAccount as String:account]
-        var find = identity
-        find[kSecReturnData as String] = true
-        var object: CFTypeRef?
-        let status = SecItemCopyMatching(find as CFDictionary,&object)
-        if status == errSecSuccess, let bytes = object as? Data, bytes.count == 32 { return SymmetricKey(data:bytes) }
-        if create && status == errSecItemNotFound {
-            let key = SymmetricKey(size:.bits256)
-            var add = identity
-            add[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
-            add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            if SecItemAdd(add as CFDictionary,nil) == errSecSuccess { return key }
-        }
-        throw AgendaIssue("无法访问刻豆的钥匙串项目，请解锁后重试。")
+    private func contents() throws -> Data? {
+        do { return try Data(contentsOf: file) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
     }
 
     func read() throws -> [CalendarLink] {
-        // A missing or invalid vault must never leave a stale key for a retry.
-        let cached = sessionKey
-        sessionKey = nil
-        guard FileManager.default.fileExists(atPath:file.path) else { return [] }
-        let box = try AES.GCM.SealedBox(combined:Data(contentsOf:file))
-        let key = try cached ?? loadKey(false)
-        let data = try AES.GCM.open(box,using:key)
-        let links = try JSONDecoder().decode([CalendarLink].self,from:data)
-        guard links.filter(\.writable).count <= 1, Set(links.map(\.id)).count == links.count else {
-            throw AgendaIssue("连接配置异常，已暂停同步。")
+        do {
+            guard let bytes = try contents() else {
+                endSession()
+                fingerprint = nil
+                return []
+            }
+            let data = try session.open(bytes)
+            guard let links = try? JSONDecoder().decode([CalendarLink].self, from: data),
+                  links.filter(\.writable).count <= 1, Set(links.map(\.id)).count == links.count else {
+                throw VaultFailure.invalid
+            }
+            fingerprint = SHA256.hash(data: bytes)
+            unlocked = true
+            return links
+        } catch {
+            endSession()
+            throw error
         }
-        sessionKey = key
-        return links
     }
 
     func write(_ links: [CalendarLink]) throws {
-        try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
-        let bytes = try JSONEncoder().encode(links)
-        let key = try sessionKey ?? loadKey(!FileManager.default.fileExists(atPath:file.path))
-        let box = try AES.GCM.seal(bytes,using:key)
-        guard let data = box.combined else { throw AgendaIssue("日历缓存加密失败") }
-        try data.write(to:file,options:.atomic)
-        sessionKey = key
+        do {
+            // After disconnect, unlock only the exact file we last verified.
+            // Never adopt an unexpected file and overwrite it with stale rows.
+            if !unlocked {
+                let existing = try contents()
+                guard existing.map({ SHA256.hash(data: $0) }) == fingerprint else { throw VaultFailure.invalid }
+                if let existing { _ = try session.open(existing) }
+            }
+            let bytes = try JSONEncoder().encode(links)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let sealed = try session.seal(bytes, create: fingerprint == nil)
+            guard try contents().map({ SHA256.hash(data: $0) }) == fingerprint else { throw VaultFailure.invalid }
+            try sealed.write(to: file, options: .atomic)
+            fingerprint = SHA256.hash(data: sealed)
+            unlocked = true
+        } catch {
+            endSession()
+            throw error
+        }
     }
 }
 

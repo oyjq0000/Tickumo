@@ -146,6 +146,7 @@ struct CalendarTests {
     static func settingsNavigation(_ model: ClockModel) {
         typealias Page = ClockModel.SettingsPage
         check(Page.tabs == [.menu, .desktop, .agenda, .general], "four primary settings sections")
+        model.showToday()
         model.showSettings()
         check(model.settingsPage == .menu && model.settingsParent == nil, "default preview")
         for (parent, details) in [(Page.desktop, [Page.cards, .companion, .quota]), (.agenda, [.ics, .dav, .feishu, .mcp])] {
@@ -153,7 +154,7 @@ struct CalendarTests {
                 model.showSettings(detail)
                 check(model.settingsParent == parent, "direct settings destination \(detail)")
                 model.backFromSettings()
-                check(model.screen == .settings && model.settingsPage == parent, "back to \(parent)")
+                check(model.screen == .calendar && model.settingsPage == parent, "back to \(parent)")
                 model.backFromSettings()
                 check(model.screen == .calendar, "back to calendar from \(parent)")
             }
@@ -161,11 +162,21 @@ struct CalendarTests {
         model.showSettings(.agenda)
         model.connections.editing = "sample"
         model.backFromSettings()
-        check(model.connections.editing == nil && model.settingsPage == .agenda && model.screen == .settings,
+        check(model.connections.editing == nil && model.settingsPage == .agenda && model.screen == .calendar,
               "cancel editing without leaving agenda settings")
         model.connections.editing = "sample"
         model.showToday()
+        check(model.connections.editing == "sample" && model.updateBlocked, "calendar navigation keeps connection editor")
+        model.endSettings()
         check(model.connections.editing == nil && !model.updateBlocked, "leaving settings releases sync and updates")
+        let past = FeedEvent(title: "以前", start: model.today.adding(days: -2), end: model.today.adding(days: -1), minute: nil)
+        let span = FeedEvent(title: "项目会议", start: past.start, end: model.today, minute: nil)
+        let today = FeedEvent(title: "会议小结", start: model.today, end: model.today, minute: 720)
+        let items = [today, past, span]
+        check(CalendarPreview.rows(items, today: model.today, future: true, query: "会议") == [span, today],
+              "preview retains current spans and sorts dates")
+        check(CalendarPreview.rows(items, today: model.today, future: false, query: "  以前 ") == [past],
+              "preview supports history and trimmed query")
         check(!model.companion.quota.hasScanned && !model.companion.options.enabled, "navigation does not opt into desktop features")
     }
 
@@ -174,6 +185,14 @@ struct CalendarTests {
         NSApp.setActivationPolicy(.accessory)
         NSApp.finishLaunching()
         let menu = MenuBar(model: model)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        for readOnly in [true, false] {
+            let prompt = AgendaBridge.setupPrompt(readOnly: readOnly)!
+            check(ConnectionSettings.copyPrompt(prompt, to: pasteboard) &&
+                  pasteboard.string(forType: .string) == prompt && prompt.contains("--read-only") == readOnly,
+                  "copy current MCP prompt to private pasteboard")
+        }
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
         menu.item.button?.performClick(nil)
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
@@ -184,11 +203,21 @@ struct CalendarTests {
         check(!menu.popover.isShown, "second click closes calendar")
         menu.presentSettings()
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-        check(menu.popover.isShown && model.screen == .settings, "open settings from menu")
+        guard let preferences = menu.settings.main else { fatalError("missing settings window") }
+        check(!menu.popover.isShown && preferences.isVisible && preferences.contentView?.bounds.size == SettingsView.size,
+              "settings has an independent 520 x 620 window")
+        try focusImages(model, directory: directory)
         model.showSettings(.agenda)
         model.connections.editing = "sample"
+        menu.presentCalendar()
         menu.popover.performClose(nil)
-        check(model.screen == .calendar && model.connections.editing == nil, "closing popover releases connection editor")
+        check(model.connections.editing == "sample" && preferences.isVisible, "closing calendar leaves settings form alive")
+        menu.presentSettings()
+        check(menu.settings.main === preferences && model.connections.editing == "sample", "reuse settings without discarding edits")
+        menu.settings.close()
+        check(menu.settings.main == nil && model.connections.editing == nil, "closing settings releases connection editor")
+        try settingsImages(menu, directory: directory)
+        inactiveSwitches()
         try releaseImages(menu:menu,directory:directory)
         try menuImages(menu, directory: directory, now: now)
         try model.save(["2027-02-06|09:30 给家里拜年", "2027-02-06|18:00 家庭聚餐", "农历 01-02|回娘家",
@@ -202,25 +231,32 @@ struct CalendarTests {
         let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentViewController = controller
         window.setContentSize(rect.size)
-        let view = controller.view
-        for (name, theme, screen) in [
+        let settingsRect = NSRect(origin: .zero, size: SettingsView.size)
+        let settingsWindow = NSWindow(contentRect: settingsRect, styleMask: [.borderless], backing: .buffered, defer: false)
+        let preferencesView = NSHostingView(rootView: SettingsView(model: model, hub: model.connections))
+        settingsWindow.contentView = preferencesView
+        preferencesView.frame = settingsRect
+        // A nil destination renders the independent settings window.
+        let captures: [(String, ClockOptions.Theme, ClockModel.Screen?)] = [
             ("light", ClockOptions.Theme.light, ClockModel.Screen.calendar),
-            ("dark", .dark, .calendar), ("settings", .light, .settings),
-            ("day-icon", .dark, .settings), ("custom", .light, .settings),
-            ("long-menu", .light, .settings), ("missing-year", .dark, .calendar),
-            ("test-notice", .dark, .settings),
-            ("settings-desktop", .light, .settings), ("settings-agenda", .light, .settings), ("settings-general", .dark, .settings),
-            ("settings-cards", .light, .settings), ("settings-companion", .light, .settings), ("settings-quota", .dark, .settings),
-            ("backup", .light, .backup), ("settings-connect", .light, .settings), ("settings-mcp", .dark, .settings),
-            ("settings-dav", .light, .settings), ("settings-feishu", .light, .settings),
-            ("settings-desktop-active", .dark, .settings), ("settings-general-light", .light, .settings),
-            ("settings-sync", .light, .settings), ("settings-repair", .dark, .settings), ("settings-edit", .light, .settings),
+            ("dark", .dark, .calendar), ("settings", .light, nil),
+            ("day-icon", .dark, nil), ("custom", .light, nil),
+            ("long-menu", .light, nil), ("missing-year", .dark, .calendar),
+            ("test-notice", .dark, nil),
+            ("settings-desktop", .light, nil), ("settings-agenda", .light, nil), ("settings-general", .dark, nil),
+            ("settings-cards", .light, nil), ("settings-companion", .light, nil), ("settings-quota", .dark, nil),
+            ("backup", .light, .backup), ("settings-connect", .light, nil), ("settings-mcp", .dark, nil),
+            ("settings-dav", .light, nil), ("settings-feishu", .light, nil),
+            ("settings-desktop-active", .dark, nil), ("settings-general-light", .light, nil),
+            ("settings-sync", .light, nil), ("settings-repair", .dark, nil), ("settings-edit", .light, nil),
             ("almanac", .light, .almanac), ("almanac-dark", .dark, .almanac),
             ("almanac-boundary", .light, .almanac), ("weeks", .light, .calendar),
-            ("continuous", .dark, .calendar), ("months", .dark, .months), ("agenda", .light, .agenda),
+            ("continuous", .dark, .calendar), ("months", .dark, .months), ("years", .light, .months),
+            ("years-last", .dark, .months), ("agenda", .light, .agenda),
             ("editor", .light, .editor), ("manage", .dark, .agenda), ("edit", .dark, .editor),
             ("import", .light, .importing), ("today", .light, .calendar)
-        ] {
+        ]
+        for (name, theme, screen) in captures {
             model.options.menu = MenuOptions()
             model.notificationsAllowed = name == "test-notice"
             model.noticeStatus = model.notificationsAllowed ? "已允许通知 · 已安排 5 项提醒" : "尚未允许系统通知，日程暂时无法提醒。"
@@ -257,6 +293,7 @@ struct CalendarTests {
             if name == "continuous" { model.scrollMonth(91) }
             if name == "almanac-dark" { model.select(Day(2026,9,25)) }
             if name == "almanac-boundary" { model.select(Day(1901,1,1)) }
+            if name == "years-last" { model.select(Day.bounds.upperBound) }
             if name == "agenda" { model.showAgenda(.upcoming) }
             if name == "manage" { model.showAgenda(.all) }
             if name == "editor" {
@@ -296,7 +333,7 @@ struct CalendarTests {
                 check(model.connections.needsAttention && model.connections.displayedLinks.first?.kind == .feishu &&
                       model.connections.links.first?.kind == .ics, "Feishu issue on top without reordering storage")
             }
-            if screen == .settings {
+            if screen == nil {
                 let tabs: [String: ClockModel.SettingsPage] = ["settings-desktop": .desktop, "settings-agenda": .agenda,
                     "settings-general": .general, "settings-companion": .companion, "settings-quota": .quota,
                     "settings-cards": .cards, "settings-connect": .ics, "settings-mcp": .mcp, "settings-dav": .dav,
@@ -305,10 +342,14 @@ struct CalendarTests {
                 model.showSettings(name == "test-notice" ? .agenda : (tabs[name] ?? .menu))
                 if name == "settings-edit" { model.connections.editing = model.connections.links.last?.id }
             } else {
-                model.screen = screen
+                model.screen = screen!
+                if name == "years" || name == "years-last" { model.monthPicker.showYears() }
             }
             check(menu.item.button?.title == model.menuContent.title, "live status item")
             window.appearance = menu.popover.appearance
+            settingsWindow.appearance = menu.popover.appearance
+            let view: NSView = screen == nil ? preferencesView : controller.view
+            let rect = view.bounds
             RunLoop.main.run(until: Date().addingTimeInterval(0.22))
             view.layoutSubtreeIfNeeded()
             let rep = view.bitmapImageRepForCachingDisplay(in: rect)!
@@ -316,6 +357,33 @@ struct CalendarTests {
             let data = rep.representation(using: .png, properties: [:])!
             check(data.count > 5000, "render \(name)")
             try data.write(to: directory.appendingPathComponent("\(name).png"))
+        }
+    }
+
+    private static func inactiveSwitches() {
+        let rect = NSRect(x: 0, y: 0, width: 76, height: 24)
+        let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+        for dark in [false, true] {
+            let view = NSHostingView(rootView: HStack(spacing: 0) {
+                Toggle("On", isOn: .constant(true))
+                Toggle("Off", isOn: .constant(false))
+            }
+            .toggleStyle(SettingsToggleStyle(.switchOnly))
+            .background(Palette(dark: dark).paper)
+            .environment(\.colorScheme, dark ? .dark : .light)
+            .environment(\.controlActiveState, .inactive))
+            window.contentView = view
+            view.frame = rect
+            view.layoutSubtreeIfNeeded()
+            let rep = view.bitmapImageRepForCachingDisplay(in: rect)!
+            view.cacheDisplay(in: rect, to: rep)
+            // Sample each track on the side opposite its white thumb, at either backing scale.
+            func violet(at x: Int) -> Bool {
+                guard let c = rep.colorAt(x: x * rep.pixelsWide / 76, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB)
+                else { return false }
+                return c.blueComponent - c.greenComponent > 0.15
+            }
+            check(!window.isKeyWindow && violet(at: 10) && !violet(at: 66), "inactive switch colors, dark=\(dark)")
         }
     }
 }

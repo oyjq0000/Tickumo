@@ -15,13 +15,13 @@ struct BackupView: View {
     var body:some View {
         VStack(spacing:0) {
             HStack {
-                Button { model.showSettings(.general) } label: {
+                Button { model.menuBar?.returnToSettings(.general) } label: {
                     Label("通用",systemImage:"chevron.left")
-                }.buttonStyle(.borderless)
+                }.quietButton()
                 Spacer()
                 Text("数据与备份").font(.headline)
                 Spacer()
-                Button("完成") { model.screen = .calendar }
+                Button("完成") { model.menuBar?.returnToSettings(.general) }
             }.padding(.horizontal,20).frame(height:54)
             Divider()
             ScrollView {
@@ -46,18 +46,18 @@ struct BackupView: View {
                         VStack(alignment:.leading,spacing:8) {
                             Text("恢复默认设置").font(.headline)
                             note("重置显示、提醒、组件、伙伴和额度外观，关闭节假日自动更新。保留日程、休班、日历连接、登录启动及本机账号选择。")
-                            if confirmReset {
-                                HStack {
-                                    Button("取消") { confirmReset = false }
-                                    Button("确认重置",role:.destructive) {
+                            Button("重置偏好…") { clear(); confirmReset = true }
+                                .disabled(hub.busy)
+                                .alert("重置刻豆偏好？", isPresented: $confirmReset) {
+                                    Button("取消", role: .cancel) {}
+                                    Button("重置偏好", role: .destructive) {
+                                        guard !hub.busy else { return }
                                         model.install(PortablePreferences(),overrides:nil)
-                                        confirmReset = false
                                         result = "偏好已重置。"
-                                    }.disabled(hub.busy)
+                                    }
+                                } message: {
+                                    Text("显示、提醒和桌面外观将恢复默认，节假日自动更新将关闭。日程、休班和日历连接会保留。")
                                 }
-                            } else {
-                                Button("重置偏好…") { clear(); confirmReset = true }
-                            }
                         }
                     }
                     if !error.isEmpty {

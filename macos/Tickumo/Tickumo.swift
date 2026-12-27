@@ -63,6 +63,9 @@ final class Tickumo: NSObject, NSApplicationDelegate {
                 edit.addItem(withTitle: label, action: NSSelectorFromString(action), keyEquivalent: key)
             }
             let appMenu = NSMenu()
+            appMenu.addItem(withTitle: "设置…", action: #selector(MenuBar.presentSettings), keyEquivalent: ",").target = bar
+            appMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+            appMenu.addItem(.separator())
             appMenu.addItem(withTitle: "退出刻豆", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
             for menu in [appMenu, edit] {
                 let item = NSMenuItem()

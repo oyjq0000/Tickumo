@@ -75,6 +75,38 @@ extension CalendarTests {
         check(model.calendarKey(36) && model.screen == .almanac,"open almanac")
         check(model.calendarKey(121) && model.selected == Day(2027,3,6) && model.grid.count == 35,"page down")
         check(model.calendarKey(116) && model.calendarKey(53) && model.screen == .calendar,"page up and escape")
+        model.select(Day(2028,1,31))
+        model.screen = .months
+        check(model.monthPicker.year == 2028 && !model.monthPicker.choosingYear, "picker starts with selected year")
+        check(model.calendarKey(121) && model.monthPicker.year == 2029 && model.selected == Day(2028,1,31), "preview next year")
+        model.monthPicker.showYears()
+        check(model.calendarKey(116) && model.monthPicker.range == 2010...2019, "page up one decade")
+        check(model.calendarKey(53) && model.screen == .months && model.monthPicker.year == 2029, "escape preserves candidate year")
+        check(model.calendarKey(53) && model.screen == .calendar && model.selected == Day(2028,1,31), "cancel year without committing")
+        model.screen = .months
+        model.chooseMonth(2)
+        check(model.selected == Day(2028,2,29) && model.screen == .calendar, "picker clamps leap February")
+        model.screen = .months
+        model.monthPicker.showYears()
+        model.monthPicker.choose(2100)
+        model.chooseMonth(2)
+        check(model.selected == Day(2100,2,28), "picker clamps nonleap century")
+        var picker = MonthSelection(year: 1901)
+        check(!picker.canStep(-1), "cannot go below 1901")
+        picker.showYears()
+        check(!picker.canStep(-1) && picker.cells.first == 1901, "first decade")
+        var seen = Set<Int>()
+        for _ in 0..<20 {
+            check(picker.cells.count == 12 && picker.cells.allSatisfy(MonthSelection.years.contains), "only selectable years in grid")
+            seen.formUnion(picker.range)
+            picker.step(1)
+        }
+        check(seen == Set(1901...2100) && !picker.canStep(1) && picker.cells.last == 2100, "all two hundred years in twenty pages")
+        picker.choose(2101)
+        check(picker.choosingYear && picker.year == 1901, "invalid year leaves picker open")
+        check(MonthSelection.typedYear("2100") == 2100 && MonthSelection.typedYear("1901") == 1901 &&
+              ["1900","2101","20","2O26","-1"].allSatisfy { MonthSelection.typedYear($0) == nil }, "typed year validation")
+        model.showToday()
         model.edit()
         check(!model.calendarKey(36) && !model.calendarKey(124) && model.screen == .editor, "no editor interference")
         let selectedDay = model.selected
@@ -149,9 +181,9 @@ extension CalendarTests {
         let model = menu.model
         let window = menu.popover.contentViewController!.view.window!
         let start = model.selected
-        func key(_ code: UInt16, _ chars: String) {
+        func key(_ code: UInt16, _ chars: String, in target: NSWindow? = nil) {
             let e = NSEvent.keyEvent(with: .keyDown, location:.zero, modifierFlags:[],
-                 timestamp:ProcessInfo.processInfo.systemUptime, windowNumber:window.windowNumber,
+                 timestamp:ProcessInfo.processInfo.systemUptime, windowNumber:(target ?? window).windowNumber,
                  context:nil, characters:chars, charactersIgnoringModifiers:chars, isARepeat:false, keyCode:code)!
             NSApp.sendEvent(e)
             RunLoop.main.run(until:Date().addingTimeInterval(0.07))
@@ -162,6 +194,12 @@ extension CalendarTests {
         check(model.screen == .almanac,"panel opens details")
         key(53,"\u{1b}")
         check(menu.popover.isShown && model.screen == .calendar, "escape returns to calendar")
+        model.screen = .months
+        model.monthPicker.showYears()
+        key(53,"\u{1b}")
+        check(menu.popover.isShown && model.screen == .months && !model.monthPicker.choosingYear, "escape returns to month grid")
+        key(53,"\u{1b}")
+        check(menu.popover.isShown && model.screen == .calendar, "escape cancels month picker")
         model.select(start)
         func scroll(at y:CGFloat) {
             let point = window.convertPoint(toScreen: NSPoint(x:200,y:y))
@@ -176,21 +214,39 @@ extension CalendarTests {
         scroll(at: 270)
         check(model.selected == start.adding(months:1), "scroll event inside calendar")
         model.select(start)
+        model.screen = .months
+        RunLoop.main.run(until:Date().addingTimeInterval(0.1))
+        scroll(at: 270)
+        check(model.monthPicker.year == start.year + 1 && model.selected == start, "month picker wheel only previews year")
+        model.monthPicker.showYears()
+        RunLoop.main.run(until:Date().addingTimeInterval(0.1))
+        if window.isKeyWindow {
+            check(window.firstResponder is NSTextView, "year entry receives keyboard focus")
+        }
+        let previousDecade = model.monthPicker.decade!
+        scroll(at: 270)
+        check(model.monthPicker.decade == previousDecade + 10 && model.selected == start, "year picker wheel pages by decade")
         model.screen = .almanac
         RunLoop.main.run(until:Date().addingTimeInterval(0.08))
         scroll(at: 270)
         check(model.selected == start && model.screen == .almanac, "almanac scroll stays in details")
-        model.showSettings(.general)
-        RunLoop.main.run(until:Date().addingTimeInterval(0.08))
-        scroll(at: 270)
-        check(model.selected == start && model.screen == .settings, "settings scroll stays in settings")
+        menu.openSettings(.general)
+        RunLoop.main.run(until:Date().addingTimeInterval(0.1))
+        guard let prefs = menu.settings.main else { fatalError("no settings window") }
+        check(!menu.popover.isShown && model.selected == start && model.screen == .almanac, "settings separate from calendar")
+        model.showSettings(.cards)
+        model.settingsHelp = "如何移动和缩放卡片？"
+        RunLoop.main.run(until:Date().addingTimeInterval(0.14))
+        key(53,"\u{1b}", in: prefs)
+        check(model.settingsHelp == nil && model.settingsPage == .cards && prefs.isVisible, "escape dismisses just the help bubble")
         model.showSettings(.dav)
-        key(36,"\r")
-        check(model.settingsPage == .dav && model.screen == .settings, "return in connection form keeps settings open")
-        key(53,"\u{1b}")
-        check(model.settingsPage == .agenda && model.screen == .settings, "escape backs out of a connection form")
-        key(53,"\u{1b}")
-        check(model.screen == .calendar && menu.popover.isShown, "escape backs out of root settings")
+        key(36,"\r", in: prefs)
+        check(model.settingsPage == .dav && prefs.isVisible, "return in connection form keeps settings open")
+        key(53,"\u{1b}", in: prefs)
+        check(model.settingsPage == .agenda && prefs.isVisible, "escape backs out of a connection form")
+        key(53,"\u{1b}", in: prefs)
+        check(menu.settings.main == nil && !menu.popover.isShown, "escape closes only root settings")
+        menu.presentCalendar()
         menu.toggleCalendar()
         RunLoop.main.run(until:Date().addingTimeInterval(0.1))
         check(!menu.popover.isShown, "calendar shortcut closes panel")

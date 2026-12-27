@@ -1,8 +1,8 @@
 #!/bin/bash
 # Only --submit contacts Apple. No mode publishes to GitHub or changes the input app.
 set -euo pipefail
-if [[ $# != 2 || ( "$1" != --submit && "$1" != --rehearse && "$1" != --preview ) || ! -d "$2/Contents" ]]; then
-    echo 'Usage: prepare-release.sh --rehearse|--preview|--submit /path/to/Tickumo.app' >&2
+if [[ $# != 2 || ( "$1" != --submit && "$1" != --rehearse && "$1" != --preview && "$1" != --xpc-preview ) || ! -d "$2/Contents" ]]; then
+    echo 'Usage: prepare-release.sh --rehearse|--preview|--xpc-preview|--submit /path/to/Tickumo.app' >&2
     exit 64
 fi
 mode="$1"
@@ -11,7 +11,16 @@ cd "$(dirname "$0")/.."
 out="$PWD/../artifacts/macos/release"
 plist="$app/Contents/Info.plist"
 codesign --verify --strict --deep --all-architectures "$app"
-lipo "$app/Contents/MacOS/Tickumo" -verify_arch arm64 x86_64
+for arch in arm64 x86_64; do lipo "$app/Contents/MacOS/Tickumo" -verify_arch "$arch"; done
+xpc=no
+if [[ -d "$app/Contents/XPCServices" ]] || plutil -extract TickumoVaultSHA256 raw "$plist" >/dev/null 2>&1; then
+    [[ "$mode" == --xpc-preview || "$mode" == --rehearse ]] || {
+        echo "Do not re-sign an XPC preview. Use --xpc-preview, or rebuild without XPC." >&2; exit 1; }
+    ./scripts/vault.sh verify-app "$app"
+    xpc=yes
+elif [[ "$mode" == --xpc-preview ]]; then
+    echo "Expected a signed XPC preview." >&2; exit 1
+fi
 cmp "$app/Contents/Resources/update-key.pub" Updates/update-key.pub
 for field in CFBundleShortVersionString CFBundleVersion CFBundleIdentifier CFBundleExecutable CFBundlePackageType LSMinimumSystemVersion; do
     test "$(plutil -extract "$field" raw "$plist")" = "$(plutil -extract "$field" raw Tickumo/Info.plist)"
@@ -20,7 +29,7 @@ version="$(plutil -extract CFBundleShortVersionString raw "$plist")"
 part='(0|[1-9][0-9]{0,3})'
 [[ "$version" =~ ^$part[.]$part[.]$part$ && "$(plutil -extract CFBundleVersion raw "$plist")" =~ ^[1-9][0-9]*$ ]]
 tag="macos-v$version"
-if [[ "$mode" == --preview ]]; then
+if [[ "$mode" == --preview || "$mode" == --xpc-preview ]]; then
     # Deliberately outside both the stable tag grammar and sign-update.swift's allowlist.
     tag="$tag-preview"
     out="$PWD/../artifacts/macos/prerelease"
@@ -53,6 +62,9 @@ if [[ "$mode" == --submit ]]; then
     grep -q 'flags=.*runtime' "$work/identity"
     team="$(sed -n 's/^TeamIdentifier=//p' "$work/identity")"
     [[ "$team" =~ ^[A-Z0-9]{10}$ ]]
+elif [[ "$xpc" == yes ]]; then
+    # Preserve both signatures, including the original service bytes.
+    ./scripts/vault.sh verify-app "$copy"
 else
     codesign --force --options runtime --timestamp=none --sign - "$copy"
 fi
@@ -70,11 +82,11 @@ if [[ "$mode" == --rehearse ]]; then
     echo "PASS — local hardened-runtime rehearsal. No upload, release credentials or production artifacts."
     exit 0
 fi
-if [[ "$mode" == --preview ]]; then
+if [[ "$mode" == --preview || "$mode" == --xpc-preview ]]; then
     (cd "$work/assets" && shasum -a 256 "$name" > "$name.sha256" && shasum -a 256 -c "$name.sha256")
     [[ ! -e "$out/$tag" ]] || { echo "Preview already exists: $tag" >&2; exit 1; }
     mv "$work/assets" "$out/$tag"
-    echo "Ad-hoc, unnotarized preview at $out/$tag. No update signature or upload."
+    echo "Unnotarized preview ($mode) at $out/$tag. No update signature or upload."
     exit 0
 fi
 xcrun notarytool submit "$dmg" --keychain-profile "$profile" --wait --output-format json >"$work/submission.json" || {

@@ -45,9 +45,7 @@ struct Panel: View {
 
     var body: some View {
         Group {
-            if model.screen == .settings {
-                SettingsView(model: model, hub: model.connections, palette: palette)
-            } else if model.screen == .almanac {
+            if model.screen == .almanac {
                 AlmanacView(model: model, palette: palette)
             } else if model.screen == .backup {
                 BackupView(model:model,hub:model.connections,palette:palette)
@@ -93,11 +91,11 @@ struct Panel: View {
             }
             Spacer(minLength: 0)
             Button {
-                model.showSettings()
+                model.menuBar?.presentSettings()
             } label: {
                 Image(systemName: "gearshape").font(.system(size: 16)).frame(width: 28, height: 28)
             }
-            .buttonStyle(.borderless)
+            .quietButton()
             .help("设置")
             .accessibilityLabel("设置")
             .keyboardShortcut(",", modifiers: .command)
@@ -132,14 +130,17 @@ struct Panel: View {
                     let year = model.almanac.monthYear(model.selected)
                     if !year.isEmpty { Text(year).font(.system(size: 11)).foregroundStyle(palette.subtle) }
                 }
-            }.buttonStyle(.plain).help("选择年月")
+            }.quietButton().help("选择年月")
+                .accessibilityLabel("选择年月，当前是\(String(model.selected.year))年\(model.selected.month)月")
             Spacer()
-            Button("今天") { model.showToday() }
-                .buttonStyle(.plain).font(.system(size: 12, weight: .medium))
-                .foregroundStyle(palette.violet)
-                .padding(.horizontal, 11).frame(height: 26)
-                .background(palette.wash, in: Capsule())
-                .keyboardShortcut("t", modifiers: [])
+            Button { model.showToday() } label: {
+                Text("今天").font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.violet)
+                    .padding(.horizontal, 11).frame(height: 26)
+                    .background(palette.wash, in: Capsule()).contentShape(Capsule())
+            }
+            .quietButton(radius: 13)
+            .keyboardShortcut("t", modifiers: [])
             arrow(-1, name: "上个月")
             arrow(1, name: "下个月")
         }
@@ -156,7 +157,7 @@ struct Panel: View {
                 .font(.system(size: 13, weight: .semibold)).frame(width: 25, height: 28)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).disabled(!Day.bounds.contains(next))
+        .quietButton().disabled(!Day.bounds.contains(next))
         .accessibilityLabel(name).help(name)
 
     }
@@ -165,15 +166,16 @@ struct Panel: View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 if model.options.weekNumbers {
-                    Text("周").font(.system(size: 10)).foregroundStyle(palette.subtle)
-                        .frame(width: 28).help("ISO 周数，以当行星期一为准")
+                    WeekLabel(text: "周", height: 24, palette: palette)
+                        .accessibilityLabel("ISO 周数").help("ISO 周数，以当行星期一为准")
                 }
                 ForEach(0..<7, id: \.self) { column in
                     let weekday = (column + (model.options.mondayFirst ? 1 : 0)) % 7
                     Text(Day.weekdays[weekday])
+                        .accessibilityLabel("星期" + Day.weekdays[weekday])
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(weekday == 0 || weekday == 6 ? palette.orange : palette.subtle)
-                        .frame(width: model.options.weekNumbers ? 48 : 52, height: 24)
+                        .frame(width: WeekLabel.dayWidth(showWeeks: model.options.weekNumbers), height: 24)
                 }
             }
             MonthPages(model: model, viewport: model.viewport, palette: palette)
@@ -205,14 +207,14 @@ struct Panel: View {
                         }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).help("查看当日安排")
+            }.quietButton().help("查看当日安排")
             Button("近期日程") { model.showAgenda(.upcoming) }
-                .buttonStyle(.plain).foregroundStyle(palette.violet).keyboardShortcut("l").help("查看未来 14 天的日程 ⌘L")
+                .quietButton().foregroundStyle(palette.violet).keyboardShortcut("l").help("查看未来 14 天的日程 ⌘L")
             Button { model.scope = .day; model.edit() } label: {
                 Label("新建", systemImage: "plus")
                     .font(.system(size: 13, weight: .medium)).padding(.horizontal, 13).frame(height: 31)
                     .background(palette.violet, in: Capsule()).foregroundStyle(palette.paper)
-            }.buttonStyle(.plain).keyboardShortcut("n").help("新建日程 ⌘N")
+            }.quietButton(radius: 16).keyboardShortcut("n").help("新建日程 ⌘N")
         }.padding(.horizontal, 20).padding(.bottom, 12).frame(height: 58)
     }
 
@@ -247,7 +249,7 @@ struct Panel: View {
                     } label: {
                         Text(model.refreshing ? "正在更新…" : (reason.map { $0 + " · 重试" } ?? "暂无调休 · 获取"))
                             .font(.system(size:11,weight:.medium)).foregroundStyle(palette.violet)
-                    }.buttonStyle(.plain).disabled(model.refreshing).fixedSize()
+                    }.quietButton().disabled(model.refreshing).fixedSize()
                         .help("从 holiday-cn 获取 \(day.year) 年调休，仅更新这一年")
                         .accessibilityLabel("获取 \(day.year) 年调休数据")
                 }
@@ -262,12 +264,33 @@ struct Panel: View {
                         Text("黄历详情").font(.system(size: 12, weight: .medium))
                         Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
                     }.foregroundStyle(palette.violet).contentShape(Rectangle())
-                }.buttonStyle(.plain).help("查看黄历详情 ↩")
+                }.quietButton().help("查看黄历详情 ↩")
             }
         }
         .padding(.horizontal, 14).frame(maxWidth: .infinity).frame(height: 85)
         .background(palette.wash, in: RoundedRectangle(cornerRadius: 14))
         .padding(.horizontal, 18).frame(maxHeight: .infinity)
+    }
+}
+
+private struct WeekLabel: View {
+    let text: String
+    let height: CGFloat
+    let palette: Palette
+    var current = false
+
+    static func dayWidth(showWeeks: Bool) -> CGFloat { showWeeks ? 49 : 52 }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: current ? .bold : .medium, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(current ? palette.violet : palette.subtle)
+            .frame(width: 15, height: height, alignment: .trailing)
+            .padding(.trailing, 6)
+            .overlay(alignment: .trailing) {
+                Rectangle().fill(palette.ink.opacity(0.10)).frame(width: 1)
+            }
     }
 }
 
@@ -316,10 +339,9 @@ private struct MonthPage: View {
                 HStack(spacing: 0) {
                     if model.options.weekNumbers {
                         let monday = days[week * 7 + (model.options.mondayFirst ? 0 : 1)].date
-                        Text(String(monday.isoWeek)).font(.system(size: 11, design: .rounded)).monospacedDigit()
-                            .foregroundStyle(palette.subtle).frame(width: 24, height: height - 8)
-                            .background(palette.wash, in: RoundedRectangle(cornerRadius: 7))
-                            .padding(.trailing, 4).accessibilityLabel("第\(monday.isoWeek)周")
+                        let current = days[week * 7].date <= model.today && model.today <= days[week * 7 + 6].date
+                        WeekLabel(text: String(monday.isoWeek), height: height, palette: palette, current: current)
+                            .accessibilityLabel("第\(monday.isoWeek)周")
                     }
                     ForEach(0..<7, id: \.self) { column in
                         cell(days[week * 7 + column], height: height)
@@ -332,7 +354,7 @@ private struct MonthPage: View {
     private func cell(_ info: DayInfo, height: CGFloat) -> some View {
         DayButton(info: info, mark: model.mark(for: info), hasEvents: model.hasEvents(info),
                   source: model.externalRows[info.date]?.first?.externalColor, today: model.today,
-                  selected: model.selected, month: month, width: model.options.weekNumbers ? 48 : 52,
+                  selected: model.selected, month: month, width: WeekLabel.dayWidth(showWeeks: model.options.weekNumbers),
                   height: height, palette: palette) {
             model.select(info.date)
         }
@@ -381,10 +403,12 @@ private struct DayButton: View {
     let palette: Palette
     let choose: () -> Void
     @State private var hover = false
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let current = info.date == today
         let picked = info.date == selected
+        let adjacent = !current && !picked && info.date.month != month.month
         let rest = mark.map { $0.kind == .rest } ?? info.date.weekend
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
         let fill = current ? Palette.todayFill : (hover || picked ? palette.wash : .clear)
@@ -395,7 +419,7 @@ private struct DayButton: View {
                     .foregroundStyle(current ? Palette.todayInk : rest ? palette.orange : palette.ink)
                 Text(info.caption)
                     .font(.system(size: 10.5, weight: info.notable ? .medium : .regular))
-                    .foregroundStyle(current ? Palette.todayInk : info.notable ? palette.violet : palette.subtle)
+                    .foregroundStyle(current ? Palette.todayInk : info.notable ? palette.violet : adjacent ? palette.ink : palette.subtle)
                     .lineLimit(1).minimumScaleFactor(0.8)
             }
             .frame(width: width - 4, height: min(61, height - 5))
@@ -414,10 +438,10 @@ private struct DayButton: View {
                 }
             }
             .frame(width: width, height: height)
-            .opacity(current || info.date.month == month.month ? 1 : 0.47)
+            .opacity(adjacent ? (contrast == .increased ? 0.85 : 0.56) : 1)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .quietButton(hover: false, radius: 11, inset: 0)
         .onHover { hover = $0 }
         .accessibilityLabel([current ? "今天" : nil, info.date.label, info.lunar?.title, info.caption, mark?.reason, hasEvents ? "有日程" : nil]
             .compactMap { $0 }.joined(separator: "，"))
@@ -428,54 +452,139 @@ private struct DayButton: View {
 private struct MonthPicker: View {
     @ObservedObject var model: ClockModel
     let palette: Palette
-    @State private var year: Int
+    @State private var input = ""
+    @FocusState private var enteringYear: Bool
+    private var picker: MonthSelection { model.monthPicker }
 
-    init(model: ClockModel, palette: Palette) {
-        self.model = model
-        self.palette = palette
-        _year = State(initialValue: model.selected.year)
-    }
-
-    private func yearCaption(_ year: Int) -> String {
+    private func lunarYear(_ year: Int) -> (name: String, festival: String) {
         guard let cny = model.almanac.solarDate(lunarYear: year, month: 1, day: 1),
-              let title = model.almanac.lunar(cny)?.yearTitle else { return String(year) + "年" }
-        return "\(year) · \(title) · \(cny.month)月\(cny.day)日春节"
+              let title = model.almanac.lunar(cny)?.yearTitle else { return ("", "") }
+        return (title, "\(cny.month)月\(cny.day)日春节")
     }
 
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 18) {
             HStack {
-                Button { model.screen = .calendar } label: { Label("月历",systemImage:"chevron.left") }
-                    .buttonStyle(.borderless)
+                Button { model.backFromMonthPicker() } label: {
+                    Label(picker.choosingYear ? "选月" : "月历", systemImage: "chevron.left")
+                }.quietButton()
                 Spacer()
-                Text("选择年月").font(.headline)
+                Button("今天") { model.showToday() }.quietButton().keyboardShortcut("t", modifiers: [])
+            }
+            .foregroundStyle(palette.violet)
+            .overlay { Text(picker.choosingYear ? "选择年份" : "选择月份").font(.headline) }
+            HStack {
+                step(-1)
                 Spacer()
-                Button("今天") { model.showToday() }.buttonStyle(.borderless)
-            }
-            HStack(spacing: 14) {
-                Button { year -= 1 } label: { Image(systemName: "chevron.left") }.disabled(year <= 1901)
-                Picker("年份", selection: $year) {
-                    ForEach(1901...2100, id: \.self) { value in
-                        Text(yearCaption(value)).tag(value)
-                    }
-                }.labelsHidden().frame(width: 244)
-                Button { year += 1 } label: { Image(systemName: "chevron.right") }.disabled(year >= 2100)
-            }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 12) {
-                ForEach(1...12, id: \.self) { month in
-                    let active = model.selected.year == year && model.selected.month == month
-                    Button {
-                        model.select(Day(year, month, min(model.selected.day, Day(year, month, 1).length)))
-                        model.screen = .calendar
-                    } label: {
-                        Text("\(month) 月").font(.system(size: 16, weight: .medium))
-                            .frame(maxWidth: .infinity).frame(height: 61)
-                            .foregroundStyle(active ? palette.paper : palette.violet)
-                            .background(active ? palette.violet : palette.wash, in: RoundedRectangle(cornerRadius: 12))
-                    }.buttonStyle(.plain)
+                if picker.choosingYear {
+                    Text("\(String(picker.range.lowerBound)) – \(String(picker.range.upperBound)) 年")
+                        .font(.system(size: 19, weight: .semibold)).monospacedDigit()
+                } else {
+                    Button { model.monthPicker.showYears() } label: {
+                        HStack(spacing: 7) {
+                            Text("\(String(picker.year)) 年").font(.system(size: 20, weight: .semibold)).monospacedDigit()
+                            Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold))
+                        }.foregroundStyle(palette.violet)
+                            .padding(.horizontal, 16).frame(height: 36).background(palette.wash, in: Capsule())
+                    }.quietButton().help("选择年份")
+                        .accessibilityLabel("选择年份，当前为\(String(picker.year))年")
                 }
+                Spacer()
+                step(1)
+            }.frame(height: 36)
+            if picker.choosingYear {
+                yearGrid.background(CalendarWheelArea(model: model))
+                yearEntry
+            } else {
+                let info = lunarYear(picker.year)
+                Text(info.name + " · " + info.festival)
+                    .font(.callout).foregroundStyle(palette.subtle)
+                monthGrid.background(CalendarWheelArea(model: model))
+                Text("点上方年份可按十年浏览，也可直接输入年份")
+                    .font(.caption).foregroundStyle(palette.subtle)
             }
         }
-        .padding(22).frame(maxHeight: .infinity)
+        .padding(.horizontal, 22).frame(maxHeight: .infinity)
+        .onChange(of: picker.decade) { _ in input = "" }
+    }
+
+    private func step(_ direction: Int) -> some View {
+        let title = picker.choosingYear ? (direction < 0 ? "前十年" : "后十年") : (direction < 0 ? "上一年" : "下一年")
+        return Button { model.monthPicker.step(direction) } label: {
+            Image(systemName: direction < 0 ? "chevron.left" : "chevron.right")
+                .font(.system(size: 14, weight: .semibold)).frame(width: 36, height: 36)
+                .background(palette.wash, in: Circle()).contentShape(Rectangle())
+        }
+        .quietButton().disabled(!picker.canStep(direction))
+        .accessibilityLabel(Text(title)).help(title + "（" + (direction < 0 ? "Page Up" : "Page Down") + "）")
+    }
+
+    private var monthGrid: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 10) {
+            ForEach(1...12, id: \.self) { month in
+                let active = model.selected.year == picker.year && model.selected.month == month
+                let current = model.today.year == picker.year && model.today.month == month
+                Button { model.chooseMonth(month) } label: {
+                    Text("\(month) 月").font(.system(size: 16, weight: .medium))
+                        .frame(maxWidth: .infinity).frame(height: 64)
+                }
+                .buttonStyle(PickerCellStyle(palette: palette, active: active, current: current)).buttonFocus(radius: 12)
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+    }
+
+    private var yearGrid: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 10) {
+            ForEach(Array(picker.cells), id: \.self) { value in
+                let info = lunarYear(value)
+                let active = picker.year == value
+                Button { model.monthPicker.choose(value) } label: {
+                    VStack(spacing: 3) {
+                        Text(String(value)).font(.system(size: 16, weight: .semibold)).monospacedDigit()
+                        Text(info.name).font(.caption).opacity(0.85)
+                    }.frame(maxWidth: .infinity).frame(height: 64)
+                }
+                .buttonStyle(PickerCellStyle(palette: palette, active: active, current: model.today.year == value,
+                                             adjacent: !picker.range.contains(value))).buttonFocus(radius: 12)
+                .help(info.festival)
+                .accessibilityLabel("\(String(value))年，\(info.name)，\(info.festival)")
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+    }
+
+    private var yearEntry: some View {
+        let target = MonthSelection.typedYear(input)
+        return HStack(spacing: 10) {
+            TextField("输入年份", text: $input).frame(width: 94)
+                .focused($enteringYear)
+                .task {
+                    // Wait until SwiftUI has replaced the focused year button with this field.
+                    await Task.yield()
+                    if !Task.isCancelled { enteringYear = true }
+                }
+                .onSubmit { if let target { model.monthPicker.choose(target) } }
+            Button("前往") { if let target { model.monthPicker.choose(target) } }.disabled(target == nil)
+            Text("1901 – 2100 年").font(.caption)
+                .foregroundStyle(input.count >= 4 && target == nil ? palette.orange : palette.subtle)
+        }.frame(height: 30)
+    }
+}
+
+private struct PickerCellStyle: ButtonStyle {
+    let palette: Palette
+    let active: Bool
+    let current: Bool
+    var adjacent = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12)
+        return configuration.label
+            .foregroundStyle(active ? palette.paper : (adjacent ? palette.subtle : palette.violet))
+            .background(active ? palette.violet : palette.wash, in: shape)
+            .overlay { if current && !active { shape.strokeBorder(palette.orange, lineWidth: 1.5) } }
+            .contentShape(shape)
+            .opacity(configuration.isPressed ? 0.72 : 1)
     }
 }

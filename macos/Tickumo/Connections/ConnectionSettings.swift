@@ -13,17 +13,17 @@ struct ConnectionSettings: View {
     @State private var secret = ""
     @State private var mobile = ""
     @State private var color = 0
-    @State private var confirm = ""
+    @State private var confirmation: ConnectionAlert?
+    @State private var dialog: ConnectionSheet?
     @State private var readOnly = true
-    @State private var copied = false
-    @State private var copiedScopes = false
-    @State private var future = true
-    @State private var limit = 30
+    @State private var copied: Bool?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if model.settingsPage == .mcp {
                 mcp
+            } else if hub.locked && hub.busy {
+                HStack { ProgressView().controlSize(.small); note("正在重新读取连接…") }
             } else if hub.locked {
                 note(hub.message)
                 Button("重新读取连接") { hub.start(model) }
@@ -50,13 +50,20 @@ struct ConnectionSettings: View {
                 }
             }
         }
-        .onChange(of: mobile) { _ in confirm = "" }
-        .onChange(of: appID) { _ in confirm = "" }
+        .sheet(item: $dialog) { ConnectionDetails(hub: hub, dialog: $0, palette: palette) }
+        .alert(confirmation?.title ?? "", isPresented: Binding(
+            get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), presenting: confirmation
+        ) { action in
+            Button("取消", role: .cancel) {}
+            Button(action.button, role: action.destructive ? .destructive : nil) { perform(action) }
+        } message: { action in
+            Text(action.message)
+        }
         .onChange(of: hub.links.count) { _ in
             if [.ics, .dav, .feishu].contains(model.settingsPage) { model.showSettings(.agenda) }
         }
         .onDisappear {
-            confirm = ""
+            confirmation = nil
             feed = ""
             password = ""
             secret = ""
@@ -79,7 +86,7 @@ struct ConnectionSettings: View {
                 } label: {
                     Circle().fill(palette.source(index)).frame(width:17,height:17)
                         .overlay { if color == index { Image(systemName:"checkmark").font(.system(size:10,weight:.bold)).foregroundStyle(.white) } }
-                }.buttonStyle(.plain).accessibilityLabel(["绿色","蓝色","橙色","粉色","紫色"][index])
+                }.quietButton().accessibilityLabel(["绿色","蓝色","橙色","粉色","紫色"][index])
             }
         }
     }
@@ -134,17 +141,9 @@ struct ConnectionSettings: View {
             Spacer()
             Link("打开飞书日历",destination:URL(string:"https://www.feishu.cn/calendar")!)
         }.font(.callout)
-        DisclosureGroup("接入步骤与权限") {
-            VStack(alignment:.leading,spacing:7) {
-                note("1. 创建企业自建应用并添加机器人。")
-                note("2. 在权限管理中批量导入日历和手机号查询权限，按需发布并完成审批。")
-                Button(copiedScopes ? "已复制权限 JSON" : "复制权限 JSON") {
-                    NSPasteboard.general.clearContents()
-                    copiedScopes = NSPasteboard.general.setString(#"{"scopes":{"tenant":["calendar:calendar","contact:user.id:readonly"]}}"#,forType:.string)
-                }
-                note("3. 连接成功后，在飞书日历里订阅「刻豆 · 日程」。")
-            }.padding(.top,6)
-        }.font(.callout)
+        Button { model.menuBar?.settings.showFeishuHelp() } label: {
+            Label("接入步骤与权限", systemImage: "book")
+        }.buttonStyle(.link)
         if let writer, writer.kind != .feishu { note("已有双向日历，请先断开后再连接飞书。") }
         else if let writer {
             note("已连接「"+writer.label+"」。请返回「日程」编辑凭据、检查同步记录或修复共享。")
@@ -154,24 +153,11 @@ struct ConnectionSettings: View {
             SecureField("App Secret",text:$secret)
             RecipientField(number:$mobile)
             let account = appID.trimmingCharacters(in:.whitespacesAndNewlines)
-            if confirm == "create", let number = FeishuClient.phone(mobile), !secret.isEmpty {
-                note("将新建「刻豆 · 日程」，并向" + FeishuClient.recipient(number) + " 的飞书用户授予编辑权限。请核对接收人。")
-                HStack {
-                    Button("取消") { confirm = "" }
-                    Button("确认创建并共享") {
-                        confirm = ""
-                        var link = CalendarLink(.feishu,name:"刻豆 · 日程",endpoint:"")
-                        link.account = account
-                        link.secret = secret
-                        link.mobile = number
-                        hub.connectFeishu(link)
-                    }.buttonStyle(.borderedProminent)
-                }
-            } else {
-                note("请填写自己的飞书手机号。下一步将核对日历的共享对象。")
-                Button("核对共享对象…") { confirm = "create" }.buttonStyle(.borderedProminent)
-                    .disabled(account.isEmpty || secret.isEmpty || FeishuClient.phone(mobile) == nil)
-            }
+            note("请填写自己的飞书手机号。下一步将核对日历的共享对象。")
+            Button("核对共享对象…") {
+                if let number = FeishuClient.phone(mobile) { confirmation = .create(number) }
+            }.buttonStyle(.borderedProminent)
+                .disabled(account.isEmpty || secret.isEmpty || FeishuClient.phone(mobile) == nil)
         }
     }
 
@@ -203,30 +189,29 @@ struct ConnectionSettings: View {
                 Text(failure.message).font(.caption).foregroundStyle(palette.orange)
             }
             if let review = hub.reviews[link.id] {
-                note(review.text)
-                if link.lastSuccess == nil { note("确认后会持续同步符合条件的本地日程，含 MCP 写入的记录。时区为 \(link.zone)。") }
+                Button {
+                    dialog = .review(link.id, review)
+                } label: {
+                    Label("查看同步变更…", systemImage: "arrow.triangle.2.circlepath")
+                }.buttonStyle(.borderedProminent)
                 if !review.removals.isEmpty {
-                    ForEach(review.removals,id:\.self) { row in Text(row).font(.caption).foregroundStyle(palette.orange) }
+                    Text("含 \(review.removals.count) 项移除，请先核对。").font(.caption).foregroundStyle(palette.orange)
                 }
-                Button("确认并同步") { hub.sync(link.id,approval:review.proof) }.buttonStyle(.borderedProminent)
             }
             HStack(spacing:9) {
                 if !link.paused && link.needsShare != true {
                     Button("同步") { hub.sync(link.id) }
                     if !link.items.isEmpty {
-                        Button(hub.preview == link.id ? "收起" : "预览") {
-                            hub.preview = hub.preview == link.id ? nil : link.id
-                            limit = 30
-                        }
+                        Button("预览") { model.menuBar?.settings.showPreview(link.id) }
                     }
                 }
                 if link.paused {
                     Button("继续") { var next = link; next.paused = false; hub.configure(next) }
                 }
                 if link.kind == .feishu && (link.needsShare == true || link.missingCalendar == true) {
-                    Button("修复共享…") { confirm = "share-" + link.id }
+                    Button("修复共享…") { confirmation = .share(link.id, link.mobile, link.endpoint) }
                 }
-                Button("编辑") { confirm = ""; hub.message = ""; hub.editing = link.id }
+                Button("编辑") { hub.message = ""; hub.editing = link.id }
                 Spacer()
                 Menu {
                     if !link.paused {
@@ -238,107 +223,98 @@ struct ConnectionSettings: View {
                         }
                     }
                     if link.kind == .feishu && link.needsShare != true && link.missingCalendar != true {
-                        Button("修复共享…") { confirm = "share-" + link.id }
+                        Button("修复共享…") { confirmation = .share(link.id, link.mobile, link.endpoint) }
                     }
                     Divider()
-                    Button("断开连接…") { confirm = link.id }
+                    Button("断开连接…") { confirmation = .disconnect(link.id, link.label) }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel("更多日历操作").help("同步间隔、暂停与断开")
             }.buttonStyle(.link).font(.system(size:12))
             if let failures = link.failures,!failures.isEmpty {
-                DisclosureGroup("最近错误 · \(failures.count)") {
-                    VStack(alignment:.leading,spacing:6) {
-                        ForEach(Array(failures.enumerated()),id:\.offset) { _,failure in
-                            note(failure.date.formatted(date:.abbreviated,time:.standard) + "  " + failure.message)
-                        }
-                        Button("清除记录") { hub.clearHistory(link.id) }.buttonStyle(.link)
-                    }.padding(.top,5)
-                }.font(.caption)
-            }
-            if link.kind == .feishu && confirm == "share-" + link.id {
-                note("将向" + FeishuClient.recipient(link.mobile) + " 的飞书用户授予此日历的编辑权限。")
-                HStack {
-                    Button("取消") { confirm = "" }
-                    Button("确认共享") { confirm = ""; hub.connectFeishu(link) }
-                        .disabled(FeishuClient.phone(link.mobile) == nil)
-                }
+                Button("最近错误 · \(failures.count)") { dialog = .errors(link.id) }
+                    .buttonStyle(.link).font(.caption)
             }
             if link.kind == .feishu && link.missingCalendar == true {
-                if confirm == "replace-" + link.id {
-                    note("将再次核对原日历。若仍找不到，会新建日历并向" + FeishuClient.recipient(link.mobile) + " 的用户授予编辑权。保留本机日程，上传前需另行确认。")
-                    HStack {
-                        Button("取消") { confirm = "" }
-                        Button("确认新建并共享") {
-                            confirm = ""
-                            hub.recreateFeishu(link.id,replacing:link.endpoint)
-                        }
-                    }
-                } else {
-                    note("原日历无法访问，已暂停自动重试。请先核对权限或修复共享。")
-                    Button("原日历已删除，重新连接…") { confirm = "replace-" + link.id }.buttonStyle(.link)
-                }
+                note("原日历无法访问，已暂停自动重试。请先核对权限或修复共享。")
+                Button("原日历已删除，重新连接…") {
+                    confirmation = .replace(link.id, link.mobile, link.endpoint)
+                }.buttonStyle(.link)
             }
-            if confirm == link.id {
-                note("仅清除本机的连接、凭据与缓存，保留已写入的本地和云端日程。")
-                HStack {
-                    Button("取消") { confirm = "" }
-                    Button("确认断开",role:.destructive) { hub.disconnect(link.id); confirm = "" }
-                }
-            }
-            if hub.preview == link.id { eventPreview(link) }
         }.padding(12).background(palette.wash,in:RoundedRectangle(cornerRadius:12)).disabled(hub.busy)
     }
 
-    private func eventPreview(_ link:CalendarLink) -> some View {
-        let events = link.items.filter { !future || $0.end >= model.today }.sorted {
-            ($0.start,$0.minute ?? -1) < ($1.start,$1.minute ?? -1)
-        }
-        return VStack(alignment:.leading,spacing:7) {
-            Picker("预览范围",selection:$future) {
-                Text("今天起").tag(true); Text("全部").tag(false)
-            }.labelsHidden().pickerStyle(.segmented)
-            if events.isEmpty { note("这个范围内没有只读日程。") }
-            ForEach(Array(events.prefix(limit).enumerated()),id:\.offset) { _,event in
-                Button {
-                    model.select(max(future ? model.today : ICalendar.range(model.today).lowerBound,event.start))
-                    model.showAgenda()
-                } label: {
-                    HStack {
-                        Text(event.start.iso + (event.minute.map { " "+Day.clock($0) } ?? "")).monospacedDigit()
-                        Text(event.title).lineLimit(1)
-                        Spacer()
-                        Image(systemName:"chevron.right")
-                    }
-                }.buttonStyle(.plain).font(.caption)
+    private func perform(_ action: ConnectionAlert) {
+        guard !hub.busy, !hub.locked else { return }
+        switch action {
+        case let .create(number):
+            let account = appID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !account.isEmpty, !secret.isEmpty, number == FeishuClient.phone(mobile), writer == nil else { return }
+            var link = CalendarLink(.feishu, name: "刻豆 · 日程", endpoint: "")
+            link.account = account
+            link.secret = secret
+            link.mobile = number
+            hub.connectFeishu(link)
+        case let .disconnect(id, name):
+            guard hub.links.contains(where: { $0.id == id && $0.label == name }) else { return }
+            hub.disconnect(id)
+        case let .share(id, number, endpoint), let .replace(id, number, endpoint):
+            guard let link = hub.links.first(where: { $0.id == id && $0.kind == .feishu }),
+                  link.mobile == number, FeishuClient.phone(number) != nil, link.endpoint == endpoint else {
+                hub.message = "共享对象或日历已变化，请核对连接中的手机号和日历。"
+                return
             }
-            if events.count > limit { Button("显示更多") { limit += 30 } }
+            if case .replace = action { hub.recreateFeishu(id, replacing: endpoint) }
+            else { hub.connectFeishu(link) }
         }
     }
 
+    static func copyPrompt(_ prompt: String, to pasteboard: NSPasteboard) -> Bool {
+        pasteboard.clearContents()
+        return pasteboard.setString(prompt, forType: .string)
+    }
+
     @ViewBuilder private var mcp:some View {
-        note("客户端通过标准输入输出访问本地日程。退出刻豆后仍可用，不读取订阅链接或密码。")
-        Picker("访问方式",selection:$readOnly) {
-            Text("只读 · 3 个工具").tag(true)
-            Text("读写 · 6 个工具").tag(false)
-        }.pickerStyle(.segmented).labelsHidden().onChange(of:readOnly) { _ in copied = false }
-        note(readOnly ? "可列出、搜索和查询下一项日程。" : "还可新增、修改和删除。写入会参与已启用的双向同步，请只交给可信客户端。")
-        if AgendaBridge.needsInstallWarning(Bundle.main.bundleURL) {
-            Label("建议先把刻豆移到「应用程序」再复制，移动后原路径会失效。",systemImage:"folder.badge.questionmark")
-                .font(.caption).foregroundStyle(palette.orange)
+        let prompt = AgendaBridge.setupPrompt(readOnly: readOnly)
+        SettingsGroup(name: "选择 AI 可用的权限", palette: palette, spacing: 10) {
+            Picker("访问方式", selection: $readOnly) {
+                Text("只读 · 3 个工具").tag(true)
+                Text("读写 · 6 个工具").tag(false)
+            }.pickerStyle(.segmented).labelsHidden().onChange(of: readOnly) { _ in copied = nil }
+            note(readOnly ? "只读模式可列出、搜索和查询下一项本地日程。" : "读写模式还可新增、修改和删除本地日程。")
+            if !readOnly {
+                Label("写入可能同步到飞书或 CalDAV，仅授权给可信客户端。", systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(palette.orange).fixedSize(horizontal: false, vertical: true)
+            }
         }
-        if !readOnly {
-            Label("修改和删除可能同步到云端。请先用 dry_run 预览，再用 ref 确认目标。",systemImage:"exclamationmark.triangle")
-                .font(.caption).foregroundStyle(palette.orange)
+        SettingsGroup(name: "接入 AI 客户端", palette: palette, spacing: 12) {
+            Text("把提示词粘贴到支持 MCP 的 AI 客户端对话框，让它帮你完成配置。")
+                .fixedSize(horizontal: false, vertical: true)
+            if AgendaBridge.needsInstallWarning(Bundle.main.bundleURL) {
+                note("建议先将刻豆移到「应用程序」。移动后需重新复制提示词。")
+            }
+            if let prompt {
+                Button {
+                    copied = Self.copyPrompt(prompt, to: .general)
+                } label: {
+                    Label(copied == true ? "已复制提示词" : "复制提示词", systemImage: copied == true ? "checkmark" : "doc.on.doc")
+                }
+                .buttonStyle(PrimaryActionStyle(palette: palette)).buttonFocus(radius: 16)
+                .task(id: copied) {
+                    guard copied != nil else { return }
+                    do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
+                    copied = nil
+                }
+                if copied == false { note("无法写入剪贴板，请打开预览手动复制。") }
+                Button { dialog = .prompt(prompt, readOnly) } label: {
+                    Label("预览提示词", systemImage: "doc.text.magnifyingglass")
+                }.buttonStyle(.link)
+            } else {
+                note("无法生成提示词，请检查应用和数据目录的路径中是否含有换行或控制字符。")
+            }
+            note("提示词包含本机路径，不含日程内容或账号凭据。")
         }
-        Text(AgendaBridge.config(readOnly:readOnly)).font(.system(size:11,design:.monospaced))
-            .textSelection(.enabled).fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading)
-            .padding(10).background(palette.wash,in:RoundedRectangle(cornerRadius:10))
-        Button(copied ? "已复制配置" : (readOnly ? "复制只读配置" : "复制读写配置")) {
-            NSPasteboard.general.clearContents()
-            copied = NSPasteboard.general.setString(AgendaBridge.config(readOnly:readOnly),forType:.string)
-        }.buttonStyle(.borderedProminent)
-        note("合并到客户端的 mcpServers 后重启客户端。移动应用后请重新复制。")
+        note("退出刻豆后，客户端仍可按所选权限访问本地日程。接入后试着问 AI「这周有哪些日程？」")
     }
 }
 
@@ -400,7 +376,7 @@ struct ConnectionEditor: View {
                     Button { color = index } label: {
                         Circle().fill(palette.source(index)).frame(width:18,height:18)
                             .overlay { if color == index { Image(systemName:"checkmark").font(.caption.bold()).foregroundStyle(.white) } }
-                    }.buttonStyle(.plain).accessibilityLabel(["绿色","蓝色","橙色","粉色","紫色"][index])
+                    }.quietButton().accessibilityLabel(["绿色","蓝色","橙色","粉色","紫色"][index])
                 }
             }
             if hub.busy { ProgressView().controlSize(.small) }

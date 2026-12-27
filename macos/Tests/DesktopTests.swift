@@ -2,6 +2,7 @@ import AppKit
 
 extension CalendarTests {
     static func desktopTests(resources: URL, temp: URL, now: Date) throws {
+        resizeTests()
         let suite = "TickumoDesktopTests." + UUID().uuidString
         let prefs = UserDefaults(suiteName: suite)!
         defer { prefs.removePersistentDomain(forName: suite) }
@@ -85,6 +86,43 @@ extension CalendarTests {
         check(restored.widgets == model.widgets && restored.cardPositions == model.cardPositions, "desktop persistence")
     }
 
+    private static func resizeTests() {
+        let frame = CGRect(x: -550, y: 300, width: 350, height: 250)
+        let work = CGRect(x: -1024, y: 30, width: 1024, height: 740)
+        let minimum = CGSize(width: 300, height: 200)
+        let sample: [(CardEdge, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (.left, 4, 100, -12, 0), (.right, 346, 100, 12, 0),
+            (.top, 120, 246, 0, 15), (.bottom, 120, 4, 0, -15),
+            (.topLeft, 12, 238, -12, 15), (.topRight, 338, 238, 12, 15),
+            (.bottomLeft, 12, 12, -12, -15), (.bottomRight, 338, 12, 12, -15)
+        ]
+        for (edge, x, y, dw, dh) in sample {
+            check(CardEdge.at(CGPoint(x: x, y: y), in: frame.size) == edge, "visible edge hits \(edge)")
+            let resized = edge.resize(frame, delta: CGPoint(x: 12, y: 15), minimum: minimum, area: work)
+            check(resized == CGRect(x: frame.minX - min(dw, 0), y: frame.minY - min(dh, 0),
+                                    width: frame.width + dw, height: frame.height + dh), "anchor \(edge)")
+            for sign in [-1.0, 1.0] {
+                let clamped = edge.resize(frame, delta: CGPoint(x: 3000 * sign, y: 3000 * sign), minimum: minimum, area: work)
+                check(work.contains(clamped) && clamped.width >= minimum.width && clamped.height >= minimum.height,
+                      "clamp \(edge) on secondary display")
+            }
+        }
+        for point in [CGPoint(x: 10, y: 90), CGPoint(x: 90, y: 239), CGPoint(x: -1, y: 1), CGPoint(x: 200, y: 135)] {
+            check(CardEdge.at(point, in: frame.size) == nil, "leave content and outside alone")
+        }
+        let input = NavigationInput()
+        input.receive(.keyDown, key: 0)
+        check(!input.keyboard, "typing should not activate button outlines")
+        input.receive(.keyDown, key: 48)
+        check(input.keyboard, "Tab reveals button focus")
+        input.receive(.leftMouseDown)
+        check(!input.keyboard, "click dismisses keyboard outline without removing focus")
+        input.receive(.keyDown, key: 124)
+        check(input.keyboard, "arrow navigation restores keyboard outline")
+        input.receive(.rightMouseDown)
+        check(!input.keyboard, "right click returns to pointer navigation")
+    }
+
     static func desktopImages(menu: MenuBar, directory: URL, now: Date) throws {
         let model = menu.model
         let old = model.widgets
@@ -118,6 +156,30 @@ extension CalendarTests {
         model.widgets.titles = true
         try grab(.today, "card-today")
         try grab(.month, "card-month")
+        let month = panel(.month)
+        let edge = CGPoint(x: month.frame.width - 4, y: month.frame.height / 2)
+        guard let resize = month.contentView?.hitTest(edge) as? CardResizeGrip else { fatalError("right resize edge") }
+        func rightEdge(_ type: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: edge, modifierFlags: [], timestamp: 1,
+                               windowNumber: month.windowNumber, context: nil, eventNumber: 1,
+                               clickCount: 1, pressure: 1)!
+        }
+        resize.mouseDown(with: rightEdge(.leftMouseDown))
+        try grab(.month, "card-resize")
+        resize.mouseUp(with: rightEdge(.leftMouseUp))
+        resize.clearHighlight()
+        check(model.widgets.month.manual == nil, "pressing the edge alone does not persist a size")
+        let saved = model.widgets
+        model.widgets.month.manual = model.widgets.minimum(.month)
+        model.desktopAnchor = Day(2026,12,1)
+        try grab(.month, "card-month-compact")
+        model.desktopAnchor = Day(2026,10,1)
+        try grab(.month, "card-month-holidays")
+        model.desktopAnchor = Day(2026,12,1)
+        model.widgets.month.typeSize = 120
+        try grab(.month, "card-month-large-type")
+        model.desktopAnchor = nil
+        model.widgets = saved
         model.widgets.choose("next")
         try grab(.countdown, "card-countdown")
         model.widgets.choose("festival")
@@ -128,10 +190,22 @@ extension CalendarTests {
         try grab(.month, "card-three")
         model.widgets.period = .week
         try grab(.month, "card-week")
+        for kind in CardKind.allCases {
+            let card = panel(kind)
+            let content = card.contentView!
+            for edge in CardEdge.allCases {
+                let rect = edge.zone(in: content.bounds.size)
+                let hit = content.hitTest(CGPoint(x: rect.midX, y: rect.midY))
+                check(hit is CardResizeGrip, "resize overlay on \(kind) \(edge)")
+            }
+            check(!(content.hitTest(CGPoint(x: 55, y: 55)) is CardResizeGrip), "forward interior \(kind)")
+        }
         model.widgets.common.opacity = 0.55
         model.widgets.common.passThrough = true
         check(panel(.today).ignoresMouseEvents && panel(.month).alphaValue < 0.6, "mouse through")
+        check(!(panel(.today).contentView!.hitTest(CGPoint(x: 5, y: 50)) is CardResizeGrip), "pass-through edge")
         controller.togglePeek()
+        check(panel(.today).contentView!.hitTest(CGPoint(x: 5, y: 50)) is CardResizeGrip, "peeking enables edges")
         check(model.desktopPeeking && controller.contextMenu().item(withTitle: "结束临时查看") != nil, "peek exit command")
         check(controller.peeking && !panel(.today).ignoresMouseEvents && panel(.month).level == .floating, "peek overrides")
         controller.finishPeek()
@@ -141,26 +215,39 @@ extension CalendarTests {
         model.widgets.common = CardInteraction()
         let today = panel(.today)
         let countdown = panel(.countdown)
-        func findGrip(_ view: NSView) -> CardResizeGrip.Grip? {
-            if let grip = view as? CardResizeGrip.Grip { return grip }
-            for child in view.subviews {
-                if let grip = findGrip(child) { return grip }
+        func findGrip(_ card: NSWindow) -> CardResizeGrip? {
+            card.contentView?.subviews.compactMap { $0 as? CardResizeGrip }.first
+        }
+        func drag(_ card: NSWindow, _ edge: CardEdge, by delta: CGPoint) {
+            let start = card.frame
+            let zone = edge.zone(in: start.size)
+            let hit = CGPoint(x: zone.midX, y: zone.midY)
+            guard let grip = card.contentView?.hitTest(hit) as? CardResizeGrip else { fatalError("missing resize zone") }
+            func mouse(_ type: NSEvent.EventType, _ change: CGPoint) -> NSEvent {
+                let screenPoint = CGPoint(x: start.minX + hit.x + change.x, y: start.minY + hit.y + change.y)
+                return NSEvent.mouseEvent(with: type, location: card.convertPoint(fromScreen: screenPoint),
+                    modifierFlags: [], timestamp: 1, windowNumber: card.windowNumber, context: nil,
+                    eventNumber: 1, clickCount: 1, pressure: 1)!
             }
-            return nil
+            grip.mouseDown(with: mouse(.leftMouseDown, .zero))
+            grip.mouseDragged(with: mouse(.leftMouseDragged, delta))
+            grip.mouseUp(with: mouse(.leftMouseUp, delta))
+            check(!grip.resizing, "release ends resizing")
         }
-        guard let grip = findGrip(today.contentView!) else { fatalError("missing resize handle") }
         let start = today.frame
-        func mouse(_ type: NSEvent.EventType, _ dx: CGFloat, _ dy: CGFloat) -> NSEvent {
-            let point = today.convertPoint(fromScreen: CGPoint(x: start.maxX - 10 + dx, y: start.minY + 10 + dy))
-            return NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 1,
-                                      windowNumber: today.windowNumber, context: nil, eventNumber: 1,
-                                      clickCount: 1, pressure: 1)!
-        }
-        grip.mouseDown(with: mouse(.leftMouseDown, 0, 0))
-        grip.mouseDragged(with: mouse(.leftMouseDragged, -16, -40))
-        grip.mouseUp(with: mouse(.leftMouseUp, -16, -40))
+        drag(today, .bottomRight, by: CGPoint(x: -16, y: -40))
         check(model.widgets.today.manual == CGSize(width: start.width - 16, height: start.height + 40), "drag to resize")
         check(today.frame.maxY == start.maxY && !today.frame.intersects(countdown.frame), "column makes room")
+        let lower = countdown.frame
+        drag(countdown, .topRight, by: CGPoint(x: -13, y: -9))
+        check(countdown.frame.minX == lower.minX && countdown.frame.minY == lower.minY &&
+              countdown.frame.maxX == lower.maxX - 13 && countdown.frame.maxY == lower.maxY - 9,
+              "column tracks resized lower card without release jump \(lower) to \(countdown.frame)")
+        check(today.frame.maxX == countdown.frame.maxX && today.frame.minY == countdown.frame.maxY + 10,
+              "keep top-right alignment and inter-card gap")
+        let fixed = today.frame
+        drag(today, .left, by: .zero)
+        check(today.frame == fixed, "an edge click does not change size")
         let visible = today.screen!.visibleFrame
         controller.windowWillMove(Notification(name: NSWindow.willMoveNotification, object: today))
         today.setFrameOrigin(CGPoint(x: visible.minX, y: today.frame.minY))
@@ -172,9 +259,33 @@ extension CalendarTests {
         controller.checkEdges(pointer: outside, now: now)
         controller.checkEdges(pointer: outside, now: now.addingTimeInterval(1))
         check(today.frame.width == 8 && controller.frame(.today) == full, "fold to edge without losing frame")
-        controller.checkEdges(pointer: CGPoint(x: today.frame.midX, y: today.frame.midY), now: now.addingTimeInterval(2))
-        check(today.frame == full && findGrip(today.contentView!) != nil, "hover unfolds original content")
+        check(!today.styleMask.contains(.resizable) && findGrip(today) == nil, "folded tab has no resize interaction")
+        controller.togglePeek()
+        controller.finishPeek()
+        controller.checkEdges(pointer: outside, now: now.addingTimeInterval(2))
+        check(today.frame == full, "end peek grants a fresh hide delay")
+        controller.checkEdges(pointer: outside, now: now.addingTimeInterval(3))
+        check(today.frame.width == 8, "fold again after fresh delay")
+        controller.checkEdges(pointer: CGPoint(x: today.frame.midX, y: today.frame.midY), now: now.addingTimeInterval(4))
+        check(today.frame == full && findGrip(today) != nil, "hover unfolds original content")
         model.widgets.common.autoHide = false
+        let centered = CGRect(x: visible.midX.rounded() - 180, y: visible.midY.rounded() - 125,
+                              width: 360, height: 250)
+        model.widgets.today.manual = centered.size
+        for edge in CardEdge.allCases {
+            var placement = model.cardPositions
+            placement[.today] = CardPlacement(frame: centered, screen: today.screen!.displayKey, area: visible)
+            controller.restorePositions(placement)
+            let original = today.frame
+            let delta = CGPoint(x: 7, y: -6)
+            let expected = edge.resize(original, delta: delta, minimum: today.minSize, area: visible)
+            drag(today, edge, by: delta)
+            check(today.frame == expected && model.widgets.today.manual == expected.size,
+                  "end-to-end manual resize \(edge)")
+            check(model.cardPositions[.today]?.rect(size: expected.size, in: visible) == expected,
+                  "saved origin after resizing \(edge)")
+            model.widgets.today.manual = centered.size
+        }
         // Restore a position recorded on a much larger, now disconnected display.
         // AppKit must show the panel locally without persisting the fallback position.
         let distant = CardPlacement(frame:CGRect(x:4850,y:220,width:300,height:250),screen:"missing-display",
@@ -195,6 +306,7 @@ extension CalendarTests {
         check(model.settingsPage == .quota && !model.companion.quota.hasScanned, "quota menu does not auto-scan")
         menu.desktopAction(.settings)
         check(model.settingsPage == .desktop, "desktop context menu opens the overview")
+        menu.settings.close()
         menu.desktopAction(.create(Day(2027,2,7)))
         check(model.screen == .editor && model.draft.base == Day(2027,2,7), "desktop quick entry")
         model.draft.text = "草稿"
