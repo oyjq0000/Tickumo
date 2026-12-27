@@ -1,8 +1,10 @@
 # 刻豆 · Tickumo for macOS
 
-已发布的 Mac 版本为 [0.11.0 预览版](https://github.com/oyjq0000/Tickumo/releases/tag/macos-v0.11.0-preview)，支持 macOS 13 及以上的 Apple 芯片与 Intel Mac。默认以北京为主时区，智能显示会省去与 Mac 系统时钟重复的时间。应用在菜单栏常驻，Dock 中没有图标。
+已发布的 Mac 版本为 [0.12.0 预览版](https://github.com/oyjq0000/Tickumo/releases/tag/macos-v0.12.0-preview)，支持 macOS 13 及以上的 Apple 芯片与 Intel Mac。默认以北京为主时区，智能显示会省去与 Mac 系统时钟重复的时间。应用在菜单栏常驻，Dock 中没有图标。
 
-下载预览版时，请同时下载 DMG 和同名的 `.sha256` 文件。在下载目录运行 `shasum -a 256 -c tickumo-macos-v0.11.0-preview.dmg.sha256`，确认显示 OK，再打开磁盘映像，将刻豆拖入「应用程序」。预览版只有临时签名，未经 Apple 公证，系统可能阻止启动。遇到这种情况，可以按下文从源码构建。预览版不会推送给现有用户。
+下载预览版时，请同时下载 DMG 和同名的 `.sha256` 文件。在下载目录运行 `shasum -a 256 -c tickumo-macos-v0.12.0-preview.dmg.sha256`，确认显示 OK，再打开磁盘映像，将刻豆拖入「应用程序」。本版使用自签名，未经 Apple 公证，系统可能阻止启动。遇到这种情况，可以按下文从源码构建。本版仅供手动下载，不推送自动更新。
+
+从旧版升级前请先备份日程并退出刻豆。0.12.0 预览版内置 XPC 服务，首次读取已有第三方日历连接时，钥匙串可能提示「刻豆日历连接」或 `TickumoVault` 请求访问。后续版本可复用该服务以减少重复授权。无需安装证书。详见[日历连接](#日历连接)。
 
 <img src="screenshots/light.png" alt="浅色月历，北京已是 2027 年春节，洛杉矶仍是除夕" width="360"> <img src="screenshots/dark.png" alt="深色月历，显示春节假期和补班日" width="360">
 
@@ -15,7 +17,7 @@
 open artifacts/macos/Tickumo.app
 ```
 
-如果构建目录内的刻豆正在运行，构建脚本会保留它。可先执行 `export TICKUMO_BUILD_DIR="$PWD/artifacts/macos/preview-0.11.0"`，再构建到独立目录，使用 `open "$TICKUMO_BUILD_DIR/Tickumo.app"` 启动。切换应用版本前请从菜单栏退出旧版。
+如果构建目录内的刻豆正在运行，构建脚本会保留它。可先执行 `export TICKUMO_BUILD_DIR="$PWD/artifacts/macos/preview-0.12.0"`，再构建到独立目录，使用 `open "$TICKUMO_BUILD_DIR/Tickumo.app"` 启动。切换应用版本前请从菜单栏退出旧版。
 
 也可以用 Xcode 打开 `macos/Tickumo.xcodeproj`，选择 Tickumo 和 My Mac，按 ⌘R。工程与命令行共用资源构建脚本，需保留仓库目录结构。
 
@@ -71,7 +73,7 @@ open artifacts/macos/Tickumo.app
 
 ## 设置
 
-点击月历右上角的齿轮，或在刻豆中按 ⌘,，打开独立的「刻豆设置」窗口。月历和设置可以同时打开，切换到浏览器查资料时会保留填写中的表单。关闭设置窗口后，未提交的连接资料会清除。已发布的 0.11.0 仍使用原来的七个标签。
+点击月历右上角的齿轮，或在刻豆中按 ⌘,，打开独立的「刻豆设置」窗口。月历和设置可以同时打开，切换到浏览器查资料时会保留填写中的表单。关闭设置窗口后，未提交的连接资料会清除。
 
 | 入口 | 可以调整的内容 |
 | --- | --- |
