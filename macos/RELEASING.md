@@ -105,6 +105,41 @@ PATH="$venv/bin:$PATH" ./macos/scripts/test-integrations.sh dav
 
 只将这些文件用于与提交一致的 `macos-vX.Y.Z-preview` 标签。用 GitHub CLI 创建发布时明确指定 `--prerelease --latest=false --verify-tag`，在下载页明确告知临时签名、未公证及从源码构建的方式。发布后复核下载文件、Windows 最新版入口和 Mac 正式更新列表。预览包不进入自动更新。后续正式版需要使用更高的三段版本号。
 
+## XPC 预览版
+
+此渠道适合尚未加入 Apple Developer Program 的维护者。它把第三方日历密钥的访问固定到应用内的 `TickumoVault.xpc`。首次从临时签名版切换时，用户可能需要再次允许访问。普通更新只重建主程序，沿用同一份已签名的服务。此方式不能取得 Apple 公证，不能保证通过 Gatekeeper，也不会改变通知或系统日历权限。
+
+### 首次建立服务
+
+使用受保护的构建机和项目专用的自签名代码签名身份。私钥保存在发布环境，避免日常开发、第三方代码、CI 和测试脚本使用该身份。不要将私钥放进仓库、压缩包或应用，不要要求下载者安装证书或调整系统信任。以下步骤与本机开发签名、正式 Developer ID 及更新签名相互独立。
+
+```sh
+export TICKUMO_PREVIEW_IDENTITY='<专用预览签名身份的 40 位证书指纹>'
+vault="$HOME/Library/Application Support/Tickumo Release/vault-v1/TickumoVault.xpc"
+./macos/scripts/vault.sh build "$vault"
+```
+
+这一步只运行一次。把输出的 `TICKUMO_VAULT_SHA256` 和已签名的通用服务包分别归档，校验值应保存在可信发布记录中。保留两个架构原件。不要从待验证的包临时提取校验值来作为信任依据。
+
+### 每次发布预览版
+
+沿用上述身份和路径，按正常流程递增应用版本和构建号。在仓库根目录运行。
+
+```sh
+export TICKUMO_VAULT_SHA256='<归档的 64 位 SHA-256>'
+export TICKUMO_BUILD_DIR="$PWD/artifacts/macos/xpc-preview"
+./macos/scripts/build.sh --xpc-preview "$vault"
+./macos/scripts/prepare-release.sh --rehearse "$TICKUMO_BUILD_DIR/Tickumo.app"
+./macos/scripts/prepare-release.sh --xpc-preview "$TICKUMO_BUILD_DIR/Tickumo.app"
+```
+
+输出目录和标签与上方手动预览渠道相同，同一版本只选一种。下载页应说明使用自签名、内置钥匙串服务、首次迁移提示和未公证状态。不会上传、生成更新签名或向用户推送。普通 `build.sh`、Xcode 和正式发行仍由主程序直接访问钥匙串。`--preview` 和 `--submit` 拒绝重新签署带 XPC 的输入。
+
+- 两端通过 [NSXPCConnection 签名要求](https://developer.apple.com/documentation/foundation/nsxpcconnection/setcodesigningrequirement%28_%3A%29)核验对方的标识和证书。主程序另外限定服务两个架构的代码指纹。服务仅访问默认目录对应的 v1 项目，密钥留在服务内。首次打开先验证 AES-GCM 密文和连接结构，读取不会改写原文件。拒绝授权、身份不符或服务中断时暂停操作，可在「设置 → 日程 → 日历来源」重新读取。
+- 旧版同签名主程序仍可调用兼容服务。服务源码或协议变更时构建会停止。审核兼容性，递增 `Vault/Info.plist` 的版本，在新目录生成服务并更新可信记录。涉及漏洞、签名泄漏或不再信任旧客户端时应重新评估旧客户端权限、证书轮换和用户凭据处置。勿为免提示延迟安全修复。
+- `./macos/scripts/vault.sh typecheck` 无需证书，CI 会检查两端编译。另用独立的本机自签名**测试**身份执行 `./macos/scripts/test-vault.sh '<测试证书指纹>'`。脚本在临时源码副本中使用随机应用标识、独立目录和测试项目，禁用测试服务的钥匙串交互，制作两个 DMG，验证密文兼容、换版、拒绝异常签名、损坏恢复与清理。测试入口和测试密钥不会编入发布包。
+- 自动测试中旧格式样例由测试服务预置密钥，无法模拟用户对旧版钥匙串访问控制的实际点击。分发前请在未安装开发证书的干净 Mac 上通过真实下载复核启动和跨版覆盖，在已有旧连接的测试账户验证拒绝、重试和「始终允许」。最低支持系统、Intel 真机和 Apple 芯片需分别验收。
+
 ## 为公开发行签名和公证
 
 实际发行需要有效的 Developer ID Application 签名身份、与仓库公钥匹配的本地更新私钥，以及有权使用 Apple 公证服务的钥匙串配置。先核对发布环境。不要把 App 专用密码写进脚本或 shell 历史。可按 [Apple 公证工作流](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)在本机交互配置 `notarytool store-credentials`。

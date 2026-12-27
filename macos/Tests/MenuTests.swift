@@ -148,10 +148,12 @@ extension CalendarTests {
         check(button.image != nil && button.title == model.menuContent.title, "recover button")
         menu.reopen()
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-        check(model.screen == .settings && NSApp.windows.contains { $0.title == "刻豆 · Tickumo" && $0.isVisible },
-              "reopen with independent settings window")
+        let preferences = menu.settings.main
+        check(preferences?.isVisible == true && !menu.popover.isShown, "reopen with independent settings window")
         menu.presentCalendar()
+        check(preferences?.isVisible == true && menu.popover.isShown, "calendar and settings coexist")
         menu.popover.performClose(nil)
+        menu.settings.close()
         let sample = ISO8601DateFormatter().date(from: "2026-12-25T01:57:00Z")!
         var options = ClockOptions()
         let almanac = model.agendaCalendar.almanac

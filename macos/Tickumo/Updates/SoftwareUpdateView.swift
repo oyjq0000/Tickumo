@@ -69,6 +69,7 @@ struct SoftwareUpdateView: View {
                 }.id(updates.release?.tag)
             }.padding(15).background(palette.wash,in:RoundedRectangle(cornerRadius:14))
             Toggle("每天自动检查更新",isOn:Binding(get:{updates.prefs.automatic},set:{updates.automatic($0)}))
+                .toggleStyle(SettingsToggleStyle(.check))
             Text(copied.isEmpty ? hint : copied).font(.system(size:12))
                 .foregroundStyle(updates.message.isEmpty ? palette.subtle : palette.orange)
                 .fixedSize(horizontal:false,vertical:true).frame(minHeight:32,alignment:.topLeading)

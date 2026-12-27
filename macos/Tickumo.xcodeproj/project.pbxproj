@@ -13,6 +13,9 @@
 		6F50EDAF03276DB22CD8A0A6 /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C519FBF6FB5CF40F47E72D9 /* Model.swift */; };
 		7A3B1CCC8126F52E480059A3 /* Calendar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A19251D6A3F533AB41C156E /* Calendar.swift */; };
 		7E6B35E2222F17EC73A6E987 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B25CF204857339CE4E6781E /* SettingsView.swift */; };
+		5645172369AA15134D9675B2 /* SettingsDialogs.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDE4427889F2163E978175C9 /* SettingsDialogs.swift */; };
+		0176DA8A7AEE52D08C1472FD /* ButtonFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97391F1004EBC16E4C2390FD /* ButtonFeedback.swift */; };
+		0176DA8A7AEE52D08C1472D5 /* SettingsWindows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97391F1004EBC16E4C2390A2 /* SettingsWindows.swift */; };
 		8E1732EE3523047A5A849B48 /* Holidays.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26ED35DF2E8B4BD029BF17F1 /* Holidays.swift */; };
 		AA24896BB297E8E89084F6D5 /* CalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC86AB635CDD1A842E81C6C4 /* CalendarView.swift */; };
 		E608D1093A850D8ABA22EE3D /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9A5B2DC49573E56C6C2A391B /* Cocoa.framework */; };
@@ -20,6 +23,7 @@
 		47102BCDA174121A682E3102 /* MenuDisplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47102BCDA174121A682E3101 /* MenuDisplay.swift */; };
 		5A2CFD7F002734BC49000B04 /* DesktopKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A2CFD7F002734BC49000A04 /* DesktopKeys.swift */; };
 		5A2CFD7F002734BC49000B03 /* DesktopSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A2CFD7F002734BC49000A03 /* DesktopSettings.swift */; };
+		5A2CFD7F002734BC49000BFD /* CardResize.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A2CFD7F002734BC49000AFD /* CardResize.swift */; };
 		5A2CFD7F002734BC49000B02 /* DesktopWindows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A2CFD7F002734BC49000A02 /* DesktopWindows.swift */; };
 		5A2CFD7F002734BC49000B01 /* CardViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A2CFD7F002734BC49000A01 /* CardViews.swift */; };
 		5A2CFD7F002734BC49000B00 /* Desktop.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A2CFD7F002734BC49000A00 /* Desktop.swift */; };
@@ -40,9 +44,11 @@
 		CB818DE02B1249499C44E110 /* AgendaBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5130F46EF4B416EAFA24B62 /* AgendaBridge.swift */; };
 		BEB8AAD16DC4464099F5159E /* CalendarHub.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E198C83FB744D1489929244 /* CalendarHub.swift */; };
 		1CB56F0B84BD43B3907E9182 /* CalendarLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = F62EED86A0ED4F93ACA673DB /* CalendarLinks.swift */; };
+		53D881E0A91D426CA28007B1 /* VaultCipher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1CBB779FA94804BAF00930 /* VaultCipher.swift */; };
 		198EA239C80F4E509EDA0988 /* CalendarSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF98DFF8B0F2492FAAEDBA31 /* CalendarSync.swift */; };
 		D45186800CC64894B36A8A85 /* CalendarWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8AAFE0D9AD84C60984A10C8 /* CalendarWire.swift */; };
 		0207D0F87A3A4A5292F17F08 /* ConnectionSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E3E2ED7BA274F9F90A6A4BF /* ConnectionSettings.swift */; };
+		A9A5BE69E45D149BBCF79567 /* ConnectionDialogs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E5A49564CB5D4E396218AB7 /* ConnectionDialogs.swift */; };
 		F89B39857EE24F9F876FA30E /* DavClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15BD0B2F313548EF8AC80386 /* DavClient.swift */; };
 		6CD2658F289447708CF6FD55 /* FeishuClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43DD4232AB1A4288B46F6A4C /* FeishuClient.swift */; };
 		71D6A3E4AFBE410B90745169 /* ICRepeat.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF580F88CE7D4E1EB1F30F1E /* ICRepeat.swift */; };
@@ -77,11 +83,15 @@
 		47102BCDA174121A682E3101 /* MenuDisplay.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MenuDisplay.swift; sourceTree = "<group>"; };
 		5A2CFD7F002734BC49000A04 /* DesktopKeys.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DesktopKeys.swift; sourceTree = "<group>"; };
 		5A2CFD7F002734BC49000A03 /* DesktopSettings.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DesktopSettings.swift; sourceTree = "<group>"; };
+		5A2CFD7F002734BC49000AFD /* CardResize.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CardResize.swift; sourceTree = "<group>"; };
 		5A2CFD7F002734BC49000A02 /* DesktopWindows.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DesktopWindows.swift; sourceTree = "<group>"; };
 		5A2CFD7F002734BC49000A01 /* CardViews.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CardViews.swift; sourceTree = "<group>"; };
 		5A2CFD7F002734BC49000A00 /* Desktop.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Desktop.swift; sourceTree = "<group>"; };
 		552CDAF5DCE0113722DE54B2 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		6B25CF204857339CE4E6781E /* SettingsView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		EDE4427889F2163E978175C9 /* SettingsDialogs.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SettingsDialogs.swift; sourceTree = "<group>"; };
+		97391F1004EBC16E4C2390FD /* ButtonFeedback.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ButtonFeedback.swift; sourceTree = "<group>"; };
+		97391F1004EBC16E4C2390A2 /* SettingsWindows.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SettingsWindows.swift; sourceTree = "<group>"; };
 		9A19251D6A3F533AB41C156E /* Calendar.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Calendar.swift; sourceTree = "<group>"; };
 		9A5B2DC49573E56C6C2A391B /* Cocoa.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Cocoa.framework; path = System/Library/Frameworks/Cocoa.framework; sourceTree = SDKROOT; };
 		9A9AD4264F4E328BF3037A0E /* Tickumo.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Tickumo.swift; sourceTree = "<group>"; };
@@ -115,9 +125,11 @@
 		B5130F46EF4B416EAFA24B62 /* AgendaBridge.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AgendaBridge.swift; sourceTree = "<group>"; };
 		8E198C83FB744D1489929244 /* CalendarHub.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CalendarHub.swift; sourceTree = "<group>"; };
 		F62EED86A0ED4F93ACA673DB /* CalendarLinks.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CalendarLinks.swift; sourceTree = "<group>"; };
+		5A1CBB779FA94804BAF00930 /* VaultCipher.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VaultCipher.swift; sourceTree = "<group>"; };
 		EF98DFF8B0F2492FAAEDBA31 /* CalendarSync.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CalendarSync.swift; sourceTree = "<group>"; };
 		E8AAFE0D9AD84C60984A10C8 /* CalendarWire.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CalendarWire.swift; sourceTree = "<group>"; };
 		3E3E2ED7BA274F9F90A6A4BF /* ConnectionSettings.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ConnectionSettings.swift; sourceTree = "<group>"; };
+		1E5A49564CB5D4E396218AB7 /* ConnectionDialogs.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ConnectionDialogs.swift; sourceTree = "<group>"; };
 		15BD0B2F313548EF8AC80386 /* DavClient.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DavClient.swift; sourceTree = "<group>"; };
 		43DD4232AB1A4288B46F6A4C /* FeishuClient.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = FeishuClient.swift; sourceTree = "<group>"; };
 		EF580F88CE7D4E1EB1F30F1E /* ICRepeat.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ICRepeat.swift; sourceTree = "<group>"; };
@@ -229,6 +241,9 @@
 				47102BCDA174121A682E3101 /* MenuDisplay.swift */,
 				4C519FBF6FB5CF40F47E72D9 /* Model.swift */,
 				6B25CF204857339CE4E6781E /* SettingsView.swift */,
+				EDE4427889F2163E978175C9 /* SettingsDialogs.swift */,
+				97391F1004EBC16E4C2390FD /* ButtonFeedback.swift */,
+				97391F1004EBC16E4C2390A2 /* SettingsWindows.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -266,9 +281,11 @@
 				CB8A369554136566DDD019D5 /* ICZone.swift */,
 				8E198C83FB744D1489929244 /* CalendarHub.swift */,
 				F62EED86A0ED4F93ACA673DB /* CalendarLinks.swift */,
+				5A1CBB779FA94804BAF00930 /* VaultCipher.swift */,
 				EF98DFF8B0F2492FAAEDBA31 /* CalendarSync.swift */,
 				E8AAFE0D9AD84C60984A10C8 /* CalendarWire.swift */,
 				3E3E2ED7BA274F9F90A6A4BF /* ConnectionSettings.swift */,
+				1E5A49564CB5D4E396218AB7 /* ConnectionDialogs.swift */,
 				15BD0B2F313548EF8AC80386 /* DavClient.swift */,
 				43DD4232AB1A4288B46F6A4C /* FeishuClient.swift */,
 				EF580F88CE7D4E1EB1F30F1E /* ICRepeat.swift */,
@@ -286,6 +303,7 @@
 				5A2CFD7F002734BC49000A00 /* Desktop.swift */,
 				5A2CFD7F002734BC49000A04 /* DesktopKeys.swift */,
 				5A2CFD7F002734BC49000A03 /* DesktopSettings.swift */,
+				5A2CFD7F002734BC49000AFD /* CardResize.swift */,
 				5A2CFD7F002734BC49000A02 /* DesktopWindows.swift */,
 			);
 			path = Desktop;
@@ -476,6 +494,7 @@
 				47102BCDA174121A682E3102 /* MenuDisplay.swift in Sources */,
 				5A2CFD7F002734BC49000B04 /* DesktopKeys.swift in Sources */,
 				5A2CFD7F002734BC49000B03 /* DesktopSettings.swift in Sources */,
+				5A2CFD7F002734BC49000BFD /* CardResize.swift in Sources */,
 				5A2CFD7F002734BC49000B02 /* DesktopWindows.swift in Sources */,
 				5A2CFD7F002734BC49000B01 /* CardViews.swift in Sources */,
 				9E99EF6C774F43CCA271DC59 /* CompanionArt.swift in Sources */,
@@ -489,9 +508,11 @@
 				CB818DE02B1249499C44E110 /* AgendaBridge.swift in Sources */,
 				BEB8AAD16DC4464099F5159E /* CalendarHub.swift in Sources */,
 				1CB56F0B84BD43B3907E9182 /* CalendarLinks.swift in Sources */,
+				53D881E0A91D426CA28007B1 /* VaultCipher.swift in Sources */,
 				198EA239C80F4E509EDA0988 /* CalendarSync.swift in Sources */,
 				D45186800CC64894B36A8A85 /* CalendarWire.swift in Sources */,
 				0207D0F87A3A4A5292F17F08 /* ConnectionSettings.swift in Sources */,
+				A9A5BE69E45D149BBCF79567 /* ConnectionDialogs.swift in Sources */,
 				F89B39857EE24F9F876FA30E /* DavClient.swift in Sources */,
 				6CD2658F289447708CF6FD55 /* FeishuClient.swift in Sources */,
 				71D6A3E4AFBE410B90745169 /* ICRepeat.swift in Sources */,
@@ -513,6 +534,9 @@
 				5A2CFD7F002734BC49000B00 /* Desktop.swift in Sources */,
 				6F50EDAF03276DB22CD8A0A6 /* Model.swift in Sources */,
 				7E6B35E2222F17EC73A6E987 /* SettingsView.swift in Sources */,
+				5645172369AA15134D9675B2 /* SettingsDialogs.swift in Sources */,
+				0176DA8A7AEE52D08C1472FD /* ButtonFeedback.swift in Sources */,
+				0176DA8A7AEE52D08C1472D5 /* SettingsWindows.swift in Sources */,
 				159F6916E609362FE5238291 /* Tickumo.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

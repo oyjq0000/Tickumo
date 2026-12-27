@@ -4,7 +4,10 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var model: ClockModel
     @ObservedObject var hub: CalendarHub
-    let palette: Palette
+    static let size = NSSize(width: 520, height: 620)
+    @Environment(\.colorScheme) private var scheme
+    @State private var dialog: PreferencesDialog?
+    private var palette: Palette { Palette(dark: scheme == .dark) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -19,18 +22,26 @@ struct SettingsView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 19).padding(.vertical, 14)
+                .padding(.horizontal, 22).padding(.vertical, 16)
             }.id(model.settingsPage).id(hub.editing)
             if model.settingsParent == nil {
                 Divider()
                 HStack {
+                    Button { model.menuBar?.openFromSettings(.calendar) } label: {
+                        Label("月历", systemImage: "calendar")
+                    }.quietButton()
+                    Spacer()
                     VersionButton(updates: model.updates) { model.showUpdates?() }
                     Spacer()
                     Button("退出刻豆") { NSApp.terminate(nil) }.keyboardShortcut("q")
                 }.frame(height: 44).padding(.horizontal, 20)
             }
         }
-        .frame(width: Panel.width, height: Panel.height)
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(palette.paper).foregroundStyle(palette.ink).tint(palette.violet)
+        .environment(\.locale, Locale(identifier: "zh_CN"))
+        .sheet(item: $dialog) { PreferencesSheet(model: model, dialog: $0, palette: palette) }
+        .toggleStyle(SettingsToggleStyle(.check))
         .onAppear { model.syncLogin() }
     }
 
@@ -42,25 +53,36 @@ struct SettingsView: View {
     }
 
     private var header: some View {
-        let parent = model.settingsParent
-        return HStack(spacing: 16) {
-            Button { model.backFromSettings() } label: {
-                Label(parent?.rawValue ?? "月历", systemImage: "chevron.left")
-            }.buttonStyle(.borderless).fixedSize()
-            if parent == nil {
-                Picker("刻豆设置", selection: Binding(get: { model.settingsPage }, set: model.showSettings)) {
-                    ForEach(ClockModel.SettingsPage.tabs, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 300)
+        ZStack {
+            if let parent = model.settingsParent {
+                HStack {
+                    Button { model.backFromSettings() } label: {
+                        Label(parent.rawValue, systemImage: "chevron.left")
+                    }.quietButton()
+                    Spacer()
+                }
+                Text(headerTitle).font(.headline).lineLimit(1)
             } else {
-                Spacer()
+                HStack(spacing: 4) {
+                    ForEach(ClockModel.SettingsPage.tabs, id: \.self) { page in
+                        let selected = model.settingsPage == page
+                        let icon = [ClockModel.SettingsPage.menu: "menubar.rectangle", .desktop: "macwindow",
+                                    .agenda: "calendar", .general: "gearshape"][page] ?? "gearshape"
+                        Button { if !selected { model.showSettings(page) } } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: icon)
+                                Text(page.rawValue).fontWeight(selected ? .semibold : .medium)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 32)
+                            .foregroundStyle(selected ? palette.paper : palette.ink)
+                            .background(selected ? palette.violet : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                            .contentShape(Rectangle())
+                        }.quietButton().accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                .padding(4).background(palette.wash, in: RoundedRectangle(cornerRadius: 11))
             }
-        }
-        .frame(height: 56).padding(.horizontal, 19)
-        .overlay {
-            if parent != nil {
-                Text(headerTitle).font(.headline)
-            }
-        }
+        }.frame(height: 64).padding(.horizontal, 22)
     }
 
     private enum AgendaSection { case reminders, sources }
@@ -98,7 +120,7 @@ struct SettingsView: View {
                 row("Apple 日历") {
                     Toggle("显示系统日历事件", isOn: Binding(get: { model.showingApple },
                         set: { model.toggleApple($0) }))
-                        .labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(model.appleBusy)
+                        .labelsHidden().toggleStyle(SettingsToggleStyle(.switchOnly)).disabled(model.appleBusy)
                 }
                 hint("授权后只读系统事件，不上传。提醒由原日历负责。")
                 if !model.appleNote.isEmpty { Text(model.appleNote).font(.caption).foregroundStyle(palette.orange) }
@@ -136,7 +158,7 @@ struct SettingsView: View {
         group("本地日程") {
             row("日程通知") {
                 Toggle("日程通知", isOn: $model.alerts.enabled)
-                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    .labelsHidden().toggleStyle(SettingsToggleStyle(.switchOnly))
             }
             if model.alerts.enabled {
                 if !model.notificationsAllowed {
@@ -152,24 +174,8 @@ struct SettingsView: View {
                         Button("允许通知…") { model.reminders?.requestPermission() }.buttonStyle(.borderedProminent)
                     }
                 }
-                DisclosureGroup {
-                    VStack(alignment: .leading, spacing: 8) {
-                        row("定时日程") { LeadInput(lead: $model.alerts.lead, inherit: false) }
-                        row("全天与按天提前提醒") { TimeInput(minute: $model.alerts.morning) }
-                        row("跨天日程") {
-                            Picker("跨天日程", selection: Binding(get:{ model.alerts.repeatSpans == true },
-                                                               set:{ model.alerts.repeatSpans = $0 })) {
-                                Text("仅首日").tag(false)
-                                Text("每天").tag(true)
-                            }.pickerStyle(.segmented).labelsHidden().frame(width:150)
-                        }
-                    }.padding(.top, 8)
-                } label: {
-                    HStack {
-                        Text("提醒时间")
-                        Spacer()
-                        hint(reminderSummary)
-                    }.frame(minHeight: 24)
+                SettingsLink(title: "提醒时间", icon: "bell", palette: palette, summary: reminderSummary) {
+                    dialog = .reminders
                 }
             }
             if model.alerts.enabled && model.notificationsAllowed {
@@ -184,11 +190,8 @@ struct SettingsView: View {
             }
             Divider()
             HStack {
-                Button("管理日程") { model.showAgenda(.all) }
-                Button("导入日程") {
-                    model.draft = AgendaDraft(day: model.today)
-                    model.screen = .importing
-                }
+                Button("管理日程") { model.menuBar?.openFromSettings(.agenda) }
+                Button("导入日程…") { model.menuBar?.openFromSettings(.importing) }
                 Spacer()
                 Button("在访达中显示") {
                     NSWorkspace.shared.activateFileViewerSelecting([model.agenda.url])
@@ -210,7 +213,7 @@ struct SettingsView: View {
                 Toggle("登录时启动刻豆", isOn: Binding(
                     get: { model.loginStatus == .enabled || model.loginStatus == .requiresApproval },
                     set: { model.setLogin($0) }
-                )).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                )).labelsHidden().toggleStyle(SettingsToggleStyle(.switchOnly))
             }
             if model.loginStatus == .requiresApproval {
                 Button("需在系统设置中允许，打开登录项…") {
@@ -232,7 +235,7 @@ struct SettingsView: View {
             }
             row("显示 ISO 周数") {
                 Toggle("显示 ISO 周数", isOn: $model.options.weekNumbers)
-                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    .labelsHidden().toggleStyle(SettingsToggleStyle(.switchOnly))
             }
             row("滚轮与触控板") {
                 Picker("滚动模式", selection: $model.options.wheelByMonth) {
@@ -240,40 +243,26 @@ struct SettingsView: View {
                     Text("连续滚动").tag(false)
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 182)
             }
-            DisclosureGroup("中国节假日") {
-                VStack(alignment: .leading, spacing: 8) {
-                    row("每日自动更新") {
-                        Toggle("每日自动更新", isOn: $model.automaticHolidays).labelsHidden()
-                            .toggleStyle(.switch).controlSize(.small)
-                            .onChange(of:model.automaticHolidays) { if $0 { model.checkHolidayUpdates() } }
-                    }
-                    row("年度调休") {
-                        Button(model.refreshing ? "更新中…" : "更新今明两年") {
-                            model.refreshHolidays()
-                        }.disabled(model.refreshing)
-                    }
-                    Text("已载入 " + model.schedule.years.map(String.init).joined(separator: "、") + " 年。右键点日期可修改休班。")
-                        .font(.caption).foregroundStyle(palette.subtle)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let last = model.holidaySuccess {
-                        hint("上次更新 " + last.formatted(date:.abbreviated,time:.shortened))
-                    }
-                }.padding(.top, 8)
+            Divider()
+            SettingsLink(title: "中国节假日", icon: "calendar", palette: palette,
+                         summary: model.refreshing ? "更新中…" : (model.automaticHolidays ? "每日自动更新" : "手动更新")) {
+                dialog = .holidays
             }
             if !model.updateNote.isEmpty {
                 Text(model.updateNote).font(.caption).foregroundStyle(palette.violet)
             }
         }
         group("快捷键与数据") {
-            DisclosureGroup("全局快捷键") {
-                VStack(alignment: .leading, spacing: 8) { shortcuts }.padding(.top, 8)
+            SettingsLink(title: "全局快捷键", icon: "keyboard", palette: palette,
+                         summary: model.widgets.calendarKey.isEmpty ? "设置快捷键" : "呼出月历  ⌃⌥" + model.widgets.calendarKey) {
+                dialog = .shortcuts
             }
             if !model.desktopKeyError.isEmpty {
                 Text(model.desktopKeyError).font(.caption).foregroundStyle(palette.orange)
             }
             Divider()
             SettingsLink(title: "备份、还原与重置", icon: "externaldrive.badge.timemachine", palette: palette) {
-                model.openBackup?()
+                model.menuBar?.openFromSettings(.backup)
             }
             Divider()
             HStack(spacing: 18) {
@@ -287,8 +276,6 @@ struct SettingsView: View {
         }
     }
 
-    @State private var clockHelp = false
-
     private var display: some View {
         let mode = model.options.menu.mode
         let content = model.menuContent
@@ -297,17 +284,13 @@ struct SettingsView: View {
         return VStack(alignment: .leading, spacing: 13) {
             VStack(spacing: 6) {
                 HStack {
-                    Text("实时预览").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.subtle)
-                    Button { clockHelp.toggle() } label: {
-                        Image(systemName: "questionmark.circle")
-                    }.buttonStyle(.borderless).accessibilityLabel("如何缩小系统时钟？").help("如何缩小系统时钟？")
+                    Text("菜单栏实时预览").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.subtle)
+                    HelpButton(model: model, title: "如何缩小系统时钟？",
+                               text: "在系统设置中搜索「时钟选项」，将日期设为「永不」，关闭星期，选择模拟时钟。点按它仍可打开通知中心。")
                     Spacer()
-                    Button("恢复默认") { model.options.menu = MenuOptions() }
+                    Button("恢复默认样式") { model.options.menu = MenuOptions() }
                         .buttonStyle(.link).font(.system(size: 12))
                         .help("只恢复菜单栏样式，保留时区、日程和通知设置")
-                }
-                if clockHelp {
-                    hint("在系统设置中搜索「时钟选项」，将日期设为「永不」，关闭星期，选择模拟时钟。点按它仍可打开通知中心。")
                 }
                 MenuPreview(content: content)
                     .padding(.horizontal, 6)
@@ -358,6 +341,9 @@ struct SettingsView: View {
                             Toggle("节日、节气和休班", isOn: $model.options.menu.special)
                         }
                     }
+                    if pair && model.options.menu.time {
+                        hint("同时显示两个时区的时间时，城市名称会自动保留。")
+                    }
                     Divider()
                 }
                 HStack(spacing: 22) {
@@ -405,27 +391,6 @@ struct SettingsView: View {
         }
     }
 
-    @ViewBuilder private var shortcuts: some View {
-        shortcut("呼出月历", key: \DesktopOptions.calendarKey)
-        shortcut("快捷新建日程", key: \DesktopOptions.quickKey)
-        shortcut("临时查看桌面卡片", key: \DesktopOptions.peekKey)
-        hint("新建日程无需开启卡片，按 ⌘Return 保存。按 Esc 结束临时查看。")
-        hint("在月历中用方向键选日，Page Up / Down 翻月，回车查看黄历。")
-    }
-
-    private func shortcut(_ name: String, key: WritableKeyPath<DesktopOptions, String>) -> some View {
-        let keys = [\DesktopOptions.calendarKey, \.quickKey, \.peekKey]
-        let taken = keys.filter { $0 != key }.map { model.widgets[keyPath: $0] }
-        return row(name) {
-            Picker(name, selection: $model.widgets[dynamicMember: key]) {
-                Text("关闭").tag("")
-                ForEach(DesktopKeys.codes.keys.sorted(), id: \.self) { letter in
-                    Text("⌃⌥" + letter).tag(letter).disabled(taken.contains(letter))
-                }
-            }.labelsHidden().frame(width: 128)
-        }
-    }
-
     private func hint(_ message: String) -> some View {
         Text(message).font(.system(size: 12)).foregroundStyle(palette.subtle)
             .fixedSize(horizontal: false, vertical: true)
@@ -457,6 +422,7 @@ struct SettingsLink: View {
     let title: String
     let icon: String
     let palette: Palette
+    var summary = ""
     let action: () -> Void
 
     var body: some View {
@@ -465,9 +431,12 @@ struct SettingsLink: View {
                 Image(systemName: icon).frame(width: 18)
                 Text(title)
                 Spacer()
+                if !summary.isEmpty {
+                    Text(summary).font(.callout).foregroundStyle(palette.subtle).lineLimit(1).minimumScaleFactor(0.85)
+                }
                 Image(systemName: "chevron.right").font(.caption)
-            }.frame(minHeight: 23).contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(palette.violet)
+            }.frame(minHeight: 25).contentShape(Rectangle())
+        }.quietButton().foregroundStyle(palette.violet)
     }
 }
 
@@ -486,6 +455,64 @@ struct SettingsGroup<Content: View>: View {
                 .padding(.horizontal, 13).padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(palette.wash, in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
+}
+
+/// Native inactive switches use the same gray track for both values. Keep
+/// state legible in an inactive window without making disabled controls look active.
+struct SettingsToggleStyle: ToggleStyle {
+    enum Kind { case check, switchOnly, labeledSwitch }
+    private let kind: Kind
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+    private var palette: Palette { Palette(dark: scheme == .dark) }
+
+    init(_ kind: Kind) { self.kind = kind }
+
+    func makeBody(configuration: Configuration) -> some View {
+        let on = configuration.isOn
+        return Button { configuration.isOn.toggle() } label: {
+            HStack(spacing: 6) {
+                if kind == .check {
+                    let box = RoundedRectangle(cornerRadius: 4)
+                    box.fill(on ? palette.violet : palette.paper)
+                        .overlay { box.strokeBorder(on ? Color.clear : palette.subtle.opacity(0.7)) }
+                        .overlay {
+                            if on {
+                                Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(palette.paper)
+                            }
+                        }.frame(width: 15, height: 15)
+                    configuration.label
+                } else {
+                    if kind == .labeledSwitch { configuration.label }
+                    Capsule().fill(on ? palette.violet : palette.ink.opacity(0.24))
+                        .frame(width: 38, height: 20)
+                        .overlay(alignment: on ? .trailing : .leading) {
+                            Circle().fill(.white).shadow(color: .black.opacity(0.22), radius: 1, y: 0.5)
+                                .frame(width: 16, height: 16).padding(2)
+                        }
+                        .overlay(alignment: on ? .leading : .trailing) {
+                            if differentiate {
+                                Image(systemName: on ? "checkmark" : "minus")
+                                    .font(.system(size: 9, weight: .bold)).frame(width: 18)
+                                    .foregroundStyle(on ? palette.paper : palette.ink)
+                            }
+                        }
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: on)
+                        .frame(height: 24)
+                }
+            }.contentShape(Rectangle())
+        }
+        .quietButton()
+        .accessibilityRepresentation {
+            if kind == .check {
+                Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.checkbox)
+            } else {
+                Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch)
+            }
         }
     }
 }

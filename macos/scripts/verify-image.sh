@@ -30,14 +30,21 @@ done
 cmp Updates/update-key.pub "$app/Resources/update-key.pub"
 test -z "$(find "$app" -name '*.key' -o -name 'calendar-links.v1' -o -name 'agenda.txt')"
 codesign --verify --strict --deep --all-architectures "$work/Tickumo.app"
-lipo "$app/MacOS/Tickumo" -verify_arch arm64 x86_64
+executables=("$app/MacOS/Tickumo")
+if [[ -d "$app/XPCServices" ]]; then
+    ./scripts/vault.sh verify-app "$work/Tickumo.app"
+    executables+=("$app/XPCServices/TickumoVault.xpc/Contents/MacOS/TickumoVault")
+fi
 minimum="$(plutil -extract LSMinimumSystemVersion raw "$app/Info.plist")"
-for arch in arm64 x86_64; do
-    xcrun vtool -arch "$arch" -show-build "$app/MacOS/Tickumo" > "$work/build"
+for executable in "${executables[@]}"; do
+  for arch in arm64 x86_64; do
+    lipo "$executable" -verify_arch "$arch"
+    xcrun vtool -arch "$arch" -show-build "$executable" > "$work/build"
     [[ "$(awk '$1 == "platform" {print $2}' "$work/build")" == MACOS ]]
     [[ "$(awk '$1 == "minos" {print $2}' "$work/build")" == "$minimum" ]]
-    xcrun otool -arch "$arch" -L "$app/MacOS/Tickumo" > "$work/libraries"
+    xcrun otool -arch "$arch" -L "$executable" > "$work/libraries"
     awk 'NR > 1 && $1 !~ /^\/(System\/Library|usr\/lib)\// {print "Unexpected dependency:",$1; exit 1}' "$work/libraries"
+  done
 done
 echo "PASS — both Mach-O deployment targets match macOS $minimum, only system dependencies"
 python3 Tests/mcp-stdio.py "$app/MacOS/Tickumo"

@@ -4,6 +4,9 @@ struct DesktopCard: View {
     @ObservedObject var model: ClockModel
     let kind: CardKind
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @ObservedObject private var navigation = NavigationInput.shared
     private var palette: Palette { Palette(dark: scheme == .dark) }
     private var scale: CGFloat { CGFloat(model.widgets[kind].typeSize) / 100 }
     private var style: CardStyle { model.widgets[kind] }
@@ -17,54 +20,7 @@ struct DesktopCard: View {
         let shape = RoundedRectangle(cornerRadius: style.radius, style: .continuous)
         GeometryReader { proxy in
             VStack(spacing: 0) {
-                HStack(spacing: 7) {
-                    Image(systemName: kind.symbol).foregroundStyle(accent)
-                    switch kind {
-                    case .today:
-                        Button(model.today.label) { open(.agenda(model.today, nil)) }.font(font(15, .semibold))
-                        dragSpace
-                        action("plus", "新建日程") { open(.create(model.today)) }
-                        action(model.widgets.expanded ? "chevron.up" : "chevron.down",
-                               model.widgets.expanded ? "收起日程" : "展开日程") { model.widgets.expanded.toggle() }
-                    case .countdown:
-                        Button(model.widgets.important ? "最近三个重要日" : "倒数日") {
-                            model.widgets.important.toggle()
-                        }.font(font(14, .semibold))
-                        dragSpace
-                        action(model.widgets.important ? "rectangle" : "list.bullet", "切换单项和重要日列表") {
-                            model.widgets.important.toggle()
-                        }
-                    case .month:
-                        Button {
-                            switch model.widgets.period {
-                            case .month: model.widgets.period = .three
-                            case .three: model.widgets.period = .week
-                            case .week: model.widgets.period = .month
-                            }
-                        } label: {
-                            let title = model.widgets.period == .month ? model.almanac.monthYear(model.desktopStart,compact:true) : ""
-                            VStack(alignment: .leading, spacing: 0) {
-                                HStack(spacing: 4) {
-                                    Text(periodTitle).font(font(title.isEmpty ? 15 : 13, .semibold))
-                                    Image(systemName:"arrow.triangle.2.circlepath").font(font(10))
-                                        .foregroundStyle(palette.violet).accessibilityHidden(true)
-                                }
-                                if !title.isEmpty {
-                                    Text(title).font(.system(size: min(10,10*scale))).foregroundStyle(palette.subtle)
-                                }
-                            }.frame(maxHeight: 28)
-                        }.help("切换月、三日和周视图").accessibilityHint("切换月、三日和周视图")
-                        dragSpace
-                        action("chevron.left", "上一页") { model.turnDesktop(-1) }
-                        Button("今天") { model.desktopAnchor = nil }.foregroundStyle(palette.violet)
-                        action("chevron.right", "下一页") { model.turnDesktop(1) }
-                    }
-                    Menu { commands } label: { Image(systemName: "ellipsis").frame(width: 18, height: 20) }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .accessibilityLabel("组件选项")
-                }
-                .font(font(12, .medium)).lineLimit(1).minimumScaleFactor(0.75).frame(height: 25)
-                .padding(.bottom, 7)
+                header
                 switch kind {
                 case .today: todayBody(proxy.size)
                 case .countdown: countdownBody
@@ -84,29 +40,99 @@ struct DesktopCard: View {
             }
             .clipShape(shape)
             .overlay(shape.strokeBorder(palette.ink.opacity(0.11), lineWidth: 1))
-            .overlay(alignment: .bottomTrailing) {
-                CardResizeGrip().frame(width: 18, height: 18)
-                    .overlay(Image(systemName: "line.diagonal").font(.system(size: 9))
-                        .foregroundStyle(palette.subtle.opacity(0.55)).allowsHitTesting(false))
-                    .help("拖动调整大小")
-            }
             .contentShape(shape)
             .contextMenu { commands }
         }
-        .buttonStyle(.plain).foregroundStyle(palette.ink).tint(palette.violet)
+        .buttonStyle(QuietButtonStyle()).foregroundStyle(palette.ink).tint(palette.violet)
         .environment(\.locale, Locale(identifier: "zh_CN"))
     }
 
+    private var headerHeight: CGFloat {
+        kind == .month && model.widgets.period == .month ? ceil(16 * scale) + 12 : 25
+    }
+
+    // Top and bottom padding, header spacing, and the actual header height.
+    private var chromeHeight: CGFloat { 26 + 7 + headerHeight }
+
+    private var header: some View {
+        HStack(spacing: 7) {
+            Image(systemName: kind.symbol).foregroundStyle(accent)
+            switch kind {
+            case .today:
+                Button(model.today.label) { open(.agenda(model.today, nil)) }.font(font(15, .semibold)).buttonFocus()
+                dragSpace
+                action("plus", "新建日程") { open(.create(model.today)) }
+                action(model.widgets.expanded ? "chevron.up" : "chevron.down",
+                       model.widgets.expanded ? "收起日程" : "展开日程") { model.widgets.expanded.toggle() }
+            case .countdown:
+                Button(model.widgets.important ? "最近三个重要日" : "倒数日") {
+                    model.widgets.important.toggle()
+                }.font(font(14, .semibold)).buttonFocus()
+                dragSpace
+                action(model.widgets.important ? "rectangle" : "list.bullet", "切换单项和重要日列表") {
+                    model.widgets.important.toggle()
+                }
+            case .month:
+                Button {
+                    switch model.widgets.period {
+                    case .month: model.widgets.period = .three
+                    case .three: model.widgets.period = .week
+                    case .week: model.widgets.period = .month
+                    }
+                } label: {
+                    periodHeading
+                }.buttonFocus().help("切换月、三日和周视图")
+                    .accessibilityLabel(periodTitle).accessibilityHint("切换月、三日和周视图")
+                    .layoutPriority(1)
+                dragSpace
+                action("chevron.left", "上一页") { model.turnDesktop(-1) }
+                Button("今天") { model.desktopAnchor = nil }.foregroundStyle(palette.violet).fixedSize().buttonFocus()
+                action("chevron.right", "下一页") { model.turnDesktop(1) }
+            }
+            Menu { commands } label: { Image(systemName: "ellipsis").frame(width: 18, height: 20) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("组件选项")
+        }
+        .font(font(12, .medium)).lineLimit(1).minimumScaleFactor(0.75).frame(height: headerHeight)
+        .padding(.bottom, 7)
+    }
+
+    private var periodHeading: some View {
+        let start = model.desktopStart
+        let month = model.widgets.period == .month
+        let year = month ? model.almanac.monthYear(start, compact: true) : ""
+        let end = start.adding(days: max(0, model.widgets.period.rawValue - 1))
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                    Text(periodTitle).fixedSize()
+                    if month {
+                        Text(String(format: "%04d.%02d", start.year, start.month)).fixedSize()
+                        Text("\(start.month)月")
+                    } else {
+                        Text("\(start.month)/\(start.day)–\(end.month)/\(end.day)")
+                    }
+                }.font(font(year.isEmpty ? 14 : 13, .semibold))
+                Image(systemName: "arrow.triangle.2.circlepath").font(font(10))
+                    .foregroundStyle(palette.violet).accessibilityHidden(true)
+            }
+            if !year.isEmpty {
+                Text(year).font(.system(size: min(10, 10 * scale))).foregroundStyle(palette.subtle)
+            }
+        }.frame(maxHeight: headerHeight)
+    }
+
     private var dragSpace: some View {
-        CardGrip().frame(minWidth: 10, maxWidth: .infinity, minHeight: 22)
+        CardGrip().frame(minWidth: 23, maxWidth: .infinity, minHeight: 22)
             .overlay(Capsule().fill(palette.subtle.opacity(0.26)).frame(width: 23, height: 4).allowsHitTesting(false))
             .help("拖动移动卡片，按住 Shift 移动整列，按住 ⌥ 暂停吸附")
+            .layoutPriority(-1)
     }
 
     private func action(_ image: String, _ label: String, perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
             Image(systemName: image).frame(width: 19, height: 21).contentShape(Rectangle())
-        }.accessibilityLabel(label).help(label)
+        }.buttonFocus().accessibilityLabel(label).help(label)
     }
 
     private func open(_ action: CardAction) { model.desktop?.open(action) }
@@ -141,7 +167,9 @@ struct DesktopCard: View {
         let info = model.agendaCalendar.almanac.info(day)
         let holiday = model.mark(for: info)
         let rows = model.coming
-        let visible = model.widgets.expanded ? max(3, Int((size.height - 118 * scale) / (26 * scale))) : 1
+        let milestone = model.desktopMilestone
+        let available = size.height - chromeHeight - 3 - ceil(46 * scale) - (milestone == nil ? 0 : 10 + ceil(15 * scale))
+        let visible = model.widgets.expanded ? max(1, Int(available / (26 * scale))) : 1
         let notes = (info.festivals + [info.term].compactMap { $0 }).filter { holiday?.reason.contains($0) != true }
         let names = (notes + [holiday?.reason].compactMap { $0 }).joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 0) {
@@ -154,44 +182,44 @@ struct DesktopCard: View {
                     }
                     Spacer(minLength: 2)
                     VStack(alignment: .trailing, spacing: 1) {
-                        Text(model.reading.main.time).font(font(26, .bold)).monospacedDigit()
+                        Text(model.reading.main.time).font(font(26, .bold)).monospacedDigit().fixedSize()
                         Text(model.reading.main.title).font(font(11)).foregroundStyle(palette.subtle)
                     }
                 }.contentShape(Rectangle())
             }
-            .help("查看当日安排")
+            .buttonFocus().help("查看当日安排")
             Spacer(minLength: 3)
             if rows.isEmpty {
                 Button { open(.create(day)) } label: {
                     Label("暂无后续定时日程，点按新建", systemImage: "plus.circle")
                         .font(font(12)).foregroundStyle(palette.subtle)
                         .frame(maxWidth: .infinity, alignment: .leading).frame(height: 25)
-                }
+                }.buttonFocus()
                 if model.widgets.expanded { Spacer() }
             } else {
                 ForEach(Array(rows.prefix(visible))) { row in
                     Button { open(.agenda(row.day, row.id)) } label: {
                         HStack(spacing: 8) {
-                            Text(row.day == day ? "今天" : "明天")
-                            Text(row.minute.map(Day.clock) ?? "").monospacedDigit()
+                            Text(row.day == day ? "今天" : "明天").fixedSize()
+                            Text(row.minute.map(Day.clock) ?? "").monospacedDigit().fixedSize()
                             Text(model.desktopLabel(row)).foregroundStyle(palette.ink)
                             Spacer(minLength: 0)
                             Image(systemName: "chevron.right").font(font(10)).foregroundStyle(palette.subtle)
                         }.font(font(12, .medium)).foregroundStyle(palette.violet)
                          .frame(height: 26 * scale).contentShape(Rectangle())
-                    }
+                    }.buttonFocus(inset: 0)
                 }
             }
-            if let milestone = model.desktopMilestone {
+            if let milestone {
                 Spacer(minLength: 4)
                 Divider().padding(.bottom, 5)
                 Button { open(.agenda(milestone.day, nil)) } label: {
                     HStack {
                         Text(milestone.title).foregroundStyle(palette.subtle)
                         Spacer()
-                        Text(milestone.distance(from: day)).foregroundStyle(palette.orange)
+                        Text(milestone.distance(from: day)).foregroundStyle(palette.orange).fixedSize()
                     }.font(font(12, .medium)).contentShape(Rectangle())
-                }
+                }.buttonFocus()
             }
         }.lineLimit(1).minimumScaleFactor(0.78)
     }
@@ -207,11 +235,11 @@ struct DesktopCard: View {
                     HStack(spacing: 9) {
                         Text("\(item.day.month)/\(item.day.day)").font(font(12)).monospacedDigit()
                             .foregroundStyle(palette.subtle).frame(width: 38 * scale, alignment: .leading)
-                        Text(item.title).font(font(13, .medium)).lineLimit(1)
+                        Text(item.title).font(font(13, .medium)).lineLimit(1).minimumScaleFactor(0.8)
                         Spacer(minLength: 0)
-                        Text(item.distance(from: model.today)).font(font(12, .semibold)).foregroundStyle(palette.orange)
+                        Text(item.distance(from: model.today)).font(font(12, .semibold)).foregroundStyle(palette.orange).fixedSize()
                     }.frame(maxHeight: .infinity).contentShape(Rectangle())
-                }
+                }.buttonFocus(inset: 0)
             }
             if items.count < 3 { Spacer() }
         } else if let target {
@@ -225,7 +253,7 @@ struct DesktopCard: View {
                     }
                     Spacer(minLength: 2)
                     if delta == 0 {
-                        Text("今天").font(font(24, .bold)).foregroundStyle(palette.orange)
+                        Text("今天").font(font(24, .bold)).foregroundStyle(palette.orange).fixedSize()
                     } else {
                         VStack(alignment: .trailing, spacing: 0) {
                             Text(delta > 0 ? "还有" : "已过").font(font(11)).foregroundStyle(palette.subtle)
@@ -236,7 +264,7 @@ struct DesktopCard: View {
                         }.layoutPriority(1)
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
-            }.minimumScaleFactor(0.7)
+            }.minimumScaleFactor(0.7).buttonFocus()
         } else { noTarget }
     }
 
@@ -245,7 +273,7 @@ struct DesktopCard: View {
             Label(model.widgets.target == "next" ? "暂无倒数日，选择其他目标" : "未找到目标，重新选择",
                   systemImage: "pin").font(font(13)).foregroundStyle(palette.subtle)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
+        }.buttonFocus()
     }
 
     private var periodTitle: String {
@@ -259,13 +287,14 @@ struct DesktopCard: View {
         let days = model.desktopDays
         let columns = CGFloat(7)
         let w = max(1, (size.width - 32) / columns)
-        let h = max(1, (size.height - 82) / CGFloat(days.count / 7))
-        let lunar = h >= 37 * scale && w >= 39 * scale
+        let h = max(1, (size.height - chromeHeight - 24) / CGFloat(days.count / 7))
+        let lunar = h >= 37 * scale && w >= 38 * scale
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 ForEach(0..<7, id: \.self) { offset in
                     let index = (offset + (model.options.mondayFirst ? 1 : 0)) % 7
                     Text(Day.weekdays[index]).font(font(11, .medium))
+                        .accessibilityLabel("星期" + Day.weekdays[index])
                         .foregroundStyle(index == 0 || index == 6 ? palette.orange : palette.subtle)
                         .frame(width: w, height: 24)
                 }
@@ -284,6 +313,7 @@ struct DesktopCard: View {
         let info = model.agendaCalendar.almanac.info(day)
         let mark = model.mark(for: info)
         let current = day == model.today
+        let adjacent = !current && day.month != model.desktopStart.month
         let rest = mark.map { $0.kind == .rest } ?? day.weekend
         let rows = model.rows(on: day)
         let preview = model.desktopPreview(day, items: rows)
@@ -293,7 +323,7 @@ struct DesktopCard: View {
                     .foregroundStyle(current ? Palette.todayInk : rest ? palette.orange : palette.ink)
                 if lunar {
                     Text(info.caption).font(font(10)).lineLimit(1).minimumScaleFactor(0.72)
-                        .foregroundStyle(current ? Palette.todayInk : info.notable ? palette.violet : palette.subtle)
+                        .foregroundStyle(current ? Palette.todayInk : info.notable ? palette.violet : adjacent ? palette.ink : palette.subtle)
                 }
             }
             .frame(width: max(1, size.width - 2), height: min(lunar ? 46 * scale : 32 * scale, max(1, size.height - 2)))
@@ -303,13 +333,16 @@ struct DesktopCard: View {
             }
             .overlay(alignment: .topTrailing) {
                 if let mark {
-                    Text(mark.kind.rawValue).font(font(8, .bold)).padding(2)
+                    Text(mark.kind.rawValue).font(font(8, .bold))
                         .foregroundStyle(current ? Palette.todayInk : mark.kind == .rest ? palette.teal : palette.orange)
+                        .padding(current ? 2.5 : 1)
+                        .offset(x: current ? 0 : 1, y: current ? 0 : -1)
                 }
             }
             .frame(width: size.width, height: size.height).contentShape(Rectangle())
-            .opacity(day.month == model.desktopStart.month || current ? 1 : 0.4)
+            .opacity(adjacent ? (contrast == .increased ? 0.85 : 0.56) : 1)
         }
+        .buttonFocus(radius: 9, inset: 0)
         .disabled(!Day.bounds.contains(day)).help(preview).accessibilityLabel(preview)
         .contextMenu { dayCommands(day) }
     }
@@ -322,16 +355,20 @@ struct DesktopCard: View {
         commands
     }
 
+    @State private var hoveredDay: Day?
+    @FocusState private var addFocus: Day?
+
     private func periodBody(_ size: CGSize) -> some View {
         let days = model.desktopDays
-        let height = max(1, (size.height - 58) / CGFloat(days.count))
+        let height = max(1, (size.height - chromeHeight) / CGFloat(days.count))
         let limit = Self.periodRowLimit(height:height,scale:scale)
         return VStack(spacing: 0) {
             ForEach(days, id: \.self) { day in
                 let today = day == model.today
                 let items = model.rows(on: day)
                 let mark = model.mark(for: model.agendaCalendar.almanac.info(day))
-                HStack(spacing: 9) {
+                let showAdd = voiceOver || hoveredDay == day || (addFocus == day && navigation.keyboard)
+                HStack(spacing: 6) {
                     Button { open(.agenda(day, nil)) } label: {
                         HStack(spacing: 4) {
                             Text("\(day.month)/\(day.day)").font(font(13, .semibold))
@@ -340,27 +377,47 @@ struct DesktopCard: View {
                                 Text(mark.kind.rawValue).font(font(9, .semibold))
                                     .foregroundStyle(mark.kind == .rest ? palette.teal : palette.orange)
                             }
-                        }.foregroundStyle(today ? palette.orange : palette.violet)
+                        }.foregroundStyle(today ? palette.orange : items.isEmpty ? palette.subtle : palette.ink)
                             .lineLimit(1).minimumScaleFactor(0.8)
                             .frame(width: 87 * scale, alignment: .leading)
-                    }
+                            .contentShape(Rectangle())
+                    }.quietButton(hover: false).accessibilityLabel(model.desktopPreview(day, items: items))
                     VStack(alignment: .leading, spacing: 1) {
-                        if items.isEmpty { Text("暂无安排").foregroundStyle(palette.subtle) }
                         ForEach(Array(items.prefix(limit))) { row in
                             Button { open(.agenda(day, row.id)) } label: {
-                                Text((row.minute.map(Day.clock) ?? "全天") + "   " + model.desktopLabel(row))
-                                    .monospacedDigit().lineLimit(1)
-                            }
+                                HStack(spacing: 6) {
+                                    Text(row.minute.map(Day.clock) ?? "全天").monospacedDigit().fixedSize()
+                                    Text(model.desktopLabel(row)).lineLimit(1)
+                                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            }.quietButton(hover: false, radius: 4, inset: 0)
                         }
                     }.font(font(12)).frame(maxWidth: .infinity, alignment: .leading)
                     if items.count > limit {
                         Button("+\(items.count - limit)") { open(.agenda(day, nil)) }.font(font(11))
+                            .fixedSize().buttonFocus().help("查看当日全部 \(items.count) 项日程")
+                            .accessibilityLabel("\(day.label)，还有 \(items.count - limit) 项日程")
                     }
-                    action("plus", "新建日程") { open(.create(day)) }
+                    Button { open(.create(day)) } label: {
+                        Image(systemName: "plus").font(font(12, .semibold))
+                            .foregroundStyle(palette.violet)
+                            .opacity(showAdd ? 1 : 0)
+                            .frame(width: 22, height: 22).contentShape(Rectangle())
+                    }
+                    .buttonFocus().focused($addFocus, equals: day)
+                    .accessibilityLabel(day.label + "，新建日程").help("新建日程")
                 }
                 .padding(.horizontal, 5).frame(height: height)
-                .background(today ? palette.orange.opacity(0.09) : .clear, in: RoundedRectangle(cornerRadius: 9))
-                .overlay(alignment: .bottom) { if day != days.last && !today { Divider() } }
+                .contentShape(Rectangle())
+                .onHover { inside in
+                    if inside { hoveredDay = day } else if hoveredDay == day { hoveredDay = nil }
+                }
+                .background(today ? palette.orange.opacity(0.10) : hoveredDay == day ? palette.wash : .clear,
+                            in: RoundedRectangle(cornerRadius: 9))
+                .overlay(alignment: .bottom) {
+                    if day != days.last && !today && day.adding(days: 1) != model.today {
+                        Divider().opacity(0.42)
+                    }
+                }
                 .disabled(!Day.bounds.contains(day)).contextMenu { dayCommands(day) }
             }
         }

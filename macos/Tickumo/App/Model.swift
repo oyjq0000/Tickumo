@@ -4,14 +4,14 @@ import SwiftUI
 
 @MainActor
 final class ClockModel: ObservableObject {
-    enum Screen { case calendar, almanac, months, settings, agenda, editor, importing, backup }
-    var openBackup: (() -> Void)?
+    enum Screen { case calendar, almanac, months, agenda, editor, importing, backup }
+    weak var menuBar: MenuBar?
     let updates: AppUpdates
     var showUpdates: (() -> Void)?
     var showWelcome: (() -> Void)?
     var updateBlocked: Bool {
-        composing || screen == .backup || connections.busy || connections.editing != nil ||
-        refreshing || appleBusy || NSApp?.modalWindow != nil
+        composing || screen == .backup || connections.busy || editingSettings ||
+        refreshing || appleBusy || menuBar?.settings.main?.attachedSheet != nil || NSApp?.modalWindow != nil
     }
     var composing: Bool { screen == .editor || screen == .importing }
     enum Scope: String, CaseIterable { case day = "当日", upcoming = "近期 14 天", all = "本地管理" }
@@ -82,9 +82,11 @@ final class ClockModel: ObservableObject {
         static let tabs = allCases.filter { $0.parent == nil }
     }
     @Published private(set) var settingsPage: SettingsPage = .menu
+    @Published var settingsHelp: String?
+    @Published var monthPicker = MonthSelection(year: Day.bounds.lowerBound.year)
     @Published var screen: Screen = .calendar {
         didSet {
-            if oldValue == .settings && screen != .settings { endSettingsForm() }
+            if screen == .months && oldValue != .months { monthPicker = MonthSelection(year: selected.year) }
         }
     }
     @Published private(set) var reading: ClockReading
@@ -249,15 +251,20 @@ final class ClockModel: ObservableObject {
         if changingMonth { reloadGrid() }
     }
 
-    func showSettings(_ page: SettingsPage = .menu) {
-        if screen == .settings { endSettingsForm() }
-        settingsPage = page
-        screen = .settings
+    // Calendar navigation must not discard an open settings form.
+    var editingSettings: Bool {
+        connections.editing != nil || [.ics, .dav, .feishu].contains(settingsPage)
     }
 
-    private func endSettingsForm() {
+    func showSettings(_ page: SettingsPage = .menu) {
+        settingsHelp = nil
         if connections.editing != nil { connections.editing = nil }
-        if settingsPage == .dav { connections.resetDiscovery() }
+        if settingsPage == .dav && page != .dav { connections.resetDiscovery() }
+        settingsPage = page
+    }
+
+    func endSettings() {
+        showSettings(settingsParent ?? settingsPage)
     }
 
     var settingsParent: SettingsPage? {
@@ -265,8 +272,9 @@ final class ClockModel: ObservableObject {
     }
 
     func backFromSettings() {
+        if settingsHelp != nil { settingsHelp = nil; return }
         if let parent = settingsParent { showSettings(parent) }
-        else { screen = .calendar }
+        else { menuBar?.settings.close() }
     }
 
     func showToday() {

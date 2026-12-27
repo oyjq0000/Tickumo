@@ -8,7 +8,6 @@ final class CalendarHub: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var locked = false
     @Published var message = ""
-    @Published var preview: String?
     @Published var editing: String?
     @Published var catalog: DavCatalog?
     var feishuAttention: String? {
@@ -72,9 +71,26 @@ final class CalendarHub: ObservableObject {
     }
 
     func start(_ model:ClockModel) {
+        guard !busy else { return }
         self.model = model
+        #if TICKUMO_XPC
+        busy = true
+        message = ""
+        Task { [vault] in
+            // The first read may require the user's Keychain decision.
+            let result = await Task.detached { try vault.read() }.result
+            busy = false
+            finishStart(result)
+            model.onChange?()
+        }
+        #else
+        finishStart(Result { try vault.read() })
+        #endif
+    }
+
+    private func finishStart(_ result: Result<[CalendarLink], Error>) {
         do {
-            links = try vault.read()
+            links = try result.get()
             locked = false
             message = ""
             publish()
@@ -83,6 +99,14 @@ final class CalendarHub: ObservableObject {
     }
 
     private static func friendly(_ error:Error) -> String {
+        if let failure = error as? VaultFailure {
+            switch failure {
+            case .denied: return "无法访问刻豆的钥匙串项目，请解锁后重试。"
+            case .invalid: return "连接文件已变化或无法验证，已保留原文件。请重新读取连接。"
+            case .unavailable: return "无法验证或连接刻豆的日历密钥服务，请重试。若多次失败，请重新安装完整的刻豆应用。"
+            case .directory: return "此预览版仅支持在默认数据目录使用第三方日历。请移除自定义数据目录设置后重启。"
+            }
+        }
         if let issue = error as? AgendaIssue { return issue.message }
         if error is FeishuClient.MissingCalendar { return error.localizedDescription }
         if error is URLError { return "无法连接服务，请检查网络和地址。上次缓存仍保留。" }
@@ -145,7 +169,12 @@ final class CalendarHub: ObservableObject {
 
     private func persist(_ next:[CalendarLink]) throws {
         guard !locked, next.filter(\.writable).count <= 1 else { throw AgendaIssue("同一时间只能启用一个双向日历。") }
-        try vault.write(next)
+        do { try vault.write(next) }
+        catch let failure as VaultFailure {
+            locked = true
+            message = Self.friendly(failure)
+            throw failure
+        }
         links = next
         publish()
     }
@@ -182,11 +211,14 @@ final class CalendarHub: ObservableObject {
             let engine = CalendarSync(http:http,zone:model.agendaCalendar.zone,today:model.today)
             let outcome = try await engine.run(link,file:model.agenda,approval:nil)
             try upsert(outcome.link)
-            preview = link.id
+            if model.settingsPage == .ics {
+                model.menuBar?.settings.showPreview(link.id)
+            }
         }
     }
 
     private func recordFailure(_ error:Error,id:String) {
+        guard !locked else { return }
         let safe = Self.friendly(error)
         messages[id] = safe
         guard var saved = links.first(where:{ $0.id == id }) else { return }
@@ -373,7 +405,7 @@ final class CalendarHub: ObservableObject {
                 next.zone = model.agendaCalendar.zone.identifier
                 next.writable = true
                 next.needsShare = true
-                try vault.write(links)
+                try persist(links)
                 next.endpoint = try await client.create(token:token)
                 reviews[next.id] = nil
                 retry[next.id] = nil
@@ -410,7 +442,6 @@ final class CalendarHub: ObservableObject {
             messages[id] = nil
             reviews[id] = nil
             retry[id] = nil
-            if preview == id { preview = nil }
             message = "已移除本机连接，双向日程仍保留在本地和云端。"
         } catch { message = Self.friendly(error) }
     }
@@ -424,7 +455,7 @@ final class CalendarHub: ObservableObject {
     }
 
     private func refresh(_ id:String,approval:String? = nil) async {
-        guard let model, let link = links.first(where:{ $0.id == id }), !link.paused,link.needsShare != true else { return }
+        guard !locked, let model, let link = links.first(where:{ $0.id == id }), !link.paused,link.needsShare != true else { return }
         let engine = CalendarSync(http:http,zone:model.agendaCalendar.zone,today:model.today)
         messages[id] = "正在读取…"
         reviews[id] = nil

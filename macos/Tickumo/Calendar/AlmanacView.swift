@@ -11,13 +11,13 @@ struct AlmanacView: View {
             HStack(spacing: 6) {
                 Button { model.screen = .calendar } label: {
                     Label("月历", systemImage: "chevron.left")
-                }.buttonStyle(.borderless).help("返回月历 Esc")
+                }.quietButton().help("返回月历 Esc")
                 Spacer()
                 turn(-1)
                 Text("\(String(date.year))年\(date.label)").font(.system(size: 15, weight: .semibold)).monospacedDigit()
                 turn(1)
                 Spacer()
-                Button("今天") { model.select(model.today) }.buttonStyle(.borderless)
+                Button("今天") { model.select(model.today) }.quietButton()
                     .keyboardShortcut("t", modifiers: []).disabled(today)
             }.padding(.horizontal, 20).frame(height: 51)
             Divider()
@@ -61,7 +61,7 @@ struct AlmanacView: View {
         return Button { model.select(next) } label: {
             Image(systemName: offset < 0 ? "chevron.left" : "chevron.right")
                 .frame(width: 24, height: 28).contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(!Day.bounds.contains(next))
+        }.quietButton().disabled(!Day.bounds.contains(next))
             .accessibilityLabel(offset < 0 ? "前一天" : "后一天")
     }
 

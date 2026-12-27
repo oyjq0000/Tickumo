@@ -23,37 +23,6 @@ struct CardGrip: NSViewRepresentable {
     func updateNSView(_ view: Grip, context: Context) {}
 }
 
-/// The diagonal handle also works inside the rounded corner, beyond AppKit's thin resize border.
-struct CardResizeGrip: NSViewRepresentable {
-    final class Grip: NSView {
-        private var start: (frame: CGRect, point: CGPoint)?
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override var mouseDownCanMoveWindow: Bool { false }
-        override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
-        override func mouseDown(with event: NSEvent) {
-            guard let window else { return }
-            start = (window.frame, window.convertPoint(toScreen: event.locationInWindow))
-        }
-        override func mouseDragged(with event: NSEvent) {
-            guard let start, let window, let area = window.screen?.visibleFrame else { return }
-            let point = window.convertPoint(toScreen: event.locationInWindow)
-            let width = max(window.minSize.width, min(start.frame.width + point.x - start.point.x,
-                                                      area.maxX - start.frame.minX))
-            let height = max(window.minSize.height, min(start.frame.height + start.point.y - point.y,
-                                                        start.frame.maxY - area.minY))
-            window.setFrame(CGRect(x: start.frame.minX, y: start.frame.maxY - height,
-                                   width: width, height: height).integral, display: true)
-        }
-        override func mouseUp(with event: NSEvent) {
-            defer { start = nil }
-            guard let start, let window, window.frame.size != start.frame.size else { return }
-            (window.delegate as? DesktopController)?.saveResize(window)
-        }
-    }
-    func makeNSView(context: Context) -> Grip { Grip() }
-    func updateNSView(_ view: Grip, context: Context) {}
-}
-
 private final class CardHost: NSHostingView<DesktopCard> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
@@ -64,25 +33,36 @@ private final class CardPanel: NSPanel {
     var scroll: ((Int) -> Void)?
     private var distance: CGFloat = 0
     private var lastScroll: TimeInterval = 0
-    private let host: NSHostingView<DesktopCard>
+    private let surface = NSView()
+    let grip = CardResizeGrip()
+    override var canBecomeKey: Bool { fullFrame == nil && !ignoresMouseEvents }
+    override var canBecomeMain: Bool { false }
     private(set) var fullFrame: NSRect?
     var restingFrame: NSRect { fullFrame ?? frame }
 
     init(_ kind: CardKind, model: ClockModel) {
         self.kind = kind
-        host = CardHost(rootView: DesktopCard(model: model, kind: kind))
+        let host = CardHost(rootView: DesktopCard(model: model, kind: kind))
         super.init(contentRect: NSRect(origin: .zero, size: model.widgets.size(kind)),
-                   styleMask: [.borderless, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
+                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         title = "刻豆 · " + kind.title
         isReleasedWhenClosed = false
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
         hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = true
         isMovableByWindowBackground = true
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         host.sizingOptions = []
-        contentView = host
+        surface.frame = NSRect(origin: .zero, size: frame.size)
+        grip.countdown = kind == .countdown
+        for view in [host, grip] as [NSView] {
+            view.frame = surface.bounds
+            view.autoresizingMask = [.width, .height]
+            surface.addSubview(view)
+        }
+        contentView = surface
         animationBehavior = .none
     }
 
@@ -104,6 +84,7 @@ private final class CardPanel: NSPanel {
     // A narrow independent view keeps the card from sticking out onto the neighbouring display.
     func fold(left: Bool) {
         guard fullFrame == nil else { return }
+        grip.clearHighlight()
         let full = frame
         fullFrame = full
         let tab = NSView()
@@ -119,7 +100,7 @@ private final class CardPanel: NSPanel {
     func unfold(minimum: CGSize) {
         if let full = fullFrame {
             setFrame(full, display: true)
-            contentView = host
+            contentView = surface
             fullFrame = nil
         }
         minSize = minimum
@@ -230,7 +211,12 @@ final class DesktopController: NSObject, NSWindowDelegate {
         let interaction = model.widgets.interaction(panel.kind)
         panel.level = peeking || interaction.onTop ? .floating :
             NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
-        panel.ignoresMouseEvents = !peeking && interaction.passThrough
+        let passThrough = !peeking && interaction.passThrough
+        if panel.ignoresMouseEvents != passThrough {
+            panel.grip.clearHighlight()
+            panel.ignoresMouseEvents = passThrough
+        }
+        panel.grip.radius = model.widgets[panel.kind].radius
         panel.alphaValue = peeking ? 1 : min(1, max(0.3, interaction.opacity))
     }
 
@@ -250,6 +236,7 @@ final class DesktopController: NSObject, NSWindowDelegate {
         var occupied = CGRect.null
         for kind in column + enabled.filter({ !column.contains($0) }) {
             guard let panel = panels[kind] else { continue }
+            if panel.fullFrame != nil { awaySince[kind] = nil }
             panel.unfold(minimum: prefs.minimum(kind))
             apply(panel)
             let size = prefs.size(kind)
@@ -261,9 +248,17 @@ final class DesktopController: NSObject, NSWindowDelegate {
                 let nextY = above.minY - gap - size.height
                 let left = occupied.minX - gap - size.width
                 let wrapX = left >= bounds.minX ? left : occupied.maxX + gap
-                let start = nextY >= bounds.minY ? CGPoint(x: above.maxX - size.width, y: nextY)
-                    : CGPoint(x: wrapX, y: bounds.maxY - 18 - size.height)
-                frame = CardPlacement.fit(CGRect(origin: start, size: size), in: bounds)
+                if nextY >= bounds.minY {
+                    frame = CardPlacement.fit(CGRect(x: above.maxX - size.width, y: nextY,
+                                                     width: size.width, height: size.height), in: bounds)
+                } else if let saved, area == bounds, prefs[kind].manual != nil,
+                          !saved.rect(size: size, in: bounds).intersects(occupied) {
+                    // A wrapped card can have its own user-resized position.
+                    frame = saved.rect(size: size, in: bounds)
+                } else {
+                    frame = CardPlacement.fit(CGRect(x: wrapX, y: bounds.maxY - 18 - size.height,
+                                                     width: size.width, height: size.height), in: bounds)
+                }
             } else if let saved {
                 frame = saved.rect(size: size, in: area)
             } else {
@@ -307,6 +302,7 @@ final class DesktopController: NSObject, NSWindowDelegate {
     private func beginDrag(_ kind: CardKind, flags: NSEvent.ModifierFlags) {
         guard dragging == nil else { return }
         dragging = kind
+        awaySince.removeAll()
         dragFrames = panels.mapValues(\.restingFrame)
         groupDrag = flags.contains(.shift) && model.widgets.column.contains(kind)
         if groupDrag {
@@ -323,7 +319,7 @@ final class DesktopController: NSObject, NSWindowDelegate {
     }
 
     func windowWillMove(_ notification: Notification) {
-        if let panel = notification.object as? CardPanel, !arranging && panel.fullFrame == nil {
+        if let panel = notification.object as? CardPanel, !arranging && !panel.grip.resizing && panel.fullFrame == nil {
             beginDrag(panel.kind, flags: NSEvent.modifierFlags)
         }
     }
@@ -380,25 +376,35 @@ final class DesktopController: NSObject, NSWindowDelegate {
         layout()
     }
 
-    func windowDidEndLiveResize(_ notification: Notification) {
-        if let window = notification.object as? NSWindow { saveResize(window) }
-    }
-
-    fileprivate func saveResize(_ window: NSWindow) {
-        guard !arranging, let panel = window as? CardPanel, panel.fullFrame == nil else { return }
+    func saveResize(_ window: NSWindow, from start: CGRect) {
+        guard !arranging, let panel = window as? CardPanel, panel.fullFrame == nil,
+              panel.frame.size != start.size else { return }
+        // Columns align at the top right. Keep a non-leading card's dragged edge
+        // under the pointer instead of snapping back on release.
+        let column = model.widgets.column.compactMap { panels[$0] }
+        if let index = column.firstIndex(of: panel),
+           let head = column[..<index].first(where: { abs($0.restingFrame.maxX - start.maxX) < 1 }),
+           let screen = head.screen, screen == panel.screen {
+            let next = head.restingFrame.offsetBy(dx: panel.frame.maxX - start.maxX, dy: panel.frame.maxY - start.maxY)
+            positions[head.kind] = CardPlacement(frame: CardPlacement.fit(next, in: screen.visibleFrame),
+                                                  screen: screen.displayKey, area: screen.visibleFrame)
+        }
         remember(panel)
-        model.widgets[panel.kind].manual = panel.frame.size
-        layout()
+        if model.widgets[panel.kind].manual != panel.frame.size {
+            model.widgets[panel.kind].manual = panel.frame.size // didSet relays to update(from:) and layout()
+        } else {
+            layout()
+        }
     }
 
     func checkEdges(pointer: CGPoint, now: Date) {
         guard !arranging, !peeking, dragging == nil else { return }
-        for (kind, panel) in panels where model.widgets.interaction(kind).autoHide && !panel.inLiveResize {
+        for (kind, panel) in panels where model.widgets.interaction(kind).autoHide && !panel.grip.resizing {
             guard let area = screen(for: panel.restingFrame)?.visibleFrame else { continue }
             let rect = panel.restingFrame
             let left = rect.minX <= area.minX + 4
             guard left || rect.maxX >= area.maxX - 4 else { awaySince[kind] = nil; continue }
-            if panel.frame.contains(pointer) {
+            if panel.frame.contains(pointer) || panel.childWindows?.isEmpty == false {
                 awaySince[kind] = nil
                 panel.unfold(minimum: model.widgets.minimum(kind))
             } else if panel.fullFrame == nil {
@@ -415,6 +421,7 @@ final class DesktopController: NSObject, NSWindowDelegate {
         model.desktopPeeking = true
         layout()
         NSApp.activate(ignoringOtherApps: true)
+        (panels[.month] ?? panels[.today] ?? panels[.countdown])?.makeKey()
         localKey = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard event.keyCode == 53 else { return event }
             self?.finishPeek()
@@ -430,12 +437,18 @@ final class DesktopController: NSObject, NSWindowDelegate {
     @objc func finishPeek() {
         guard peeking else { return }
         model.desktopPeeking = false
+        awaySince.removeAll()
         if let localKey { NSEvent.removeMonitor(localKey) }
         if let outside { NSEvent.removeMonitor(outside) }
         localKey = nil
         outside = nil
         NotificationCenter.default.removeObserver(self, name: NSApplication.didResignActiveNotification, object: nil)
-        for panel in panels.values { apply(panel) }
+        for panel in panels.values {
+            let wasKey = panel.isKeyWindow
+            if wasKey { panel.orderOut(nil) }
+            apply(panel)
+            if wasKey { panel.orderFrontRegardless() }
+        }
     }
 
     func contextMenu() -> NSMenu {

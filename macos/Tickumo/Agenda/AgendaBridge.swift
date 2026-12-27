@@ -15,16 +15,32 @@ struct AgendaBridge {
         return parent != "/Applications" && parent != NSHomeDirectory() + "/Applications"
     }
 
-    static func config(readOnly: Bool) -> String {
-        var server: JSONObject = ["command": Bundle.main.executableURL?.path ?? CommandLine.arguments[0],
-            "args": readOnly ? ["--mcp", "--read-only"] : ["--mcp"]]
-        if ProcessInfo.processInfo.environment["CHINA_CLOCK_DATA_DIR"]?.hasPrefix("/") == true {
-            server["env"] = ["CHINA_CLOCK_DATA_DIR": AgendaFile.directory.path]
+    static func setupPrompt(readOnly: Bool,
+                            executable: String = Bundle.main.executableURL?.path ?? CommandLine.arguments[0],
+                            dataDirectory: String? = ProcessInfo.processInfo.environment["CHINA_CLOCK_DATA_DIR"]) -> String? {
+        let directory = dataDirectory.flatMap { $0.hasPrefix("/") ? $0 : nil }
+        let breaks = CharacterSet.controlCharacters.union(.newlines)
+        guard executable.hasPrefix("/"), executable.rangeOfCharacter(from: breaks) == nil,
+              directory?.rangeOfCharacter(from: breaks) == nil else { return nil }
+
+        let access = readOnly ? "只读" : "读写"
+        var lines = [
+            "请帮我在当前 AI 客户端接入 Mac 上的「刻豆」本地日程，使用\(access)模式。",
+            "按客户端自己的 MCP 配置格式添加或更新名为 china-clock 的 stdio 服务，保留其他服务和设置。",
+            "将下一行完整路径作为 command，路径中的空格属于文件名，不要交给 shell 执行。",
+            executable,
+            readOnly ? "args 依次传入两个独立参数 --mcp 和 --read-only。" : "args 只传入一个参数 --mcp。"
+        ]
+        if let directory {
+            lines += ["请为该服务设置环境变量 CHINA_CLOCK_DATA_DIR，值为下一行的完整路径。", directory]
+        } else {
+            lines.append("使用刻豆默认数据目录，清除该服务此前的自定义数据目录覆盖。")
         }
-        let root = ["mcpServers": ["china-clock": server]]
-        guard let bytes = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        else { return "" }
-        return String(decoding: bytes, as: UTF8.self)
+        lines += [
+            readOnly ? "只启用列出、搜索和查询下一项日程这 3 个工具。" : "启用查询及增删改共 6 个工具。以后修改或删除前请用 dry_run 预览并让我确认。",
+            "只配置连接，用 tools/list 核对工具，不要读取或改动实际日程。需要重启客户端时请告诉我。若无法直接配置，请给出对应客户端的操作步骤。"
+        ]
+        return lines.joined(separator: "\n")
     }
 
     static func run(readOnly: Bool) {

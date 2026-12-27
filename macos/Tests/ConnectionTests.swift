@@ -92,6 +92,19 @@ extension CalendarTests {
         let url = root.appendingPathComponent("agenda.txt")
         let bridge = AgendaBridge(url:url,almanac:almanac,readOnly:false)
         let read = AgendaBridge(url:url,almanac:almanac,readOnly:true)
+        let binary = "/Applications/我的 日历.app/Contents/MacOS/Tickumo"
+        let home = "/Users/Example/工作 日程"
+        let queryPrompt = AgendaBridge.setupPrompt(readOnly:true, executable:binary, dataDirectory:nil)!
+        let editPrompt = AgendaBridge.setupPrompt(readOnly:false, executable:binary, dataDirectory:home)!
+        for prompt in [queryPrompt,editPrompt] {
+            check(prompt.hasPrefix("请") && !prompt.contains("mcpServers") && prompt.contains("china-clock") &&
+                  prompt.contains("stdio") && prompt.contains("\n" + binary + "\n") && prompt.contains("--mcp") &&
+                  prompt.contains("tools/list"), "MCP prompt names the service, executable and connection check")
+        }
+        check(queryPrompt.contains("--read-only") && !queryPrompt.contains("CHINA_CLOCK_DATA_DIR"), "read-only prompt and standard data location")
+        check(!editPrompt.contains("--read-only") && editPrompt.contains("dry_run") && editPrompt.contains("CHINA_CLOCK_DATA_DIR")
+              && editPrompt.contains("\n" + home + "\n"), "read-write prompt with explicit data location")
+        check(AgendaBridge.setupPrompt(readOnly:true, executable:binary, dataDirectory:"/a\nnext") == nil, "reject multiline path in prompt")
         func call(_ name:String,_ args:JSONObject) throws -> String { try bridge.call("agenda_"+name,args,now:date,zone:zone) }
         let add:JSONObject = ["date":today.iso,"time":"11:00","text":"预约"]
         check(FeishuClient.phone(" +86 138-0000-1234 ") == "+8613800001234" &&
@@ -223,10 +236,27 @@ extension CalendarTests {
         try reopened.write(reopenedLinks)
         let reread = try reopened.read()
         check(attempts == 3 && reread.first?.id == restored.first?.id,"retry caches only a verified key for this session")
+        let rewrittenVault = try Data(contentsOf:vault.file)
+        hub.disconnect(hub.links[0].id)
+        let preserved = try Data(contentsOf:vault.file)
+        check(hub.locked && !hub.links.isEmpty && preserved == rewrittenVault,"stale session cannot replace a rewritten vault")
+        hub.start(model)
+        check(!hub.locked && requests == [true,false],"retry verifies the current vault before further writes")
         hub.disconnect(hub.links[0].id)
         check(model.externalRows.isEmpty,"disconnect clears projected rows")
         let empty = try vault.read()
-        check(empty.isEmpty && requests == [true,false],"last disconnect releases the session key")
+        check(empty.isEmpty && requests == [true,false,false],"last disconnect releases the session key")
+        let untouched = try Data(contentsOf:vault.file)
+        let fresh = CalendarVault(file:vault.file,testingKey:key)
+        do { try fresh.write(restored); check(false,"unopened vault must not replace an existing file") }
+        catch VaultFailure.invalid {}
+        let originalBytes = try Data(contentsOf:vault.file)
+        check(untouched == originalBytes,"unexpected existing vault preserved")
+        let cipher = VaultCipher { _ in key }
+        _ = try cipher.open(untouched)
+        cipher.endSession()
+        let interrupted = try? cipher.seal(Data(),create:false)
+        check(interrupted == nil,"interrupted service never seals under a fresh key")
 
         let peer = TestPeer()
         let discovery = CalendarHub(vault: vault, http: CalendarHTTP { try await peer.send($0) })
@@ -244,6 +274,8 @@ extension CalendarTests {
         until("new calendar lookup") { !discovery.busy }
         check(discovery.catalog?.choices.first?.dedicated == true, "new CalDAV form accepts its own result")
         settings.showToday()
+        check(discovery.catalog != nil, "calendar does not clear lookup in independent settings")
+        settings.endSettings()
         check(discovery.catalog == nil, "closing settings clears discovered calendars")
 
         let alarm = """

@@ -17,12 +17,12 @@ struct AgendaList: View {
             HStack {
                 Button { model.screen = .calendar } label: {
                     Label("月历", systemImage: "chevron.left")
-                }.buttonStyle(.borderless)
+                }.quietButton()
                 Spacer()
                 Text("日程").font(.system(size: 16, weight: .semibold))
                 Spacer()
                 Button { model.edit() } label: { Label("新建", systemImage: "plus") }
-                    .keyboardShortcut("n").buttonStyle(PrimaryActionStyle(palette:palette))
+                    .keyboardShortcut("n").buttonStyle(PrimaryActionStyle(palette:palette)).buttonFocus(radius: 16)
             }
             Picker("查看范围", selection: $model.scope) {
                 ForEach(ClockModel.Scope.allCases, id: \.self) { scope in
@@ -34,7 +34,7 @@ struct AgendaList: View {
                 TextField("搜索\(searchScope)日程标题", text: $model.agendaQuery).textFieldStyle(.plain)
                 if !query.isEmpty {
                     Button { model.agendaQuery = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).accessibilityLabel("清除搜索")
+                        .quietButton().accessibilityLabel("清除搜索")
                 }
             }.padding(9).background(palette.ink.opacity(0.055), in: RoundedRectangle(cornerRadius: 9))
             if let issue = model.agenda.readError ?? model.agenda.warning {
@@ -75,7 +75,7 @@ struct AgendaList: View {
                                         Spacer()
                                     }.font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(palette.violet).padding(.vertical, 6)
-                                }.buttonStyle(.plain)
+                                }.quietButton()
                             }
                             ForEach(items) { item in row(item, managing: false) }
                         }
@@ -93,7 +93,7 @@ struct AgendaList: View {
             }
             Divider()
             Button {
-                model.showSettings(.agenda)
+                model.menuBar?.openSettings(.agenda)
             } label: {
                 HStack {
                     Image(systemName: model.notificationsAllowed && model.alerts.enabled ? "bell" : "bell.slash")
@@ -101,7 +101,7 @@ struct AgendaList: View {
                     Spacer()
                     Image(systemName: "chevron.right")
                 }.font(.caption).foregroundStyle(palette.subtle).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }.quietButton()
         }
         .padding(18).frame(width: Panel.width, height: Panel.height)
     }
@@ -155,7 +155,7 @@ struct AgendaList: View {
             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
             .background(palette.wash, in: RoundedRectangle(cornerRadius: 11)).opacity(past ? 0.60 : 1)
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(item.local == nil)
+        }.quietButton().disabled(item.local == nil)
             .overlay {
                 if model.agendaFocus == item.id {
                     RoundedRectangle(cornerRadius: 11).stroke(palette.orange, lineWidth: 1.5)
@@ -206,7 +206,7 @@ struct AgendaEditor: View {
                 Text(draft.original == nil ? "新建日程" : "编辑日程").font(.headline)
                 Spacer()
                 Button("保存") { commit(deleting: false) }.keyboardShortcut(.return, modifiers: .command)
-                    .buttonStyle(PrimaryActionStyle(palette:palette))
+                    .buttonStyle(PrimaryActionStyle(palette:palette)).buttonFocus(radius: 16)
                     .disabled(draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }.padding(.horizontal, 18).frame(height: 52)
             Divider()
@@ -295,16 +295,15 @@ struct AgendaEditor: View {
                         if original.rule.recurring {
                             Text("修改或删除将应用到整条重复规则。").font(.caption).foregroundStyle(palette.subtle)
                         }
-                        if confirmDelete {
-                            HStack {
-                                Text("确认删除并取消提醒？").font(.caption)
-                                Spacer()
-                                Button("保留") { confirmDelete = false }
-                                Button("确认删除", role: .destructive) { commit(deleting: true) }.foregroundStyle(.red)
+                        Button("删除日程…", role: .destructive) { confirmDelete = true }
+                            .foregroundStyle(.red)
+                            .alert("删除这条日程？", isPresented: $confirmDelete) {
+                                Button("取消", role: .cancel) {}
+                                Button("删除日程", role: .destructive) { commit(deleting: true) }
+                            } message: {
+                                Text("「\(original.title)」" + (original.rule.recurring ? "的整个重复规则将被删除。" : "将被删除。") +
+                                     "对应提醒会取消，已启用的双向同步也可能移除云端记录。")
                             }
-                        } else {
-                            Button("删除日程", role: .destructive) { confirmDelete = true }.foregroundStyle(.red)
-                        }
                     }
                 }.padding(18)
             }
@@ -400,7 +399,7 @@ struct AgendaImportView: View {
         let batch = AgendaImport(model.draft.text, existing: model.agenda.entries)
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Button("取消") { model.showSettings(.agenda) }.keyboardShortcut(.cancelAction)
+                Button("取消") { model.menuBar?.returnToSettings(.agenda) }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Text("导入 Windows 日程").font(.headline)
                 Spacer()

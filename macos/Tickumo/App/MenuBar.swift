@@ -7,6 +7,7 @@ final class MenuBar: NSObject {
     let model: ClockModel
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let popover = NSPopover()
+    lazy var settings = SettingsWindows(menu: self)
     private lazy var releases = ReleaseWindows(menu:self)
     private var updatesStarted = false
     private var cards: DesktopController?
@@ -29,33 +30,35 @@ final class MenuBar: NSObject {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         model.onChange = { [weak self] in self?.render() }
-        model.openBackup = { [weak self] in
-            guard let self else { return }
-            self.popover.performClose(nil)
-            self.model.reloadAgenda()
-            self.model.screen = .backup
-            self.showWindow()
-        }
+        model.menuBar = self
         model.showUpdates = { [weak self] in self?.presentUpdates() }
         model.showWelcome = { [weak self] in self?.presentWelcome() }
         render()
         let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(closeSettings), name: NSPopover.willCloseNotification, object: popover)
         center.addObserver(self, selector: #selector(calendarChanged), name: .EKEventStoreChanged, object: nil)
         for name in [NSNotification.Name.NSSystemTimeZoneDidChange, .NSSystemClockDidChange, .NSCalendarDayChanged] {
             center.addObserver(self, selector: #selector(refresh), name: name, object: nil)
         }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refresh),
             name: NSWorkspace.didWakeNotification, object: nil)
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, let window = event.window,
-                  window == self.popover.contentViewController?.view.window || window == self.recoveryWindow,
+        let interactions: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: interactions) { [weak self] event in
+            guard let self else { return event }
+            guard event.type == .keyDown else {
+                NavigationInput.shared.receive(event.type)
+                return event
+            }
+            if !(event.window?.firstResponder is NSTextView) || event.keyCode == 48 {
+                NavigationInput.shared.receive(.keyDown, key: event.keyCode)
+            }
+            guard let window = event.window, window.attachedSheet == nil,
                   event.modifierFlags.intersection([.option,.command,.control,.shift]).isEmpty else { return event }
-            if self.model.calendarKey(event.keyCode) { return nil }
-            if event.keyCode == 53, self.model.screen == .settings {
+            if window === self.settings.main && event.keyCode == 53 {
                 self.model.backFromSettings()
                 return nil
             }
+            guard window == self.popover.contentViewController?.view.window || window == self.recoveryWindow else { return event }
+            if self.model.calendarKey(event.keyCode) { return nil }
             guard self.popover.isShown, event.keyCode == 53, !self.model.composing else { return event }
             if self.model.screen == .calendar { self.popover.performClose(nil) }
             else { self.model.screen = .calendar }
@@ -114,6 +117,7 @@ final class MenuBar: NSObject {
         }
         recoveryWindow?.appearance = popover.appearance
         releases.applyTheme(popover.appearance)
+        settings.applyTheme(popover.appearance)
         cards?.applyTheme()
         model.companion.applyTheme()
     }
@@ -204,9 +208,41 @@ final class MenuBar: NSObject {
 
     // Finder can reopen the app even when macOS has squeezed the entire status item offscreen.
     func reopen() {
+        if model.composing || model.screen == .backup {
+            if popover.isShown { popover.performClose(nil) }
+            showWindow()
+        } else { presentSettings() }
+    }
+
+    func openSettings(_ page: ClockModel.SettingsPage? = nil) {
         if popover.isShown { popover.performClose(nil) }
-        if !model.composing { model.showSettings() }
+        settings.show(page)
+    }
+
+    func openFromSettings(_ screen: ClockModel.Screen, day: Day? = nil) {
+        if popover.isShown { popover.performClose(nil) }
+        if !model.composing && model.screen != .backup {
+            model.reloadAgenda()
+            switch screen {
+            case .importing:
+                model.draft = AgendaDraft(day: model.today)
+                model.screen = .importing
+            case .agenda:
+                if let day { model.select(day) }
+                model.showAgenda(day == nil ? .all : .day)
+            case .backup: model.screen = .backup
+            case .calendar: model.showToday()
+            default: return
+            }
+        }
         showWindow()
+    }
+
+    func returnToSettings(_ page: ClockModel.SettingsPage) {
+        if model.screen == .importing { model.draft = AgendaDraft(day: model.today) }
+        model.screen = .calendar
+        recoveryWindow?.orderOut(nil)
+        openSettings(page)
     }
 
     private func showWindow() {
@@ -217,18 +253,17 @@ final class MenuBar: NSObject {
             window.isReleasedWhenClosed = false
             window.setContentSize(NSSize(width: Panel.width, height: Panel.height))
             window.center()
-            NotificationCenter.default.addObserver(self, selector: #selector(closeSettings),
-                                                   name: NSWindow.willCloseNotification, object: window)
             recoveryWindow = window
+            NotificationCenter.default.addObserver(self, selector: #selector(closeTaskWindow),
+                                                   name: NSWindow.willCloseNotification, object: window)
         }
         recoveryWindow?.appearance = popover.appearance
         NSApp.activate(ignoringOtherApps: true)
         recoveryWindow?.makeKeyAndOrderFront(nil)
     }
 
-    // Both hosts are reused. Dismiss the form so hidden editors cannot block sync or retain credentials.
-    @objc private func closeSettings() {
-        if model.screen == .settings { model.screen = .calendar }
+    @objc private func closeTaskWindow() {
+        if model.screen == .backup { model.screen = .calendar }
     }
 
     func toggleCalendar() {
@@ -250,13 +285,11 @@ final class MenuBar: NSObject {
     }
 
     @objc func presentCalendar() { present(.calendar) }
-    @objc func presentSettings() { present(.settings) }
-    @objc private func openFeishu() {
-        if model.composing || model.screen == .backup { present(model.screen); return }
-        present(.settings, settings: .agenda)
-    }
+    @objc func presentSettings() { openSettings() }
+    @objc private func openFeishu() { openSettings(.agenda) }
 
     @objc private func newEntry() {
+        if model.screen == .backup { showWindow(); return }
         if !model.composing {
             model.showToday()
             model.scope = .day
@@ -270,12 +303,14 @@ final class MenuBar: NSObject {
     }
     func desktopAction(_ action: CardAction, settings: ClockModel.SettingsPage = .desktop) {
         cards?.finishPeek()
+        if case .settings = action { openSettings(settings); return }
+        if model.screen == .backup { showWindow(); return }
         if popover.isShown { popover.performClose(nil) }
         model.tick()
         model.reloadAgenda()
         if !model.composing {
             switch action {
-            case .settings: model.showSettings(settings)
+            case .settings: return
             case .agenda(let day, let focus):
                 model.select(day)
                 model.showAgenda()
@@ -290,21 +325,21 @@ final class MenuBar: NSObject {
     }
 
     func showAgenda(_ date: Day) {
-        if model.composing { present(model.screen); return }
+        if model.composing || model.screen == .backup { present(model.screen); return }
         model.select(date)
         model.agendaFocus = nil
         model.scope = .day
         present(.agenda)
     }
 
-    private func present(_ screen: ClockModel.Screen, settings: ClockModel.SettingsPage = .menu) {
+    private func present(_ screen: ClockModel.Screen) {
+        if model.screen == .backup || (model.composing && recoveryWindow?.isVisible == true) { showWindow(); return }
         guard let button = item.button else { return }
         recoveryWindow?.orderOut(nil)
         model.tick()
         model.reloadAgenda()
         if !model.composing {
             if screen == .calendar { model.showToday() }
-            if screen == .settings { model.showSettings(settings) }
             else if screen == .agenda { model.showAgenda(model.scope) }
             else { model.screen = screen }
         }
