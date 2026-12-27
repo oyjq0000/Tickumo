@@ -30,6 +30,8 @@ internal static class ClockResumeTest
     private static extern bool EnableWindow(IntPtr hwnd, bool enable);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr FindWindow(string className, string windowName);
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(Point point);
 
     private const int GW_OWNER = 4;
     private const int WM_CLOSE = 0x0010;
@@ -59,7 +61,8 @@ internal static class ClockResumeTest
             if (args.Length > 1 && args[1] == "--widget-settings") { CheckWidgetSettingsPage(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--owned-modal") { CheckOwnedModal(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--toolbar") { CheckToolbar(app, data); return 0; }
-            if (args.Length > 1 && args[1] == "--dropdown") { CheckDropdownList(app); CheckCalDavDialog(app); return 0; }
+            // 窗口过程里抛出的异常要直接冒到测试里，否则私有桌面上会弹出一个没人能点的异常对话框。
+            if (args.Length > 1 && args[1] == "--dropdown") { Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException); CheckDropdownList(app); CheckCalDavDialog(app); return 0; }
             Check(app);
             CheckOwnedModal(app, data);
             CheckAgendaFocus(app);
@@ -611,13 +614,37 @@ internal static class ClockResumeTest
             if (opened()) throw new Exception("Clicking outside must close the list.");
 
             key(Keys.F4);
-            mouse(0x020A, -120 << 16, 0, 0);
-            if (top() != 3) throw new Exception("Wheel must scroll the list.");
+            // 64 位下系统给的滚轮参数：向下滚动是 0x00000000FF880000（高位补零，不是符号扩展）
+            SendMessage(popup().Handle, 0x020A, (IntPtr)0xFF880000L, IntPtr.Zero);
+            Application.DoEvents();
+            if (top() != 3) throw new Exception("Wheel down over the list must scroll it.");
+            SendMessage(combo.Handle, 0x020A, (IntPtr)0xFF880000L, IntPtr.Zero);
+            Application.DoEvents();
+            if (top() != 6) throw new Exception("Wheel down over the combo must scroll the open list too.");
+            SendMessage(combo.Handle, 0x020A, (IntPtr)0x00780000L, IntPtr.Zero);
+            Application.DoEvents();
+            if (top() != 3) throw new Exception("Wheel up must scroll back.");
             Snapshot(popup(), "dropdown-list-scrolled");
             key(Keys.End);
             if (top() != 14 - visible()) throw new Exception("End must keep the last row visible.");
             key(Keys.Enter);
             if (combo.SelectedIndex != 13) throw new Exception("End + Enter must pick the last row.");
+
+            // 宿主自己置顶时（日程编辑器）：列表要在宿主上面，否则开头几行被宿主挡住
+            host.TopMost = true;
+            Application.DoEvents();
+            click();
+            if (!opened()) throw new Exception("Click must open the list under a topmost host.");
+            bool aboveHost = false;
+            for (IntPtr h = GetWindow(host.Handle, 3); h != IntPtr.Zero; h = GetWindow(h, 3))
+                if (h == popup().Handle) { aboveHost = true; break; }
+            Rectangle listBounds = popup().Bounds;
+            if (!aboveHost || listBounds.Top >= host.Bottom
+                || WindowFromPoint(new Point(listBounds.Left + 20, host.Bottom - 8)) != popup().Handle)
+                throw new Exception("The list must open above a topmost host instead of behind it.");
+            host.TopMost = false;
+            key(Keys.Escape);
+            if (opened()) throw new Exception("Esc must close the list opened under a topmost host.");
 
             key(Keys.F4);
             combo.Enabled = false;

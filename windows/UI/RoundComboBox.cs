@@ -40,7 +40,7 @@ namespace ChinaClock
             if (m.Msg == WmLButtonDown && CanOpen) { Focus(); OpenList(); return; }
             if ((m.Msg == WmKeyDown || m.Msg == WmSysKeyDown) && CanOpen && OpensList(m.WParam.ToInt32(), AltHeld(m)))
             { Focus(); OpenList(); return; }
-            if (m.Msg == WmMouseWheel && _popup != null) { _popup.ScrollBy(m.WParam.ToInt32() >> 16 > 0 ? -3 : 3); return; }
+            if (m.Msg == WmMouseWheel && _popup != null) { _popup.ScrollBy(WheelDelta(m) > 0 ? -3 : 3); return; }
             // 程序或辅助功能设置 DroppedDown：展开请求不交给系统，原生列表从头到尾不出现；
             // 关闭请求照常处理，并顺带收起自绘列表。
             if (m.Msg == CbShowDropDown)
@@ -55,6 +55,10 @@ namespace ChinaClock
         }
 
         private static bool AltHeld(Message m) { return (m.LParam.ToInt64() & (1L << 29)) != 0; }
+
+        // 64 位下滚轮增量为负时，系统只把值放在低 32 位、高位补零，ToInt32() 会抛溢出异常；
+        // 取高半字并按带符号的 16 位解释。
+        private static int WheelDelta(Message m) { return (short)((m.WParam.ToInt64() & 0xFFFFFFFFL) >> 16); }
 
         // F4 展开，Alt+F4 留给窗口关闭；Alt+↓ 是系统按键消息，按下的是 ↓。
         internal static bool OpensList(int key, bool alt)
@@ -225,7 +229,7 @@ namespace ChinaClock
         // 自绘的下拉列表：宿主窗体之上的无边框小窗，展开期间捕获鼠标，点列表外即关闭。
         private sealed class ListPopup : Form
         {
-            private const int CsDropShadow = 0x20000, WsExToolWindow = 0x80;
+            private const int CsDropShadow = 0x20000, WsExToolWindow = 0x80, WsExTopmost = 0x8;
             private const int WmMouseMove = 0x0200, WmLButtonDown = 0x0201, WmLButtonUp = 0x0202;
             private const int WmMouseWheel = 0x020A, WmCaptureChanged = 0x0215;
             private const int MaxRows = 8;
@@ -268,7 +272,9 @@ namespace ChinaClock
                 {
                     CreateParams cp = base.CreateParams;
                     cp.ClassStyle |= CsDropShadow;
-                    cp.ExStyle |= WsExToolWindow;
+                    // 与系统下拉列表一样置顶：宿主自己是置顶窗口时（日程编辑器），不置顶的列表会被压在它后面。
+                    // 直接写进扩展样式而不设 TopMost：那会在句柄创建后补一次 SetWindowPos，宿主收到失焦就把列表关了。
+                    cp.ExStyle |= WsExToolWindow | WsExTopmost;
                     return cp;
                 }
             }
@@ -377,7 +383,7 @@ namespace ChinaClock
                         Release(At(m));
                         return;
                     case WmMouseWheel:
-                        ScrollBy(m.WParam.ToInt32() >> 16 > 0 ? -3 : 3);
+                        ScrollBy(WheelDelta(m) > 0 ? -3 : 3);
                         return;
                     case 0x0203: // 双击、右键、中键、侧键：只吞掉，列表照常
                     case 0x0204: case 0x0205: case 0x0206:
