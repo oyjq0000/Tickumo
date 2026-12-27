@@ -553,14 +553,16 @@ internal static class ClockResumeTest
                 SendMessage(combo.Handle, 0x0201, (IntPtr)1, (IntPtr)((10 << 16) | 10));
                 Application.DoEvents();
             };
-            Action<Point, bool> mouse = delegate(Point at, bool down)
+            // 直接给列表窗口投递鼠标消息：捕获期间指针多半在列表外，坐标为负
+            Action<int, int, int, int> mouse = delegate(int msg, int button, int x, int y)
             {
-                string name = down ? "OnMouseDown" : "OnMouseUp";
-                popup().GetType().GetMethod(name, any).Invoke(popup(), new object[] { new MouseEventArgs(MouseButtons.Left, 1, at.X, at.Y, 0) });
+                Form target = popup();
+                if (target != null) SendMessage(target.Handle, msg, (IntPtr)button, (IntPtr)((y << 16) | (x & 0xFFFF)));
                 Application.DoEvents();
             };
             Func<int> top = delegate { return (int)popup().GetType().GetField("_top", any).GetValue(popup()); };
             Func<int> visible = delegate { return (int)popup().GetType().GetField("_visible", any).GetValue(popup()); };
+            Func<int, int> rowTop = delegate(int row) { return (int)popup().GetType().GetField("_pad", any).GetValue(popup()) + (int)popup().GetType().GetField("_rowH", any).GetValue(popup()) * row + 10; };
             int comboBottom = combo.RectangleToScreen(combo.ClientRectangle).Bottom;
 
             combo.DroppedDown = true;
@@ -589,17 +591,27 @@ internal static class ClockResumeTest
             if (!opened()) throw new Exception("Alt+Down must open the list.");
             key(Keys.Escape);
 
+            // 展开列表的那次点击：按下落在下拉框上，按住移动和松开都送到列表窗口，列表不能因此收起
             click();
-            int row = (int)popup().GetType().GetField("_rowH", any).GetValue(popup()), pad = (int)popup().GetType().GetField("_pad", any).GetValue(popup());
-            popup().GetType().GetMethod("OnMouseMove", any).Invoke(popup(), new object[] { new MouseEventArgs(MouseButtons.Left, 1, 20, pad + row / 2, 0) });
-            mouse(new Point(20, pad + row / 2), false);
-            if (combo.SelectedIndex != 0 || opened()) throw new Exception("Mouse release must pick the row under the pointer.");
+            mouse(0x0200, 1, 12, -17);
+            if (!opened()) throw new Exception("Moving with the button held must not close the list.");
+            mouse(0x0202, 0, 12, -17);
+            if (!opened()) throw new Exception("Releasing the opening click must not close the list.");
+            // 按住不放拖到某一行再松开：选中那一行
+            mouse(0x0200, 1, 20, rowTop(4));
+            mouse(0x0202, 0, 20, rowTop(4));
+            if (combo.SelectedIndex != 4 || opened()) throw new Exception("Dragging onto a row and releasing must pick it.");
+            // 点一行：按下、松开都在行上
             click();
-            mouse(new Point(-30, -30), true);
+            mouse(0x0201, 1, 20, rowTop(0));
+            mouse(0x0202, 0, 20, rowTop(0));
+            if (combo.SelectedIndex != 0 || opened()) throw new Exception("Clicking a row must pick it.");
+            click();
+            mouse(0x0201, 1, -30, -30);
             if (opened()) throw new Exception("Clicking outside must close the list.");
 
             key(Keys.F4);
-            popup().GetType().GetMethod("OnMouseWheel", any).Invoke(popup(), new object[] { new MouseEventArgs(MouseButtons.None, 0, 20, 20, -120) });
+            mouse(0x020A, -120 << 16, 0, 0);
             if (top() != 3) throw new Exception("Wheel must scroll the list.");
             Snapshot(popup(), "dropdown-list-scrolled");
             key(Keys.End);

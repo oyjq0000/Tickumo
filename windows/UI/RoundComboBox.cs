@@ -225,7 +225,9 @@ namespace ChinaClock
         // 自绘的下拉列表：宿主窗体之上的无边框小窗，展开期间捕获鼠标，点列表外即关闭。
         private sealed class ListPopup : Form
         {
-            private const int CsDropShadow = 0x20000, WsExToolWindow = 0x80, WmCaptureChanged = 0x0215;
+            private const int CsDropShadow = 0x20000, WsExToolWindow = 0x80;
+            private const int WmMouseMove = 0x0200, WmLButtonDown = 0x0201, WmLButtonUp = 0x0202;
+            private const int WmMouseWheel = 0x020A, WmCaptureChanged = 0x0215;
             private const int MaxRows = 8;
             private const TextFormatFlags Flags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
                 TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
@@ -351,44 +353,70 @@ namespace ChinaClock
 
             private void HostDeactivated(object sender, EventArgs e) { Dismiss(); }
 
+            // 鼠标消息全部在这里自己处理，不交给 WinForms：它会在松开按键时释放鼠标捕获，
+            // 按住移动时还会补发「漏掉的按下」，展开的列表会被这两件事关掉。
             protected override void WndProc(ref Message m)
             {
-                // 鼠标捕获被别处拿走（别的窗口弹出）时列表随之收起。
-                if (m.Msg == WmCaptureChanged && !_gone && !Capture) { Dismiss(); return; }
+                switch (m.Msg)
+                {
+                    case 0x0021: // WM_MOUSEACTIVATE：点击列表不让它变成活动窗口，否则宿主一失焦列表就关了
+                        m.Result = (IntPtr)3;
+                        return;
+                    case WmCaptureChanged:
+                        // 鼠标捕获被别处拿走（点了别的程序、别的窗口弹出）时列表随之收起。
+                        if (!_gone && !Capture) Dismiss();
+                        return;
+                    case WmMouseMove:
+                        if (_dragging) DragThumb(At(m).Y);
+                        else Hover(At(m).Y);
+                        return;
+                    case WmLButtonDown:
+                        Press(At(m));
+                        return;
+                    case WmLButtonUp:
+                        Release(At(m));
+                        return;
+                    case WmMouseWheel:
+                        ScrollBy(m.WParam.ToInt32() >> 16 > 0 ? -3 : 3);
+                        return;
+                    case 0x0203: // 双击、右键、中键、侧键：只吞掉，列表照常
+                    case 0x0204: case 0x0205: case 0x0206:
+                    case 0x0207: case 0x0208: case 0x0209:
+                    case 0x020B: case 0x020C: case 0x020D:
+                        return;
+                }
                 base.WndProc(ref m);
             }
 
-            protected override void OnMouseDown(MouseEventArgs e)
+            // 指到某一行时高亮跟着走；移出列表后保持原高亮。
+            private void Hover(int y)
             {
-                base.OnMouseDown(e);
-                if (e.Button != MouseButtons.Left) return;
-                if (_bar > 0 && e.X >= ClientSize.Width - _pad - _bar) { _dragging = true; DragThumb(e.Y); return; }
-                int row = RowAt(e.Y, _rowH, _pad, _visible);
-                if (row < 0) Dismiss(); // 点在列表外：只收起列表，这次点击不传给下层控件（与系统下拉一致）
-                else SetCursor(_top + row);
-            }
-
-            protected override void OnMouseMove(MouseEventArgs e)
-            {
-                base.OnMouseMove(e);
-                if (_dragging) { DragThumb(e.Y); return; }
-                int row = RowAt(e.Y, _rowH, _pad, _visible);
+                int row = RowAt(y, _rowH, _pad, _visible);
                 if (row >= 0) SetCursor(_top + row);
             }
 
-            protected override void OnMouseUp(MouseEventArgs e)
+            // 按下：落在滚动条上就拖滑块；落在列表外只收起列表，这次点击不传给下层控件（与系统下拉一致）。
+            private void Press(Point at)
             {
-                base.OnMouseUp(e);
-                if (e.Button != MouseButtons.Left) return;
-                if (_dragging) { _dragging = false; return; }
-                int row = RowAt(e.Y, _rowH, _pad, _visible);
-                if (row >= 0) { SetCursor(_top + row); Commit(); }
+                if (_bar > 0 && at.X >= ClientSize.Width - _pad - _bar) { _dragging = true; DragThumb(at.Y); return; }
+                if (RowAt(at.Y, _rowH, _pad, _visible) < 0) Dismiss();
             }
 
-            protected override void OnMouseWheel(MouseEventArgs e)
+            // 松开：落在了某一行上才选中。展开列表的那次点击松开时指针还在下拉框上，列表保持展开。
+            private void Release(Point at)
             {
-                base.OnMouseWheel(e);
-                ScrollBy(e.Delta > 0 ? -3 : 3);
+                if (_dragging) { _dragging = false; return; }
+                int row = RowAt(at.Y, _rowH, _pad, _visible);
+                if (_gone || row < 0) return;
+                SetCursor(_top + row);
+                Commit();
+            }
+
+            // 捕获期间指针多半在列表外，坐标可能是负数：按带符号的 16 位解码。
+            private static Point At(Message m)
+            {
+                int value = m.LParam.ToInt32();
+                return new Point((short)(value & 0xFFFF), (short)((value >> 16) & 0xFFFF));
             }
 
             private void SetCursor(int index)
