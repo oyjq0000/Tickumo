@@ -70,6 +70,9 @@ namespace ChinaClock
             _pinned = Check(23, y, "始终置顶", _value.Pinned);
             _edge = Check(136, y, "贴边隐藏", _value.AutoHide);
             _pass = Check(250, y, "鼠标穿透", _value.ClickThrough);
+            var help = new SettingsHelp(_pass.Text, "鼠标点击会交给下方窗口。需要操作组件时，可在月历的「桌面组件」菜单中选择「临时查看」。", _fText, P, Scale);
+            help.Location = new Point(_pass.Right, _pass.Top + (_pass.Height - help.Height) / 2);
+            Controls.Add(help);
             y += 44;
             _alpha = Row(y, "不透明度", _opacity.Select(v => v + "%").ToArray(), Array.IndexOf(_opacity, _value.Opacity));
             y += 48;

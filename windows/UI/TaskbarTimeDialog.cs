@@ -71,7 +71,7 @@ namespace ChinaClock
                 _cboClockFontSize = new RoundComboBox
                 {
                     Font = _fText,
-                    Size = new Size(Scale(112), Scale(28)),
+                    Size = new Size(_template.Width, Scale(28)),
                     AccessibleName = "任务栏字号",
                     FillColor = P.BtnBg,
                     BorderColor = P.Border,
@@ -88,7 +88,9 @@ namespace ChinaClock
                 _cbSeconds = NewOptionCheck(Settings.ShowSeconds, "显示秒", "秒", 130);
                 _cbWeekday = NewOptionCheck(Settings.ShowWeekday, "显示星期", "星期", 205);
                 _cbDateLine = NewOptionCheck(Settings.ShowDateLine, "显示日期行", "日期行", 280);
-                Controls.Add(MakeLabel("时间格式", _fText, P.Text, 20, 243));
+                var timeLabel = MakeLabel("时间格式", _fText, P.Text, 20, 243);
+                Controls.Add(timeLabel);
+                Controls.Add(FormatHelp(timeLabel, "H 表示小时，HH 补齐两位。mm 表示分钟，ss 表示秒。"));
 
                 _tbFormat = new TextBox { Text = Settings.CustomTimeFormat, AccessibleName = "自定义时间格式" };
                 Panel formatBox = NewTextWrap(_tbFormat, Scale(400), Scale(30));
@@ -125,7 +127,7 @@ namespace ChinaClock
                 };
 
                 var secondLabel = MakeLabel("第二行", _fText, P.Text, 20, 353);
-                var hint = MakeLabel("M 月  ·  d 日  ·  {周} 周日  ·  {星期} 星期日", _fSub, P.Sub, 149, 355);
+                var hint = FormatHelp(secondLabel, "M 表示月，d 表示日。{周} 显示为「周日」，{星期} 显示为「星期日」。");
                 _tbDate = new TextBox { AccessibleName = "第二行格式", MaxLength = 48 };
                 _tbDate.TextChanged += delegate { ApplyChanges(); };
                 Panel dateBox = NewTextWrap(_tbDate, Scale(400), Scale(30));
@@ -181,6 +183,14 @@ namespace ChinaClock
                 + (string.IsNullOrEmpty(_clock.FitNote) ? "" : "    ·    " + _clock.FitNote);
         }
 
+        private SettingsHelp FormatHelp(Label label, string help)
+        {
+            Size size = label.GetPreferredSize(Size.Empty);
+            var button = new SettingsHelp(label.Text, help, _fText, P, Scale);
+            button.Location = new Point(label.Left + size.Width, label.Top + (size.Height - button.Height) / 2);
+            return button;
+        }
+
         private Label MakeLabel(string text, Font font, Color color, int x, int y)
         {
             return new Label
@@ -205,8 +215,9 @@ namespace ChinaClock
                 ForeColor = P.Text,
                 BackColor = P.Back,
                 AccessibleName = accessibleName,
-                Location = new Point(Scale(x), Scale(369))
+                Left = Scale(x)
             };
+            check.Top = _display.Top + _display.Height / 2 - check.PreferredSize.Height / 2;
             check.CheckedChanged += delegate { ApplyChanges(); };
             Controls.Add(check);
             return check;
@@ -214,9 +225,11 @@ namespace ChinaClock
 
         private void AddSimpleRow(string title, Control control, int y)
         {
-            Controls.Add(MakeLabel(title, _fText, P.Text, 20, y + 7));
-            control.Location = new Point(Width - Scale(20) - control.Width,
-                Scale(y) + (Scale(40) - control.Height) / 2);
+            int center = Scale(y + 20);
+            var label = MakeLabel(title, _fText, P.Text, 20, y);
+            label.Top = center - label.PreferredHeight / 2;
+            Controls.Add(label);
+            control.Location = new Point(_preview.Right - control.Width, center - control.Height / 2);
             Controls.Add(control);
             control.BringToFront();
         }

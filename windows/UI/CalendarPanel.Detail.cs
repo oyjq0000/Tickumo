@@ -58,7 +58,8 @@ namespace ChinaClock
             try
             {
                 g.IntersectClip(_cardRect);
-                DateTime now = Now(), day = _cardDay.Date;
+                DateTime utc = DateTime.UtcNow;
+                DateTime now = MainClock.ConvertFromUtc(utc), day = _cardDay.Date;
                 bool today = day == now.Date;
                 var di = CalendarData.Get(day);
                 if (_layoutDay != day)
@@ -98,20 +99,21 @@ namespace ChinaClock
                 int footer = ClientSize.Height - Scale(today && !compact ? 101 : 53);
                 var body = new Rectangle(x, _headerH, width, footer - _headerH);
                 if (_showAlmanac) DrawAlmanacDetails(g, body, day, di, now);
-                else DrawDaySummary(g, body, day, di, now);
+                else DrawDaySummary(g, body, day, di, now, utc);
                 DrawProgress(g, x, footer, width, day, now, compact);
             }
             finally { g.Restore(state); }
         }
 
-        private void DrawDaySummary(Graphics g, Rectangle body, DateTime day, CalendarData.DayInfo di, DateTime now)
+        private void DrawDaySummary(Graphics g, Rectangle body, DateTime day, CalendarData.DayInfo di, DateTime now, DateTime utc)
         {
             int x = body.X, width = body.Width, right = body.Right;
             bool tight = body.Height < Scale(240);
             int inset = Scale(tight ? 8 : 16), gap = Scale(tight ? 4 : 10);
             int y = body.Top + inset, buttonH = Scale(tight ? 26 : 28);
             var items = AgendaView.Day(day);
-            int next = AgendaView.NextIndex(items, now);
+            var upcoming = day == now.Date ? AgendaView.FindNext(items, utc, MainClock.Zone) : null;
+            int next = upcoming == null ? -1 : items.IndexOf(upcoming.Item);
             // 按钮文案与编辑框实际预填一致：ForEditable 排除重复/农历/跨天/倒数/提前提醒，
             // 只有这类条目的一天打开是空编辑框，应显示「＋ 添加」而不是「编辑」。
             bool editable = AgendaStore.ForEditable(day).Count > 0;
@@ -139,7 +141,8 @@ namespace ChinaClock
             for (int k = 0; k < count; k++)
             {
                 int index = _cardFirst + k;
-                DrawAgendaRow(g, new Rectangle(x, rowTop + k * rowH, width, rowH), items[index], now, index == next);
+                DrawAgendaRow(g, new Rectangle(x, rowTop + k * rowH, width, rowH), items[index], now,
+                    index == next ? upcoming.CompactRemaining : null);
             }
             if (_cardScrollMax > 0) DrawCardScroll(g, right, rowTop, rowH * count, count);
 
@@ -167,28 +170,32 @@ namespace ChinaClock
             }
         }
 
-        private void DrawAgendaRow(Graphics g, Rectangle row, AgendaItem item, DateTime now, bool next)
+        private void DrawAgendaRow(Graphics g, Rectangle row, AgendaItem item, DateTime now, string remaining)
         {
             _pinRows[row] = item;
-            Color ink = next ? AccentInk : AgendaInk(item, now, false);
-            if (SameRow(_contextItem ?? _locatedItem, item))
+            Color ink = remaining != null ? AccentInk : AgendaInk(item, now, false);
+            bool selected = SameRow(_contextItem ?? _locatedItem, item);
+            if (selected || remaining != null)
             {
                 var highlight = Rectangle.Inflate(row, Scale(6), -Scale(1));
                 using (var b = new SolidBrush(_cSelBg)) FillRounded(g, b, highlight, Scale(7));
-                using (var pen = new Pen(AccentInk, Math.Max(2, Scale(2))))
-                    g.DrawLine(pen, highlight.Left, row.Top + Scale(6), highlight.Left, row.Bottom - Scale(6));
-            }
-            else if (next)
-            {
-                var bg = Rectangle.Inflate(row, Scale(6), -Scale(1));
-                using (var b = new SolidBrush(_cSelBg)) FillRounded(g, b, bg, Scale(7));
-                DrawLabel(g, "下一项", _fSmall, row, ink, TextFormatFlags.Right);
-                row.Width -= Scale(46);
+                if (selected)
+                    using (var pen = new Pen(AccentInk, Math.Max(2, Scale(2))))
+                        g.DrawLine(pen, highlight.Left, row.Top + Scale(6), highlight.Left, row.Bottom - Scale(6));
             }
             int timeWidth = Scale(51);
             string time = item.Continuation ? "跨天" : item.Time ?? "全天";
             DrawLabel(g, time, _fWeek, new Rectangle(row.X, row.Y, timeWidth, row.Height), ink);
             int dx = timeWidth + DrawSubscriptionDot(g, item, row.X + timeWidth, row.Y + row.Height / 2);
+            if (remaining != null)
+            {
+                // 窄卡片优先给标题留出空间，倒计时宽度随内容和字号变化。
+                if (row.Width - dx < Scale(120) && remaining.EndsWith("分后")) remaining = remaining.Replace("小时", "时");
+                int width = TextRenderer.MeasureText(g, remaining, _fSmall, new Size(int.MaxValue, int.MaxValue),
+                    TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+                DrawLabel(g, remaining, _fSmall, row, ink, TextFormatFlags.Right);
+                row.Width -= width + Scale(6);
+            }
             DrawLabel(g, item.Text, _fWeek, new Rectangle(row.X + dx, row.Y, row.Width - dx, row.Height), ink);
         }
 

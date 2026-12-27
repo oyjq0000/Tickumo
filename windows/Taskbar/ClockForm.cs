@@ -374,7 +374,7 @@ namespace ChinaClock
             _hookProc = WinEventProc;
             _hookFore = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _hookProc, 0, 0, WINEVENT_OUTOFCONTEXT);
             _hookReorder = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, IntPtr.Zero, _hookProc, 0, 0, WINEVENT_OUTOFCONTEXT);
-            ReapplyHotkey(); // A6：全局热键 Ctrl+Alt+C（设置可关，冲突时静默失败）
+            ReapplyHotkey();
 
             // 任务栏移动时密集采样；稳定后每 100ms 检查全屏、显隐和层级。
             _keepTopRunning = true;
@@ -577,14 +577,17 @@ namespace ChinaClock
             SampleBackgroundAsync(); // 首次显示后立刻按"可见状态"重新采底色（不等 15s 定时器）
         }
 
-        // 全局热键注册（Ctrl+Alt+C，MOD_NOREPEAT）；被其他程序占用时静默跳过
+        internal bool CalendarHotkeyUnavailable { get; private set; }
+
         private void ReapplyHotkey()
         {
             if (!IsHandleCreated) return;
+            CalendarHotkeyUnavailable = false;
             try { UnregisterHotKey(Handle, HotkeyId); } catch { }
             if (Settings.HotkeyEnabled)
             {
-                try { RegisterHotKey(Handle, HotkeyId, 0x1 | 0x2 | 0x4000, (uint)'C'); } catch { } // ALT|CONTROL|NOREPEAT
+                try { CalendarHotkeyUnavailable = !RegisterHotKey(Handle, HotkeyId, 0x1 | 0x2 | 0x4000, (uint)'C'); }
+                catch { CalendarHotkeyUnavailable = true; }
             }
         }
 

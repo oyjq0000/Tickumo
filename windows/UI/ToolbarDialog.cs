@@ -16,7 +16,7 @@ namespace ChinaClock
         internal ToolbarDialog() : base("自定义月历工具栏", 400, 426)
         {
             ShowInTaskbar = false;
-            Controls.Add(new Label { Text = "勾选常用入口，选中一项后可调整顺序。「更多」始终保留。",
+            Controls.Add(new Label { Text = "勾选要显示的入口。「更多」始终保留。",
                 Font = _fSub, ForeColor = P.Sub, AutoSize = true, Location = new Point(Scale(21), Scale(53)) });
             _list = new CheckedListBox
             {

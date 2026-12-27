@@ -24,7 +24,6 @@ namespace ChinaClock
         private PanelPalette P;
         private readonly RoundedSurface _surface = new RoundedSurface();
         private Point _dragStart, _dragOrigin;
-        private IntPtr _previousWindow;
         private bool _dragging, _moved, _peek, _folded, _expandedBeforePeek;
         private int _edge; // -1 左、1 右
         private Rectangle _work;
@@ -39,8 +38,7 @@ namespace ChinaClock
         [DllImport("user32.dll", EntryPoint = "SetWindowLongW")] private static extern int SetStyle(IntPtr h, int index, int value);
         [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
         [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr handle, int relation);
-        [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr handle);
-        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr handle);
+        [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int height, int flags);
 
         internal DesktopWidgetForm(ClockForm clock, WidgetKind kind)
@@ -64,7 +62,7 @@ namespace ChinaClock
                 args.Cancel = false;
             };
             // 菜单打开期间推迟的重排（见 LayoutWidgets），关闭后在这里补做。
-            _menu.Closed += delegate { _clock.LayoutWidgets(); };
+            _menu.Closed += delegate { PlaceBehindApps(); _clock.LayoutWidgets(); };
             _hoverDelay.Tick += delegate { PreviewDate(); };
             ContextMenuStrip = _menu;
         }
@@ -203,32 +201,42 @@ namespace ChinaClock
 
         internal void SetPeek(bool value)
         {
-            bool restore = _peek && !value && !_style.Pinned;
             // 临时查看结束只收起查看期间做的展开，查看前已展开的今日小卡保持原状。
             if (_peek && !value && _expanded && !_expandedBeforePeek) ExpandToday(false);
             if (value && !_peek)
             {
                 _expandedBeforePeek = _expanded;
                 if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-                // WinForms 隐藏的菜单宿主会随组件一起升降，不能作为恢复层级的参照。
-                _previousWindow = GetWindow(Handle, 3); // GW_HWNDPREV
-                for (int n = 0; n < 512 && _previousWindow != IntPtr.Zero && !IsWindowVisible(_previousWindow); n++)
-                    _previousWindow = GetWindow(_previousWindow, 3);
             }
             _peek = value;
             if (_folded && value) Fold(false);
             var options = _style;
-            TopMost = value || options.Pinned;
+            // WinForms 重复写 TopMost=false 也会把普通窗口提到前面。
+            bool pin = value || options.Pinned;
+            if (TopMost != pin)
+            {
+                TopMost = pin;
+                if (!pin) PlaceBehindApps();
+            }
             int style = GetStyle(Handle, ExStyle);
             int target = options.ClickThrough && !value ? style | Transparent : style & ~Transparent;
             if (target != style) SetStyle(Handle, ExStyle, target);
             _surface.Opacity = (byte)(value ? 255 : (255 * options.Opacity + 50) / 100);
             if (_surface.Fallback) SetLayeredWindowAttributes(Handle, 0, _surface.Opacity, 2);
             Invalidate();
-            // 撤销临时置顶时恢复原来层级，避免继续盖在前台应用上或沉到桌面后。
-            if (restore && _previousWindow != IntPtr.Zero && IsWindow(_previousWindow) &&
-                (GetStyle(_previousWindow, ExStyle) & 8) == 0)
-                SetWindowPos(Handle, _previousWindow, 0, 0, 0, 0, 0x13);
+        }
+
+        private void PlaceBehindApps()
+        {
+            if (TopMost || !Visible || !IsHandleCreated || Disposing) return;
+            // 紧贴桌面上方。临时查看期间原来的前台窗口可能已关闭，不能依赖旧句柄。
+            const int keepBounds = 0x13; // SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+            IntPtr shell = GetShellWindow();
+            IntPtr above = shell == IntPtr.Zero ? IntPtr.Zero : GetWindow(shell, 3); // GW_HWNDPREV
+            if (above == Handle) return;
+            if (above == IntPtr.Zero || (GetStyle(above, ExStyle) & 8) != 0 ||
+                !SetWindowPos(Handle, above, 0, 0, 0, 0, keepBounds))
+                SetWindowPos(Handle, new IntPtr(1), 0, 0, 0, 0, keepBounds); // HWND_BOTTOM
         }
 
         internal void CheckVisibility(bool fullscreen, Point cursor)
@@ -238,11 +246,11 @@ namespace ChinaClock
                 if (Visible) { ClearPreview(); Hide(); }
                 return;
             }
-            if (!Visible) Show();
+            if (!Visible) { Show(); PlaceBehindApps(); }
             if (_dragging || MenuVisible) return;
             if (WindowState == FormWindowState.Minimized)
             {
-                ShowWindow(Handle, 4); // SW_SHOWNOACTIVATE，恢复显示桌面收起的工具窗。
+                RestoreOnDesktop();
                 _clock.LayoutWidgets();
             }
             var work = Screen.FromRectangle(Bounds).WorkingArea;
@@ -260,7 +268,7 @@ namespace ChinaClock
         {
             if (!Visible || _dragging || MenuVisible) return;
             if (WindowState == FormWindowState.Minimized) ShowWindow(Handle, 4);
-            if (!TopMost) SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x13);
+            PlaceBehindApps();
         }
 
         protected override void OnMouseDown(MouseEventArgs e)

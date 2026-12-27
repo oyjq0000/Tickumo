@@ -27,7 +27,8 @@ namespace ChinaClock
                 _widgetForeground = foreground;
                 var name = new StringBuilder(64);
                 WidgetWindowClass(foreground, name, name.Capacity);
-                _onDesktop = foreground == GetShellWindow() || name.ToString() == "WorkerW" || name.ToString() == "Progman";
+                _onDesktop = foreground != IntPtr.Zero &&
+                    (foreground == GetShellWindow() || name.ToString() == "WorkerW" || name.ToString() == "Progman");
                 if (_onDesktop)
                     foreach (var card in _widgets) if (card != null) card.RestoreOnDesktop();
             }

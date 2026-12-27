@@ -182,8 +182,35 @@ namespace ChinaClock
                 new AgendaItem { Date = day.AddDays(-1), EndDate = day, Time = "08:00", Text = "跨天" }.Copy(day),
                 new AgendaItem { Date = day.AddDays(1), Time = "08:00", Text = "明天" }
             });
-            check("近期日程稳定排序，跨天续日不重复计时", AgendaView.NextIndex(rows, now) == 1
+            var next = AgendaView.FindNext(rows, utc, zone);
+            check("近期日程稳定排序，跨天续日不重复计时", rows.IndexOf(next.Item) == 1
                 && string.Join(",", rows.Select(i => i.Text)) == "已过,本地,订阅,下午,全天,跨天,明天", "");
+            check("详情和近期日程倒计时只标在同一时刻的第一项",
+                next.Item == rows[1] && next.Count == 2 && next.CompactRemaining == "1小时5分后", next.CompactRemaining);
+            check("详情倒计时整小时、省略零分钟，临近开始时显示分钟",
+                AgendaView.FindNext(rows, utc.AddMinutes(5), zone).CompactRemaining == "1小时后"
+                && AgendaView.FindNext(rows, utc.AddMinutes(64), zone).CompactRemaining == "1分钟后", "");
+            var following = AgendaView.FindNext(rows, utc.AddMinutes(66), zone);
+            check("详情在开始当分钟显示现在开始，下一分钟切换到后续日程",
+                AgendaView.FindNext(rows, utc.AddMinutes(65), zone).CompactRemaining == "现在开始"
+                && following.Item == rows[3] && following.CompactRemaining == "5小时59分后", "");
+            var afternoon = new DateTime(2026, 12, 19, 4, 14, 12, DateTimeKind.Utc);
+            check("详情仅有一项时仍按主时区显示倒计时",
+                AgendaView.FindNext(new[] { rows[3] }, afternoon, zone).CompactRemaining == "2小时46分后", "");
+            check("今日定时日程结束后不为全天、跨天续日或明天显示倒计时",
+                AgendaView.FindNext(rows, utc.AddMinutes(426), zone) == null, "");
+            var midnight = new DateTime(2026, 12, 18, 16, 0, 0, DateTimeKind.Utc);
+            var late = new AgendaItem { Date = day, Time = "23:59", Text = "晚班" };
+            check("近期日程支持两位小时和分钟，跨日后只计算新一天的日程",
+                AgendaView.FindNext(new[] { late }, midnight, zone).CompactRemaining == "23小时59分后"
+                && AgendaView.FindNext(rows, midnight.AddDays(1), zone).Item == rows[6], "");
+            var fallback = new DateTime(2026, 11, 1, 8, 50, 0, DateTimeKind.Utc);
+            var remote = new AgendaItem { Date = fallback.Date, Time = "01:10", ReminderStartUtc = fallback.AddMinutes(20) };
+            var local = new AgendaItem { Date = fallback.Date, Time = "02:00" };
+            var pacific = TimeZoneInfo.FindSystemTimeZoneById("Pacific Standard Time");
+            var repeated = AgendaView.FindNext(new[] { remote, local }, fallback, pacific);
+            check("近期日程在夏令时回拨时按订阅的实际开始时间定位并倒计时",
+                repeated.Item == remote && repeated.CompactRemaining == "20分钟后", "");
             string tip = AgendaView.FormatTip(rows, utc, zone, 1);
             check("悬停默认隐去标题，显示并发数量和倒计时",
                 tip.Contains("09:00") && tip.Contains("共 2 项") && tip.Contains("1 小时 5 分钟后") && !tip.Contains("本地")

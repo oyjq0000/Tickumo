@@ -16,7 +16,7 @@ namespace ChinaClock
     // U1 设置窗重构：左侧分类导航 + 右侧行式布局（标题+灰色说明+右控件，参考 Win11 设置/ElevenClock）。
     // 无边框圆角自绘，跟随 PanelPalette 深浅色主题与强调色。选项改动即时保存。
     // 坐标按 96dpi 设计、经 Scale() 按 DPI 缩放（AutoScaleMode 关闭，避免双重缩放）。
-    // 导航只留常用的六页（外观 / 时钟 / 日程与提醒 / 备份与同步 / 桌面 / 关于与更新）；
+    // 导航只留常用的六页（外观 / 时钟 / 桌面 / 日程与提醒 / 备份与同步 / 关于与更新）；
     // 低频设置各归其位：位置重置在「关于与更新」的重置弹窗里，桌面伙伴、订阅额度
     // 的细节在各自的「调整」弹窗里。
     internal sealed partial class SettingsForm : Form
@@ -24,9 +24,9 @@ namespace ChinaClock
         private readonly ClockForm _clock;
         private PanelPalette P;
         private float _s;
-        private int _navW, _headH;
+        private int _navW, _headH, _navStep, _pageWidth;
 
-        private Font _fHeader, _fNav, _fPage, _fTitle, _fDesc, _fCtl, _fClose;
+        private Font _fHeader, _fNav, _fPage, _fTitle, _fHeading, _fDesc, _fCtl, _fClose;
         private readonly List<Font> _fonts = new List<Font>(); // 统一在窗体关闭时释放
 
         private Panel _nav, _content;
@@ -39,8 +39,10 @@ namespace ChinaClock
         private bool _building;            // 构建页面期间抑制即时保存事件
         private int _rowY { get { return _sheet.RowY; } set { _sheet.RowY = value; } } // 构建当前页时的行游标
 
-        // 页号与 NavItems 的下标一一对应；外部入口（组件菜单、月历工具栏、更新器、--settings:N）都用这些常量。
+        // 页号固定，供组件菜单和 --settings:N 等入口使用。侧栏行号通过 NavOrder 映射到页号。
         internal const int AppearancePage = 0, ClockPage = 1, AgendaPage = 2, SyncPage = 3, DesktopPage = 4;
+        private static readonly int[] NavOrder = { AppearancePage, ClockPage, DesktopPage, AgendaPage, SyncPage, AboutPage };
+        private static readonly string[] NavItems = { "外观", "时钟", "日程与提醒", "备份与同步", "桌面", "关于与更新" };
 
         // 当前页控件引用（切页重建；即时保存模式下无跨页脏状态）
         private CheckBox _cbLocal, _cbWeekNum, _cbAutoFetch, _cbHotkey, _cbReminderHistory;
@@ -50,22 +52,21 @@ namespace ChinaClock
         private ComboBox _cboCalendarWheel;
         private TrackBar _calendarFontSlider;
         private Label _calendarFontValue;
-        private Button _calendarPreviewButton;
+        private RoundButton _calendarPreviewButton;
         private CalendarPanel _calendarPreview;
         private readonly Timer _calendarFontCommit = new Timer { Interval = 180 };
         private RadioButton _rbFollow, _rbLight, _rbDark;
         private Label _lblFetch;
-        private Label _lblTaskbarTime;
+        private Label _lblTaskbarTime, _calendarKeyStatus;
         private Label _lblFeishu; // U5：「飞书同步」行摘要（弹窗关闭后刷新）
         private string _accent;
         private Button[] _swatchBtns;   // 强调色色板（选中态标 ✓）
         private string[] _swatchHtml;
 
-        private static readonly string[] NavItems = { "外观", "时钟", "日程与提醒", "备份与同步", "桌面", "关于与更新" };
         private const int ComboWidth = 130; // 单选项下拉框统一宽度：时钟页两个鼠标动作并排后仍给说明留出位置
 
         // 时钟点击动作文案（下标即动作枚举：0=面板 1=设置 2=新建日程 3=无 4=通知中心）
-        private static readonly string[] ClickActions = { "打开日历面板", "打开设置", "新建日程", "无操作", "Windows 通知中心" };
+        private static readonly string[] ClickActions = { "打开日历面板", "打开设置", "新建日程", "无操作", "系统通知中心" };
         private static readonly int[] _advOptions = { 0, 1, 3, 5, 10, 15, 30 };
 
         // F3：主时区候选（北京默认 + 常用城市）；第二时区沿用常用城市表。
@@ -138,6 +139,10 @@ namespace ChinaClock
         private int Scale(int v) { return (int)Math.Round(v * _s); }
 
         public SettingsForm(ClockForm clock, int startPage)
+            : this(clock, startPage, (clock != null && !clock.IsDisposed && !clock.Bounds.IsEmpty
+                ? Screen.FromRectangle(clock.Bounds) : Screen.PrimaryScreen).WorkingArea) { }
+
+        internal SettingsForm(ClockForm clock, int startPage, Rectangle wa)
         {
             _clock = clock;
             _updates = clock == null ? new AppUpdates(null) : clock.Updates;
@@ -155,20 +160,19 @@ namespace ChinaClock
 
             _s = 1f;
             try { using (Graphics g = CreateGraphics()) _s = g.DpiX / 96f; } catch { }
-            int w = Scale(720), h = Scale(520);
-            _navW = Scale(168); _headH = Scale(48);
+            int w = Math.Min(Scale(720), wa.Width), h = Math.Min(Scale(520), wa.Height);
+            // 窄屏先收窄侧栏，再压缩内容区。小于 640 DIP 时仍可滚动到最右侧。
+            _navW = Math.Max(Scale(132), Math.Min(Scale(168), w - Scale(552)));
+            _headH = Scale(48);
+            _pageWidth = Math.Max(w - _navW, Scale(508)) - 2;
             ClientSize = new Size(w, h);
             P = PanelPalette.Load();
             BackColor = P.Back;
             MakeFonts();
             UiDraw.EnableCorners(this, () => Scale(10), () => P);
 
-            // 设置窗弹出在时钟所在的屏幕（副屏任务栏 → 副屏设置窗）
-            Screen scr = _clock != null && !_clock.IsDisposed && !_clock.Bounds.IsEmpty
-                ? Screen.FromRectangle(_clock.Bounds)
-                : Screen.PrimaryScreen;
-            var wa = scr.WorkingArea;
-            Location = new Point(wa.Right - Width - Scale(24), wa.Bottom - Height - Scale(48));
+            Location = new Point(Math.Max(wa.Left, wa.Right - Width - Scale(24)),
+                Math.Max(wa.Top, wa.Bottom - Height - Scale(48)));
 
             _closeRect = new Rectangle(w - Scale(16) - Scale(32), Scale(8), Scale(32), Scale(32));
 
@@ -176,6 +180,8 @@ namespace ChinaClock
             _nav = new DbPanel();
             // 外框和分隔线由窗体绘制，子控件避开两侧的 1 像素描边及底部圆角。
             _nav.Bounds = Rectangle.FromLTRB(1, _headH, _navW - 1, h - Scale(10));
+            // 预留顶部间距和底部版本号，绘制与命中测试共用同一行距。
+            _navStep = Math.Max(1, Math.Min(Scale(44), (_nav.Height - Scale(12) - Scale(36)) / NavOrder.Length));
             _nav.BackColor = P.Back;
             _nav.Cursor = Cursors.Hand;
             _nav.Paint += NavPaint;
@@ -196,12 +202,9 @@ namespace ChinaClock
             };
             _nav.MouseClick += delegate(object s, MouseEventArgs e)
             {
+                if (e.Button != MouseButtons.Left) return;
                 int i = NavHit(e.Location);
-                if (i < 0 || i == _page) return;
-                CommitCalendarFont();
-                _page = i;
-                BuildPage();
-                _nav.Invalidate();
+                if (i >= 0 && NavOrder[i] != _page) OpenSettingsPage(NavOrder[i]);
             };
             Controls.Add(_nav);
 
@@ -219,14 +222,11 @@ namespace ChinaClock
                 CloseCalendarPreview();
                 _updates.Changed -= UpdatesChanged;
                 _calendarFontCommit.Dispose();
-            };
-            FormClosing += delegate { CommitCalendarFont(); CloseCalendarPreview(); };
-            FormClosed += delegate
-            {
                 foreach (Font f in _fonts) f.Dispose();
                 _fonts.Clear();
             };
 
+            FormClosing += delegate { CommitCalendarFont(); CloseCalendarPreview(); };
             BuildPage();
         }
 
@@ -236,6 +236,7 @@ namespace ChinaClock
             _fNav = AddFont(new Font("Microsoft YaHei UI", 9.5F));
             _fPage = AddFont(new Font("Microsoft YaHei UI", 11.5F, FontStyle.Bold));
             _fTitle = AddFont(new Font("Microsoft YaHei UI", 9.5F));
+            _fHeading = AddFont(new Font(_fTitle, FontStyle.Bold));
             _fDesc = AddFont(new Font("Microsoft YaHei UI", 8.25F));
             _fCtl = AddFont(new Font("Microsoft YaHei UI", 9F));
             _fClose = AddFont(new Font("Segoe UI", 12F));
@@ -247,14 +248,15 @@ namespace ChinaClock
 
         private Rectangle NavRect(int i)
         {
-            int top = Scale(12) + i * Scale(44);
-            return new Rectangle(Scale(12), top, _nav.Width - Scale(24), Scale(36));
+            int top = Scale(12) + i * _navStep;
+            return new Rectangle(Scale(12), top, _nav.Width - Scale(24),
+                Math.Min(Scale(36), Math.Max(1, _navStep - Scale(2))));
         }
 
         private int NavHit(Point p)
         {
-            int i = (p.Y - Scale(12)) / Scale(44);
-            if (i < 0 || i >= NavItems.Length) return -1;
+            int i = (p.Y - Scale(12)) / _navStep;
+            if (i < 0 || i >= NavOrder.Length) return -1;
             return NavRect(i).Contains(p) ? i : -1;
         }
 
@@ -262,21 +264,24 @@ namespace ChinaClock
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            for (int i = 0; i < NavItems.Length; i++)
+            for (int i = 0; i < NavOrder.Length; i++)
             {
+                int page = NavOrder[i];
                 Rectangle r = NavRect(i);
-                if (i == _page)
+                if (page == _page)
                 {
                     using (SolidBrush b = new SolidBrush(P.SelBg)) g.FillPath(b, UiDraw.RoundedPath(r, Scale(6)));
+                    using (var b = new SolidBrush(P.Accent))
+                        g.FillRectangle(b, r.Left + Scale(5), r.Top + r.Height / 4, Scale(3), r.Height / 2);
                 }
                 else if (i == _navHot)
                 {
                     using (SolidBrush b = new SolidBrush(P.Hover)) g.FillPath(b, UiDraw.RoundedPath(r, Scale(6)));
                 }
-                TextRenderer.DrawText(g, NavItems[i], _fNav, r, i == _page ? P.Accent : P.Text,
+                TextRenderer.DrawText(g, NavItems[page], _fNav, r, P.Text,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
                 // 有尚未处理的新版本时，在「关于与更新」右侧点一个强调色圆点。
-                if (i == AboutPage && _updates != null && _updates.State.Notify(DateTime.UtcNow.Ticks))
+                if (page == AboutPage && _updates != null && _updates.State.Notify(DateTime.UtcNow.Ticks))
                 {
                     int size = Scale(6);
                     using (SolidBrush dot = new SolidBrush(P.Accent))
@@ -308,7 +313,7 @@ namespace ChinaClock
             // 让原生滚动条也保持在外框内，滚动或切页时不擦除边线。
             _content.Bounds = Rectangle.FromLTRB(_navW + 1, _headH + 1, ClientSize.Width - 1, _nav.Bottom);
             _content.BackColor = P.Back;
-            _sheet = new RowSheet(_content, P, Scale, _fPage, _fTitle, _fDesc, _fCtl, Apply);
+            _sheet = new RowSheet(_content, P, Scale, _fPage, _fTitle, _fDesc, _fCtl, Apply, _pageWidth);
             Controls.Add(_content);
             _content.BringToFront();
             switch (_page)
@@ -330,8 +335,6 @@ namespace ChinaClock
 
         // 行布局与控件工厂都在 RowSheet 里，这里转发，页面代码只管排什么。
         private void AddPageTitle(string text) { _sheet.AddPageTitle(text); }
-        private Label AddRow(string title, string desc, Control right, bool danger) { return _sheet.AddRow(title, desc, right, danger); }
-        private void AddRowFull(string title, string desc, Control right) { _sheet.AddRowFull(title, desc, right); }
         private CheckBox NewCheck(bool val) { return _sheet.NewCheck(val); }
         private ComboBox NewCombo(int w, int selIdx, object[] items) { return _sheet.NewCombo(w, selIdx, items); }
         private RadioButton NewRadio(string text, bool val) { return _sheet.NewRadio(text, val); }
@@ -340,7 +343,7 @@ namespace ChinaClock
         private void AddCalendarFontSlider()
         {
             var group = new Panel { Height = Scale(34), BackColor = P.Back };
-            AddRowFull("日历字号", "100%–200%，拖动滑块实时预览", group);
+            _sheet.AddRowFull("日历字号", group);
             int buttonWidth = Scale(96), labelWidth = Scale(54), gap = Scale(8);
             int sliderWidth = group.Width - buttonWidth - labelWidth - gap;
             _calendarFontSlider = new TrackBar
@@ -353,7 +356,8 @@ namespace ChinaClock
                 LargeChange = 2,
                 Value = Settings.CalendarFontSize,
                 BackColor = P.Back,
-                Size = new Size(sliderWidth, group.Height),
+                // 无刻度的原生滑块靠顶部绘制，按滑块自身高度在组内居中。
+                Size = new Size(sliderWidth, Scale(22)),
             };
             _calendarFontValue = new Label
             {
@@ -363,17 +367,9 @@ namespace ChinaClock
                 Location = new Point(sliderWidth, 0),
                 Size = new Size(labelWidth, group.Height),
             };
-            _calendarPreviewButton = new Button
-            {
-                Text = "预览日历",
-                Font = _fCtl,
-                FlatStyle = FlatStyle.Flat,
-                BackColor = P.BtnBg,
-                ForeColor = P.Text,
-                Location = new Point(group.Width - buttonWidth, Scale(2)),
-                Size = new Size(buttonWidth, Scale(30)),
-            };
-            _calendarPreviewButton.FlatAppearance.BorderColor = P.Border;
+            _calendarPreviewButton = NewButton("预览日历", buttonWidth, false);
+            _sheet.PlaceIn(group, _calendarFontSlider, 0);
+            _sheet.PlaceIn(group, _calendarPreviewButton, group.Width - buttonWidth);
             _calendarPreviewButton.Click += delegate
             {
                 if (_calendarPreview == null) ShowCalendarPreview();
@@ -442,13 +438,13 @@ namespace ChinaClock
         {
             Panel pn = new Panel();
             pn.BackColor = P.Back;
-            pn.Size = new Size(Scale(340), Scale(28));
+            pn.Size = new Size(Math.Min(Scale(318), _pageWidth - Scale(220)), Scale(28));
             _rbFollow = NewRadio("跟随系统", Settings.ThemeMode == 0);
             _rbLight = NewRadio("浅色", Settings.ThemeMode == 1);
             _rbDark = NewRadio("深色", Settings.ThemeMode == 2);
-            _rbFollow.Location = new Point(0, Scale(3));
-            _rbLight.Location = new Point(Scale(112), Scale(3));
-            _rbDark.Location = new Point(Scale(186), Scale(3));
+            _sheet.PlaceIn(pn, _rbFollow, 0);
+            _sheet.PlaceIn(pn, _rbLight, Scale(112));
+            _sheet.PlaceIn(pn, _rbDark, Scale(186));
             pn.Controls.AddRange(new Control[] { _rbFollow, _rbLight, _rbDark });
             return pn;
         }
@@ -457,8 +453,10 @@ namespace ChinaClock
         {
             Panel pn = new Panel();
             pn.BackColor = P.Back;
-            pn.Size = new Size(Scale(318), Scale(30));
+            pn.Size = new Size(Math.Min(Scale(318), _pageWidth - Scale(220)), Scale(30));
             string[] swatches = { Settings.DefaultAccent, "#D97941", "#4472C4", "#C94F4F", "#2E8B57", "#7A5FB5", "#0F8A8A" };
+            // 窄屏给自定义按钮预留完整宽度，七个色块均匀收紧间距。
+            int step = (pn.Width - Scale(80)) / swatches.Length;
             _swatchHtml = swatches;
             _swatchBtns = new Button[swatches.Length];
             for (int i = 0; i < swatches.Length; i++)
@@ -466,11 +464,12 @@ namespace ChinaClock
                 string c = swatches[i];
                 Button b = new Button();
                 b.Size = new Size(Scale(26), Scale(26));
-                b.Location = new Point(i * Scale(34), Scale(2));
+                _sheet.PlaceIn(pn, b, i * step);
                 b.FlatStyle = FlatStyle.Flat;
                 b.FlatAppearance.BorderSize = 0;
                 b.BackColor = ColorTranslator.FromHtml(c);
-                b.ForeColor = Color.White;
+                b.ForeColor = PanelPalette.ContrastText(b.BackColor);
+                b.AccessibleName = "强调色 " + c;
                 b.Font = _fCtl;
                 b.Click += delegate { _accent = c; MarkSwatch(); Apply(); };
                 _swatchBtns[i] = b;
@@ -479,8 +478,10 @@ namespace ChinaClock
             MarkSwatch(); // 当前强调色标"✓"
             RoundButton custom = new RoundButton();
             custom.Text = "自定义";
+            custom.TabStop = true;
+            custom.AccessibleName = "自定义强调色";
             custom.Size = new Size(Scale(76), Scale(28));
-            custom.Location = new Point(swatches.Length * Scale(34) + Scale(2), Scale(1));
+            _sheet.PlaceIn(pn, custom, pn.Width - custom.Width);
             custom.Primary = false;
             custom.Accent = P.Accent;
             custom.TextC = P.Sub;
@@ -510,16 +511,16 @@ namespace ChinaClock
         private void BuildAppearance()
         {
             AddPageTitle("外观");
-            AddRow("主题模式", "日历面板与设置窗的深浅配色", NewThemeRadios(), false);
-            AddRow("强调色", "选中态、按钮与强调元素的颜色", NewSwatches(), false);
+            _sheet.AddRow("主题模式", NewThemeRadios());
+            _sheet.AddRow("强调色", NewSwatches());
             AddCalendarFontSlider();
             _cbWeekNum = NewCheck(Settings.ShowWeekNumbers);
-            AddRow("显示周数列", "月历左侧显示 ISO 周数", _cbWeekNum, false);
+            _sheet.AddRow("显示周数列", _cbWeekNum, "在任务栏月历、桌面月视图和节假日配置中显示 ISO 周数。每周从星期一开始。");
             _cboCalendarWheel = NewCombo(Scale(130), Settings.CalendarWheelByMonth ? 0 : 1,
                 new[] { "按月翻页", "连续滚动" });
-            AddRow("日历滚轮", "选择每格翻一月或连续浏览相邻月份", _cboCalendarWheel, false);
+            _sheet.AddRow("日历滚轮", _cboCalendarWheel);
             var toolbar = NewButton("自定义", Scale(96), false);
-            AddRow("月历工具栏", "选择底部入口并调整顺序", toolbar, false);
+            _sheet.AddRow("月历工具栏", toolbar);
             toolbar.Click += delegate { using (var dialog = new ToolbarDialog()) dialog.ShowDialog(this); };
         }
 
@@ -530,7 +531,7 @@ namespace ChinaClock
             AddPageTitle("时钟");
             RoundButton taskbarTime = NewButton("调整", Scale(96), false);
             taskbarTime.AccessibleName = "调整任务栏时间";
-            _lblTaskbarTime = AddRow("任务栏时间", TaskbarTimeSummary(), taskbarTime, false);
+            _lblTaskbarTime = _sheet.AddRow("任务栏时间", taskbarTime, status: TaskbarTimeSummary());
             taskbarTime.Click += delegate
             {
                 using (TaskbarTimeDialog dialog = new TaskbarTimeDialog(_clock))
@@ -546,7 +547,7 @@ namespace ChinaClock
             int mainIndex = Settings.MainTzFollowSystem ? 0 : IndexOfId(MainTzOptions, Settings.MainTzId) + 1;
             _cboMainTz = NewCombo(Scale(200), mainIndex, mainOptions.ToArray());
             _cboMainTz.AccessibleName = "主时区";
-            AddRow("主时区", "时钟、日历与提醒使用的时区", _cboMainTz, false);
+            _sheet.AddRow("主时区", _cboMainTz, "任务栏时钟、日历和日程提醒都使用这个时区。");
 
             List<object> secondOptions = new List<object>();
             secondOptions.Add("不显示");
@@ -554,17 +555,18 @@ namespace ChinaClock
             int secondIndex = Settings.ShowSecondClock ? IndexOfId(TzOptions, Settings.SecondTzId) + 1 : 0;
             _cboTz = NewCombo(Scale(200), secondIndex, secondOptions.ToArray());
             _cboTz.AccessibleName = "第二时区";
-            AddRow("第二时区", "在时钟下方追加另一时区；不需要时选择不显示", _cboTz, false);
+            _sheet.AddRow("第二时区", _cboTz);
 
             // 本机时区由 Windows 决定：显示本地时间的开关和系统时间设置的入口放在同一行。
             _cbLocal = NewCheck(Settings.ShowLocalClock);
+            _cbLocal.AccessibleName = "显示本地时间";
             RoundButton systemTime = NewButton("系统时间设置", Scale(112), false);
             systemTime.Click += delegate
             {
                 try { Process.Start("ms-settings:dateandtime"); }
                 catch { try { Process.Start("control", "timedate.cpl"); } catch { } }
             };
-            AddRow("显示本地时间", "本机时区≠主时区时显示；一致时自动隐藏", SwitchRow(_cbLocal, systemTime), false);
+            _sheet.AddRow("显示本地时间", SwitchRow(_cbLocal, systemTime), "仅当 Windows 时区与主时区不同时，才会额外显示本地时间。");
 
             // 左键、中键两个动作并成一行：都是“点击时钟执行什么”，和时钟页其余行是一类。
             _cboClickL = NewCombo(Scale(ComboWidth), ClampAction(Settings.ClickActionLeft, 0), ClickActions);
@@ -578,15 +580,26 @@ namespace ChinaClock
             clickX = _sheet.PlaceIn(clicks, _cboClickL, clickX + Scale(6)) + Scale(12);
             clickX = _sheet.PlaceIn(clicks, middleLabel, clickX);
             clicks.Width = _sheet.PlaceIn(clicks, _cboClickM, clickX + Scale(6));
-            AddRow("鼠标单击时钟", "点击任务栏时钟执行的动作", clicks, false);
+            _sheet.AddRow("点击时钟", clicks);
 
             _cboNextAgenda = NewCombo(Scale(160), Settings.NextAgendaTip,
                 new[] { "不显示", "仅显示时间", "显示时间和标题" });
             _cboNextAgenda.AccessibleName = "悬停显示下一项日程";
-            AddRow("下一项日程", "悬停任务栏时钟时显示今天的下一项安排和倒计时", _cboNextAgenda, false);
+            _sheet.AddRow("下一项日程", _cboNextAgenda, "鼠标悬停在任务栏时钟上时，显示今天下一项日程的时间和倒计时。可选择是否显示标题。");
 
             _cbHotkey = NewCheck(Settings.HotkeyEnabled);
-            AddRow("全局热键 Ctrl+Alt+C", "打开/关闭日历面板（与其他程序热键冲突时静默放弃）", _cbHotkey, false);
+            _cbHotkey.Text = "Ctrl + Alt + C  ";
+            _cbHotkey.CheckAlign = ContentAlignment.MiddleRight;
+            _cbHotkey.AccessibleName = "打开月历快捷键 Ctrl+Alt+C";
+            _calendarKeyStatus = _sheet.AddRow("打开月历快捷键", _cbHotkey, status: "");
+            _calendarKeyStatus.ForeColor = P.Red;
+            UpdateCalendarKeyStatus();
+        }
+
+        private void UpdateCalendarKeyStatus()
+        {
+            _calendarKeyStatus.Text = _clock != null && _clock.CalendarHotkeyUnavailable
+                ? "快捷键不可用，请检查是否被占用" : "";
         }
 
         private static string TaskbarTimeSummary()
@@ -635,14 +648,14 @@ namespace ChinaClock
             AddPageTitle("日程与提醒");
             _advValues = AdvValues();
             _cboAdv = NewCombo(Scale(ComboWidth), AdvIndex(), AdvLabels());
-            AddRow("日程提醒提前", "日程开始前弹出气泡提醒的提前量", _cboAdv, false);
+            _sheet.AddRow("日程提醒提前", _cboAdv, "定时日程默认提前这么久提醒。单独设置过提前量的日程优先使用自己的设置。");
 
             _cbReminderHistory = NewCheck(Settings.ReminderHistoryEnabled);
             _cbReminderHistory.AccessibleName = "保存提醒历史";
-            AddRow("保存提醒历史", "将日程提醒内容以明文保存在本机，最多保留两份日志", _cbReminderHistory, false);
+            _sheet.AddRow("保存提醒历史", _cbReminderHistory, status: "本机明文保存，最多两份日志");
 
             RoundButton ag = NewButton("管理", Scale(96), false);
-            AddRow("日程管理", "结构化管理日程与倒数日；纯文本编辑为弹窗内可选入口", ag, false);
+            _sheet.AddRow("日程管理", ag);
             ag.Click += delegate
             {
                 try { using (var form = new AgendaManagerForm()) form.ShowDialog(this); }
@@ -650,7 +663,7 @@ namespace ChinaClock
             };
 
             RoundButton hol = NewButton("配置", Scale(96), false);
-            AddRow("节假日配置", "月历上点选标 休/班，再点一次取消；无需记格式", hol, false);
+            _sheet.AddRow("节假日配置", hol);
             hol.Click += delegate
             {
                 try { using (var form = new HolidayOverrideForm()) form.ShowDialog(this); }
@@ -665,7 +678,7 @@ namespace ChinaClock
             holiday.Controls.Add(_cbAutoFetch);
             holiday.Controls.Add(fetch);
             holiday.Width = _sheet.PlaceIn(holiday, fetch, _sheet.PlaceIn(holiday, _cbAutoFetch, 0) + Scale(18));
-            _lblFetch = AddRow("假日数据", FetchStateText(), holiday, false);
+            _lblFetch = _sheet.AddRow("假日数据", holiday, status: FetchStateText(Settings.HolidaysFetchedAt));
             fetch.Click += delegate
             {
                 fetch.Enabled = false;
@@ -678,7 +691,7 @@ namespace ChinaClock
                         {
                             fetch.Enabled = true;
                             if (_lblFetch != null && !_lblFetch.IsDisposed)
-                                _lblFetch.Text = fetchOk ? "更新完成：" + Settings.HolidaysFetchedAt : "更新失败（离线时使用缓存/内置规则）";
+                                _lblFetch.Text = fetchOk ? FetchStateText(Settings.HolidaysFetchedAt) : "更新失败，沿用本地数据";
                         });
                     }
                     catch { }
@@ -691,10 +704,10 @@ namespace ChinaClock
         {
             if (CalendarSync.WritesPaused && Settings.FeishuCalId.Length > 0)
                 return "备份恢复后已暂停 · 点击查看";
-            return FeishuSync.StatusSummary(
-                FeishuSync.DeriveState(Settings.FeishuAppId.Length > 0 && Settings.FeishuSecretEnc.Length > 0,
-                    Settings.FeishuCalId.Length > 0,
-                    Settings.FeishuEnabled, Settings.FeishuLastError),
+            var state = FeishuSync.DeriveState(Settings.FeishuAppId.Length > 0 && Settings.FeishuSecretEnc.Length > 0,
+                Settings.FeishuCalId.Length > 0, Settings.FeishuEnabled, Settings.FeishuLastError);
+            if (state == FeishuUiState.Unconfigured) return "未配置";
+            return FeishuSync.StatusSummary(state,
                 Settings.FeishuLastSync, Settings.FeishuPollMinutes, Settings.FeishuLastError, DateTime.Now);
         }
 
@@ -705,8 +718,10 @@ namespace ChinaClock
         private void BuildSync()
         {
             AddPageTitle("备份与同步");
+            _sheet.StatusIndent = Scale(148);
             RoundButton ics = NewButton("管理", Scale(96), false);
-            Label icsStatus = AddRow("日历订阅（ICS）", IcsSubscriptions.Summary, ics, false);
+            Label icsStatus = _sheet.AddRow("日历订阅（ICS）", ics,
+                "通过 ICS 链接订阅外部日历。订阅内容只读，修改请回到来源日历。", IcsSubscriptions.Summary);
             ics.Click += delegate
             {
                 using (var form = new IcsForm(_clock)) form.ShowDialog(this);
@@ -714,7 +729,7 @@ namespace ChinaClock
             };
 
             RoundButton fs = NewButton("设置", Scale(96), false);
-            _lblFeishu = AddRow("飞书同步", FeishuSyncStatusText(), fs, false); // U5：行摘要与弹窗同一状态来源
+            _lblFeishu = _sheet.AddRow("飞书同步", fs, status: FeishuSyncStatusText());
             fs.Click += delegate
             {
                 try
@@ -727,7 +742,8 @@ namespace ChinaClock
             };
 
             RoundButton dav = NewButton("设置", Scale(96), false);
-            Label davStatus = AddRow("CalDAV · iCloud", CalDavSync.Status, dav, false);
+            Label davStatus = _sheet.AddRow("CalDAV · iCloud", dav,
+                "可以只读订阅日历，也可以用单独的「刻豆」日历双向同步。", CalDavSync.Status);
             dav.Click += delegate
             {
                 using (var form = new CalDavForm()) form.ShowDialog(this);
@@ -735,7 +751,7 @@ namespace ChinaClock
             };
 
             RoundButton exp = NewButton("导出", Scale(96), false);
-            AddRow("导出配置", "设置+节假日+日程打包为单文件备份", exp, false);
+            _sheet.AddRow("导出配置", exp, status: "含设置、节假日和本地日程");
             exp.Click += delegate
             {
                 try
@@ -753,46 +769,41 @@ namespace ChinaClock
             };
 
             RoundButton imp = NewButton("导入", Scale(96), false);
-            AddRow("导入配置", "还原本地配置与日程，暂停日历双向同步", imp, false);
+            _sheet.AddRow("导入配置", imp, status: "还原后暂停双向同步");
             imp.Click += delegate { Import(); };
 
             // MCP 接入（本地 AI 读/写日程，面向开发者）：bridge 是独立 stdio 小程序，由 AI 宿主
             // 拉起，直读/原子写 agenda.txt；本程序 15 秒内自动感知外部改动（见 README「MCP 接入」）。
             // 用户不必手改 JSON：复制一段提示词，交给 AI 客户端自己写入 MCP 配置。
-            RoundButton mcp = NewButton("复制提示词", Scale(104), false);
-            AddRow("MCP 接入（本地 AI）", "复制一段提示词发给 AI 客户端，由它完成接入", mcp, false);
+            RoundButton mcp = NewButton("预览提示词", Scale(96), false);
+            _sheet.AddRow("MCP 接入（本地 AI）", mcp, "将提示词发给可信的 AI 客户端，配置完成后它就能查询和编辑本机日程。");
             mcp.Click += delegate
             {
                 try
                 {
                     string bridge = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ChinaClockMcpBridge.exe");
-                    bool has = File.Exists(bridge);
                     // 便携数据目录（审查 R08）：GUI 经 CHINA_CLOCK_DATA_DIR 运行时，接入配置
                     // 必须把同一目录传给 bridge——宿主不继承 GUI 的环境变量，缺了会各自
                     // 回落 %APPDATA% 各读一套日程
                     string defaultDir = Path.Combine(
                         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ChinaClock");
                     bool portable = !string.Equals(AgendaStore.DataDir, defaultDir, StringComparison.OrdinalIgnoreCase);
-                    Clipboard.SetText(McpSetupPrompt(has ? bridge : @"D:\path\to\ChinaClockMcpBridge.exe", portable ? AgendaStore.DataDir : null));
-                    MessageBox.Show(has
-                        ? "已复制接入提示词。\n\n粘贴到 AI 客户端的对话框，由它写入 MCP 配置；\n重启客户端后即可对 AI 说「看看我这周有什么日程」。" + (portable ? "\n\n已包含便携数据目录：" + AgendaStore.DataDir : "")
-                        : "已复制接入提示词（其中 bridge 路径是占位符）。\n\n未在本程序目录找到 ChinaClockMcpBridge.exe——\n请按 README 编译后与本程序放同一目录，再重新复制。",
-                        Brand.DisplayName);
+                    using (var dialog = new McpPromptDialog(bridge, portable ? AgendaStore.DataDir : null))
+                        dialog.ShowDialog(this);
                 }
-                catch (Exception ex) { MessageBox.Show("复制失败：" + ex.Message, Brand.DisplayName); }
+                catch (Exception ex) { MessageBox.Show(this, "无法预览提示词。" + ex.Message, Brand.DisplayName); }
             };
         }
 
         // 给 AI 客户端的接入提示词：只交代服务名、可执行文件和可选的数据目录，配置文件由客户端自己找。
         internal static string McpSetupPrompt(string bridge, string dataDir)
         {
-            string prompt = "请把「刻豆」的本地日程接入为你的 MCP 服务：\n"
-                + "在 MCP 配置的 mcpServers 里新增一个 stdio 服务，名称 china-clock，command 是下面这个可执行文件，args 留空：\n"
-                + bridge + "\n";
+            string prompt = "请把「刻豆」的本地日程接入为 MCP 服务。\r\n\r\n"
+                + "在 mcpServers 中新增名为 china-clock 的 stdio 服务，args 留空，command 使用以下程序路径。\r\n"
+                + bridge + "\r\n\r\n";
             if (!string.IsNullOrEmpty(dataDir))
-                prompt += "再给它加上环境变量 CHINA_CLOCK_DATA_DIR，值是下面这个目录（刻豆当前存放日程的位置）：\n" + dataDir + "\n";
-            return prompt + "它直接读写我电脑上刻豆的日程，提供查询、新增、修改和删除日程的工具。"
-                + "请按你自己的配置方式写入，完成后提醒我重启客户端，再试着问「这周有哪些日程？」。";
+                prompt += "将这个服务的环境变量 CHINA_CLOCK_DATA_DIR 设为以下目录。\r\n" + dataDir + "\r\n\r\n";
+            return prompt + "该服务可以查询、新增、修改和删除本机日程。配置完成后，请提醒我重启客户端，再试着问「这周有哪些日程？」。";
         }
 
         // 预览 → 确认 → 后台还原 → 回到界面线程报告结果。还原期间设置窗不可操作。
@@ -908,6 +919,7 @@ namespace ChinaClock
             }
             Settings.Save();
             if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
+            if (_page == ClockPage) UpdateCalendarKeyStatus();
             if (_page == AppearancePage && (Settings.ThemeMode != oldTheme ||
                 !string.Equals(Settings.Accent, oldAccent, StringComparison.OrdinalIgnoreCase)))
                 Retheme();
@@ -930,7 +942,6 @@ namespace ChinaClock
             _accent = Settings.Accent; // 色板的选中态跟着当前设置，否则下次保存会把旧强调色写回去
             BackColor = P.Back;
             _nav.BackColor = P.Back;
-            MakeFonts(); // 旧字体在窗体关闭时统一释放
             AddNavFooter();
             Invalidate();
             _nav.Invalidate();
@@ -946,9 +957,12 @@ namespace ChinaClock
                 _swatchBtns[i].Text = string.Equals(_swatchHtml[i], _accent, StringComparison.OrdinalIgnoreCase) ? "✓" : "";
         }
 
-        private static string FetchStateText()
+        internal static string FetchStateText(string stamp)
         {
-            return Settings.HolidaysFetchedAt.Length > 0 ? "上次更新：" + Settings.HolidaysFetchedAt : "尚未更新（离线时使用缓存/内置规则）";
+            // 保留缓存记录里的更新年份，设置页只展示时间。
+            int detail = stamp.IndexOf('（');
+            if (detail >= 0) stamp = stamp.Substring(0, detail).TrimEnd();
+            return stamp.Length == 0 ? "尚未更新" : "上次更新 " + stamp;
         }
 
         // ---------- 无边框窗：头部绘制 / 拖动 / 关闭 ----------
@@ -1003,6 +1017,13 @@ namespace ChinaClock
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             if (keyData == Keys.Escape) { Close(); return true; }
+            if (keyData == (Keys.Control | Keys.Tab) || keyData == (Keys.Control | Keys.Shift | Keys.Tab))
+            {
+                int direction = (keyData & Keys.Shift) == 0 ? 1 : -1;
+                int row = Array.IndexOf(NavOrder, _page);
+                OpenSettingsPage(NavOrder[(row + direction + NavOrder.Length) % NavOrder.Length]);
+                return true;
+            }
             return base.ProcessCmdKey(ref msg, keyData);
         }
     }

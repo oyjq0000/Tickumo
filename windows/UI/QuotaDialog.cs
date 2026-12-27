@@ -61,7 +61,7 @@ namespace ChinaClock
                     BackColor = P.BtnBg
                 };
                 _numQuotaWarning.ValueChanged += delegate { Apply(); };
-                AddRow("低额提醒", "低于该百分比时提醒；0 表示仅在耗尽时提醒", _numQuotaWarning, false);
+                _sheet.AddRow("低额提醒（%）", _numQuotaWarning, "剩余额度低于这个百分比时提醒。设为 0 时仅在耗尽后提醒。");
 
                 Panel colors = new Panel { Size = new Size(Scale(320), Scale(30)), BackColor = P.Back };
                 _quotaColorButtons = new RoundButton[3];
@@ -75,17 +75,18 @@ namespace ChinaClock
                         Text = labels[i],
                         AccessibleName = accessibleNames[i],
                         Size = new Size(Scale(66), Scale(28)),
-                        Location = new Point(i * Scale(74), 0),
                         Font = _fBtn,
+                        TabStop = true,
                         Primary = true,
                         Accent = P.Accent
                     };
                     swatch.Click += delegate { ChooseQuotaColor(index); };
                     _quotaColorButtons[i] = swatch;
                     colors.Controls.Add(swatch);
+                    _sheet.PlaceIn(colors, swatch, Scale(i * 74));
                 }
                 RoundButton resetColors = NewButton("恢复主题色", Scale(92), false);
-                resetColors.Location = new Point(Scale(228), 0);
+                _sheet.PlaceIn(colors, resetColors, colors.Width - resetColors.Width);
                 resetColors.Click += delegate
                 {
                     Settings.QuotaNormalColor = Settings.QuotaWarningColor = Settings.QuotaDepletedColor = "";
@@ -94,14 +95,14 @@ namespace ChinaClock
                 };
                 colors.Controls.Add(resetColors);
                 UpdateQuotaColorButtons();
-                AddRow("能量条配色", "三种状态可分别配色", colors, false);
+                _sheet.AddRow("能量条配色", colors);
 
                 _quotaRefreshValues = QuotaRefreshValues(Settings.QuotaRefreshMinutes);
                 string[] intervals = new string[_quotaRefreshValues.Length];
                 for (int i = 0; i < intervals.Length; i++) intervals[i] = _quotaRefreshValues[i] + " 分钟";
                 int selected = Array.IndexOf(_quotaRefreshValues, Settings.QuotaRefreshMinutes);
                 _cboQuotaRefresh = NewCombo(Scale(130), selected, intervals);
-                AddRow("自动刷新间隔", "只读查询已选订阅；单个来源失败不会影响其他来源", _cboQuotaRefresh, false);
+                _sheet.AddRow("自动刷新间隔", _cboQuotaRefresh);
 
                 string discoveryError = "";
                 _quotaSources = new QuotaSourceInfo[0];
@@ -122,10 +123,11 @@ namespace ChinaClock
                 string[] selectedIds = QuotaSourceSelection.SelectedIds(_quotaSources);
                 _quotaSelectionOrder.AddRange(selectedIds);
 
-                Panel group = new Panel { Size = new Size(Scale(440), Scale(162)), BackColor = P.Back };
+                int listHeight = _quotaSources.Length == 0 ? 72 : Math.Min(_quotaSources.Length, 4) * 30;
+                Panel group = new Panel { Size = new Size(Content.Width - Scale(52), Scale(listHeight + 30)), BackColor = P.Back };
                 Panel list = new Panel
                 {
-                    Size = new Size(group.Width, Scale(128)),
+                    Size = new Size(group.Width, Scale(listHeight)),
                     BackColor = P.Back,
                     AutoScroll = true,
                     AccessibleName = "选择要展示的订阅，最多三个"
@@ -158,8 +160,8 @@ namespace ChinaClock
                     {
                         Text = discoveryError.Length > 0 ? discoveryError : "未发现可自动配置的额度来源；请确认 CC Switch 中已启用额度查询",
                         AutoSize = false,
-                        Size = new Size(group.Width - Scale(16), Scale(70)),
-                        Location = new Point(0, Scale(12)),
+                        Size = new Size(group.Width - Scale(16), list.Height),
+                        TextAlign = ContentAlignment.MiddleLeft,
                         Font = _fBtn,
                         ForeColor = P.Sub,
                         BackColor = P.Back
@@ -168,7 +170,7 @@ namespace ChinaClock
                 }
                 _quotaSelectionHint = new Label
                 {
-                    Location = new Point(0, Scale(134)),
+                    Location = new Point(0, list.Bottom + Scale(6)),
                     Size = new Size(group.Width, Scale(24)),
                     Font = _fSub,
                     ForeColor = P.Sub,
@@ -176,18 +178,14 @@ namespace ChinaClock
                 };
                 group.Controls.Add(list);
                 group.Controls.Add(_quotaSelectionHint);
-                AddRowFull("展示订阅", "自动发现已启用额度查询的来源；当前使用优先，最多三个，勾选后自动保存", group);
+                _sheet.AddRowFull("展示订阅", group, "优先显示当前使用的订阅。最多选三个，勾选后自动保存。");
                 UpdateQuotaSelectionState();
 
-                Panel discoveryButtons = new Panel { Size = new Size(Scale(206), Scale(32)), BackColor = P.Back };
                 RoundButton scan = NewButton("重新扫描", Scale(96), false);
                 scan.AccessibleName = "重新扫描额度来源";
                 RoundButton pluginInfo = NewButton("插件信息", Scale(96), false);
                 pluginInfo.AccessibleName = "额度插件信息";
-                pluginInfo.Location = new Point(scan.Width + Scale(14), 0);
-                discoveryButtons.Controls.Add(scan);
-                discoveryButtons.Controls.Add(pluginInfo);
-                AddRow("自动发现", "装了 CC Switch 就能用，无需填写 Token", discoveryButtons, false);
+                _sheet.AddRow("自动发现", _sheet.ButtonPair(scan, pluginInfo, 14), "从 CC Switch 读取已启用额度查询的来源，无需填写密钥或地址。");
                 scan.Click += delegate { Build(); };
                 pluginInfo.Click += delegate
                 {
@@ -197,7 +195,7 @@ namespace ChinaClock
 
                 RoundButton refresh = NewButton("立即刷新", Scale(96), false);
                 _quotaRefreshButton = refresh;
-                _quotaStatusLabel = AddRow("额度数据", _clock != null ? _clock.QuotaStatusText() : "CC Switch 数据源已就绪", refresh, false);
+                _quotaStatusLabel = _sheet.AddRow("额度数据", refresh, status: _clock != null ? _clock.QuotaStatusText() : "CC Switch 数据源已就绪");
                 refresh.Click += delegate
                 {
                     if (_clock != null && !_clock.IsDisposed) _clock.RefreshQuota();
@@ -208,6 +206,8 @@ namespace ChinaClock
                 _quotaStatusTimer.Start();
                 UpdateQuotaStatus();
                 FinishSheet();
+                ResizeClient(ClientSize.Width, Content.Top + _sheet.RowY + Scale(22));
+                Content.Height = ClientSize.Height - Content.Top - Scale(10);
             }
             finally { _building = false; }
         }
@@ -229,8 +229,6 @@ namespace ChinaClock
                 RoundButton button = _quotaColorButtons[i];
                 button.Primary = true;
                 button.Accent = color;
-                int brightness = (color.R * 299 + color.G * 587 + color.B * 114) / 1000;
-                button.TextC = brightness >= 140 ? Color.FromArgb(32, 32, 32) : Color.White;
                 button.Invalidate();
             }
         }

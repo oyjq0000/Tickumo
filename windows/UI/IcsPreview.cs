@@ -12,7 +12,7 @@ namespace ChinaClock
         private IcsView _snapshot;
         private Panel _preview;
         private Label _status, _notice, _empty, _hint;
-        private RoundButton _upcoming, _all;
+        private RoundButton _upcoming, _all, _back;
         private ListBox _events;
         private ToolTip _tip;
         private CalendarPanel _calendar;
@@ -62,7 +62,7 @@ namespace ChinaClock
             _empty = Caption(_preview, "", 20, 130, 564, 130, false);
             _empty.TextAlign = ContentAlignment.MiddleCenter;
             _hint = Caption(_preview, "点击日程可在月历中查看当天详情", 10, 382, 420, 31, true);
-            ButtonAt(_preview, "返回订阅", 484, 382, 110, false, BackToList);
+            _back = ButtonAt(_preview, "返回订阅", 484, 382, 110, false, BackToList);
             UpdatePreview();
             Invalidate();
         }
@@ -83,7 +83,6 @@ namespace ChinaClock
             int count = view.Upcoming().Count();
             _upcoming.Text = "今天起  " + count;
             _all.Text = "全部  " + view.Count;
-            _events.SetBounds(Scale(10), Scale(82), Scale(584), _events.ItemHeight * 7);
             Filter(initial ? count > 0 : _todayOnly);
             if (_calendar != null && !_calendar.IsDisposed) _calendar.RefreshAgenda();
         }
@@ -106,6 +105,10 @@ namespace ChinaClock
             }
             finally { _events.EndUpdate(); }
             bool empty = _events.Items.Count == 0;
+            int rows = empty ? 2 : Math.Min(_events.Items.Count, 7);
+            _events.SetBounds(Scale(10), Scale(82), Scale(584), _events.ItemHeight * rows);
+            _empty.Bounds = _events.Bounds;
+            FitList(_preview, _events, _hint, _back);
             _empty.Visible = empty;
             _events.Visible = _hint.Visible = !empty;
             _empty.Text = _snapshot.Count == 0 ? "当前显示范围内没有日程"

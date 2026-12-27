@@ -33,7 +33,7 @@ namespace ChinaClock
     {
         private readonly Control _clock;
         private readonly Panel _manage, _list;
-        private readonly RoundButton _refresh;
+        private readonly RoundButton _refresh, _add;
         private readonly Label _info;
 
         public IcsForm(Control clock) : base("日历订阅（ICS）", 624, 482)
@@ -51,10 +51,19 @@ namespace ChinaClock
             {
                 if (_clock != null) IcsSubscriptions.MaybePoll(_clock, true);
             });
-            ButtonAt(_manage, "添加订阅", 484, 382, 110, true, delegate { Edit(null); });
+            _add = ButtonAt(_manage, "添加订阅", 484, 382, 110, true, delegate { Edit(null); });
             IcsSubscriptions.Changed += Rebuild;
             Disposed += delegate { IcsSubscriptions.Changed -= Rebuild; };
             Rebuild();
+        }
+
+        // 订阅管理和日程预览共用相同的底栏间距。
+        private void FitList(Panel page, Control list, params Control[] footer)
+        {
+            int top = list.Bottom + Scale(16);
+            foreach (Control control in footer) control.Top = top;
+            page.Height = top + Scale(42);
+            ResizeClient(ClientSize.Width, page.Bottom + Scale(12));
         }
 
         private static string SyncStatus(IcsSource source)
@@ -88,6 +97,10 @@ namespace ChinaClock
             _list.AutoScrollPosition = Point.Empty;
             while (_list.Controls.Count > 0) _list.Controls[0].Dispose();
             var sources = IcsSubscriptions.All.ToList();
+            // 空列表显示引导，已有订阅按实际数量占用一至四行。
+            int listHeight = sources.Count == 0 ? 212 : Math.Min(4, sources.Count) * 80 + 6;
+            _list.Height = Scale(listHeight);
+            FitList(_manage, _list, _info, _refresh, _add);
             bool busy = sources.Any(s => s.Busy);
             _refresh.Visible = sources.Count > 0;
             _refresh.Enabled = !busy && _clock != null;
@@ -97,15 +110,15 @@ namespace ChinaClock
             {
                 var empty = new DbPanel { BackColor = P.BtnBg, Dock = DockStyle.Fill };
                 _list.Controls.Add(empty);
-                var title = Caption(empty, "添加你的第一个日历", 12, 66, 568, 34, false);
+                var title = Caption(empty, "添加你的第一个日历", 12, 20, 568, 34, false);
                 title.TextAlign = ContentAlignment.MiddleCenter;
                 title.Font = _fTitle;
-                Caption(empty, "从 Google 日历、课程表或其他服务复制 iCal 订阅链接。", 10, 110, 572, 24, true)
+                Caption(empty, "从 Google 日历、课程表或其他服务复制 iCal 订阅链接。", 10, 58, 572, 24, true)
                     .TextAlign = ContentAlignment.MiddleCenter;
-                Caption(empty, "Google 日历的链接在哪里？", 80, 180, 432, 24, false);
-                Caption(empty, "在网页版设置中选择日历，打开「整合日历」，复制 iCal 格式的公开或非公开网址。请妥善保管非公开网址。", 80, 208, 432, 46, true);
+                Caption(empty, "Google 日历的链接在哪里？", 80, 110, 432, 24, false);
+                Caption(empty, "在网页版设置中选择日历，打开「整合日历」，复制 iCal 格式的公开或非公开网址。请妥善保管非公开网址。", 80, 136, 432, 46, true);
             }
-            int width = sources.Count > 4 ? 568 : 588;
+            int width = sources.Count > 4 ? 568 : 592;
             for (int i = 0; i < sources.Count; i++)
             {
                 IcsSource source = sources[i];
@@ -127,9 +140,9 @@ namespace ChinaClock
                 if (warning.Length > 0) Caption(row, warning, 27, top + 46, width - 272, 21, true).ForeColor = P.Red;
                 else if (!source.Busy && source.View != null) status.ForeColor = P.Good;
                 if (source.View != null)
-                    ButtonAt(row, "查看日程", width - 236, 25, 88, false, delegate { ShowPreview(source, false); }).TextC = P.Accent;
-                ButtonAt(row, "编辑", width - 140, 25, 62, false, delegate { Edit(source); });
-                ButtonAt(row, "移除", width - 70, 25, 62, false, delegate
+                    ButtonAt(row, "查看日程", width - 232, 25, 88, false, delegate { ShowPreview(source, false); }).TextC = P.Accent;
+                ButtonAt(row, "编辑", width - 136, 25, 62, false, delegate { Edit(source); });
+                ButtonAt(row, "移除", width - 66, 25, 62, false, delegate
                 {
                     if (MessageBox.Show(this, "移除「" + source.Name + "」及其本机缓存？远端日历会保留。",
                         "移除订阅", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
@@ -216,7 +229,6 @@ namespace ChinaClock
             var text = new TextBox { AccessibleName = title, Text = value, UseSystemPasswordChar = secret, MaxLength = 8192 };
             var wrap = NewTextWrap(text, Scale(464), Scale(31));
             wrap.Location = new Point(Scale(20), Scale(y));
-            text.Width = wrap.Width - Scale(20);
             Controls.Add(wrap);
             return text;
         }

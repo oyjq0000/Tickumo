@@ -74,27 +74,27 @@ namespace ChinaClock
             _aboutCheck.TabStop = true;
             _aboutCheck.AccessibleRole = AccessibleRole.PushButton;
             _aboutCheck.Click += delegate { _updates.Check(true); };
-            _aboutVersion = AddRow("当前版本", "", _aboutCheck, false);
+            _aboutVersion = _sheet.AddRow("当前版本", _aboutCheck, status: "");
 
             AddReleaseBlock();
 
             _cbAutoUpdate = NewCheck(_updates.State.Automatic);
-            AddRow("自动检查更新", "默认关闭。开启后每天在后台检查一次，有新版本时在左侧「关于与更新」旁标记", _cbAutoUpdate, false);
+            _sheet.AddRow("自动检查更新", _cbAutoUpdate, "每天在后台检查一次。发现新版本时，「关于与更新」旁会出现圆点，下载前仍需确认。");
             _cbAutoUpdate.CheckedChanged += delegate { SetAutoUpdate(_cbAutoUpdate.Checked); };
 
             _cbAutoStart = NewCheck(ClockForm.IsAutoStart());
             _cbAutoStart.AccessibleName = "开机自启";
-            AddRow("开机自启", "登录 Windows 时自动启动", _cbAutoStart, false);
+            _sheet.AddRow("开机自启", _cbAutoStart);
             _cbAutoStart.CheckedChanged += delegate { SetAutoStart(_cbAutoStart.Checked); };
 
             RoundButton site = NewButton("打开", Scale(96), false);
             site.AccessibleName = "打开官网";
-            AddRow("官网", "下载、使用指南、问题反馈和更新日志", site, false);
+            _sheet.AddRow("官网", site);
             site.Click += delegate { OpenLink(AppRelease.Site); };
 
             RoundButton reset = NewButton("重置", Scale(96), false);
             reset.AccessibleName = "重置";
-            AddRow("重置", "时钟、组件和悬浮窗回到默认位置，或恢复全部设置", reset, false);
+            _sheet.AddRow("重置", reset, "可单独重置窗口位置，也可以恢复全部设置。选择并确认后才会生效。");
             reset.Click += delegate
             {
                 CommitCalendarFont();
@@ -119,10 +119,10 @@ namespace ChinaClock
         // 结果区：状态标题、可滚动的更新日志、操作条（提示和按钮），底部 1px 分隔线。
         private void AddReleaseBlock()
         {
-            int padL = Scale(28), padR = Scale(24), width = _content.Width - padL - padR;
+            int padL = Scale(28), padR = Scale(24), width = _pageWidth - padL - padR;
             _aboutBlockTop = _rowY;
             _aboutHeading = new Label {
-                Font = AddFont(new Font(_fTitle, FontStyle.Bold)), ForeColor = P.Text, BackColor = P.Back,
+                Font = _fHeading, ForeColor = P.Text, BackColor = P.Back,
                 AutoSize = true, UseMnemonic = false, Location = new Point(padL, 0)
             };
             _content.Controls.Add(_aboutHeading);
@@ -196,12 +196,21 @@ namespace ChinaClock
         private void LayoutReleaseBlock()
         {
             if (_aboutFrame == null) return;
+            // 页面滚动后子控件的 Top 是视口坐标，_aboutBlockTop 是未滚动时的内容坐标。
+            // 整批排好再恢复布局，避免逐行移动时滚动条提前收起。
+            _content.SuspendLayout();
+            try { PositionReleaseBlock(_aboutBlockTop + _content.AutoScrollPosition.Y); }
+            finally { _content.ResumeLayout(); }
+        }
+
+        private void PositionReleaseBlock(int top)
+        {
             int height = 0;
             foreach (Control c in _aboutFrame) c.Visible = _aboutShown;
             if (_aboutShown)
             {
-                _aboutHeading.Top = _aboutBlockTop + Scale(9);
-                _aboutScroll.Top = _aboutBlockTop + Scale(32);
+                _aboutHeading.Top = top + Scale(9);
+                _aboutScroll.Top = top + Scale(32);
                 int lines = _aboutNotes.Text.Length == 0 ? 0 : Math.Max(_aboutNotes.Height,
                     TextRenderer.MeasureText(_aboutNotes.Text, _aboutNotes.Font, new Size(_aboutNotes.MaximumSize.Width, int.MaxValue),
                         TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl).Height);
@@ -212,11 +221,11 @@ namespace ChinaClock
                 _aboutHint.Top = _aboutScroll.Bottom + Scale(8);
                 _aboutPrimary.Top = _aboutSkip.Top = _aboutLater.Top = _aboutHint.Top + Scale(2);
                 _aboutSep.Top = (strip ? _aboutHint.Bottom : _aboutScroll.Bottom) + Scale(7);
-                height = _aboutSep.Bottom - _aboutBlockTop;
+                height = _aboutSep.Bottom - top;
             }
             if (_aboutBelow == null) return;
             for (int i = 0; i < _aboutBelow.Count; i++)
-                _aboutBelow[i].Top = _aboutBlockTop + height + _aboutBelowTop[i];
+                _aboutBelow[i].Top = top + height + _aboutBelowTop[i];
         }
 
         private void SetAutoUpdate(bool value)
@@ -271,7 +280,7 @@ namespace ChinaClock
             _aboutCheck.AccessibleName = _aboutCheck.Text;
             bool offer = upgrade && !busy;
             _aboutLater.Visible = _aboutSkip.Visible = _aboutPrimary.Visible = offer;
-                        if (r != null)
+            if (r != null)
             {
                 // 没有校验信息时退成中性按钮，文字和边框也要跟着换，浅色主题下才不会白字白底。
                 bool verified = r.Digest != null;

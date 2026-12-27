@@ -32,7 +32,7 @@ namespace ChinaClock
                 if (block != null) return block;
                 if (_status.Length > 0) return _status;
                 if (Settings.CalDav.IsConfigured) return "已配置 CalDAV，等待同步";
-                return "订阅 iCloud 日历，或同步专用「刻豆」日历";
+                return "未配置";
             }
         }
 

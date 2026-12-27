@@ -480,7 +480,6 @@ namespace ChinaClock
         private Control NewTextRow(TextBox tb, int w, int h, int x, int y)
         {
             Panel box = NewTextWrap(tb, Scale(w), Scale(h));
-            tb.Width = Scale(w) - Scale(20); // 文本框占满容器内部（TextBox 默认宽 ~100px，长文本会在小框里自己滚动）
             box.Location = new Point(Scale(x), Scale(y));
             _ui.Add(box);
             Controls.Add(box);

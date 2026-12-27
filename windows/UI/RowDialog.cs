@@ -28,8 +28,6 @@ namespace ChinaClock
         protected abstract void Apply();
 
         // 行布局与控件工厂都在 RowSheet 里，这里转发，弹窗代码只管排什么。
-        protected Label AddRow(string title, string desc, Control right, bool danger) { return _sheet.AddRow(title, desc, right, danger); }
-        protected void AddRowFull(string title, string desc, Control right) { _sheet.AddRowFull(title, desc, right); }
         protected CheckBox NewCheck(bool val) { return _sheet.NewCheck(val); }
         protected ComboBox NewCombo(int w, int selIdx, object[] items) { return _sheet.NewCombo(w, selIdx, items); }
         protected RoundButton NewButton(string text, int w, bool primary) { return _sheet.NewButton(text, w, primary); }

@@ -55,6 +55,7 @@ internal static class ClockResumeTest
             if (args.Length > 1 && args[1] == "--panel-startup") { CheckPanelStartup(app, data, true); return 0; }
             if (args.Length > 1 && args[1] == "--agenda-actions") { CheckAgendaActions(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--widgets") { CheckWidgetActions(app, data); return 0; }
+            if (args.Length > 1 && args[1] == "--desktop-widgets") { CheckDesktopWidgets(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--widget-menu") { CheckWidgetMenu(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--resize") { CheckWidgetResizing(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--about") { CheckAboutPage(app, data); return 0; }
@@ -391,6 +392,14 @@ internal static class ClockResumeTest
                 refresh();
                 if (log.Height != px(112) || !log.VerticalScroll.Visible)
                     throw new Exception("Long changelog is not scrolled inside the log box.");
+                // 更新状态可以在用户下滚到「自动检查更新」之后刷新，重排不能改变行距或滚动位置。
+                content.AutoScrollPosition = new Point(0, content.DisplayRectangle.Height);
+                Application.DoEvents();
+                int scroll = content.AutoScrollPosition.Y, titleY = heading.Top, rowY = auto.Top;
+                refresh();
+                if (scroll >= 0 || content.AutoScrollPosition.Y != scroll || heading.Top != titleY || auto.Top != rowY)
+                    throw new Exception("Refreshing a scrolled About page moved its rows.");
+                content.AutoScrollPosition = Point.Empty;
                 foreach (Control c in content.Controls)
                     if (c.Left < 0 || c.Right > content.ClientSize.Width)
                         throw new Exception("Page overflow: " + c.Text);
@@ -469,7 +478,13 @@ internal static class ClockResumeTest
             // One switch and one adjust button per widget, on the same row; nothing else belongs to a single widget.
             int rows = 0;
             foreach (Control c in content.Controls) if (c is Label && c.Height == 1) rows++;
-            if (rows != 6) throw new Exception("Expected three widget rows, two overlay rows and the shortcut row, found " + rows + " rows.");
+            var quick = (ComboBox)t.GetField("_quickKey", fields).GetValue(form);
+            if (rows != 7 || peek.Bottom >= quick.Top || peek.Left != quick.Left || peek.Right != quick.Right)
+                throw new Exception("Desktop shortcuts should occupy two aligned rows.");
+            foreach (ComboBox key in new[] { peek, quick })
+                foreach (string option in key.Items)
+                    if (TextRenderer.MeasureText(option, key.Font).Width > key.Width - (int)Math.Ceiling(key.Font.GetHeight() * 2.2))
+                        throw new Exception("Clipped keyboard shortcut: " + option);
             // The show switch is labelled so it reads as "show on the desktop"; the adjust button has no ellipsis.
             for (int i = 0; i < 3; i++)
                 if (!adjust[i].Visible || !adjust[i].Enabled || adjust[i].Text.EndsWith("…") || enabled[i].Text != "在桌面显示" ||
@@ -510,9 +525,47 @@ internal static class ClockResumeTest
             if (widgets[2] != null || peek.Enabled || content.DisplayRectangle.Height > content.ClientSize.Height)
                 throw new Exception("Turning the last widget off did not hide it and grey out the shared shortcut.");
             Snapshot(form, "widget-settings-compact");
+            CheckSettingsHelp(form);
             clock.Close();
         }
         Console.WriteLine("PASS Desktop settings: switch and adjust button per widget, overlays beside them, the peek shortcut greyed until a widget is on, each dialog commits to its own card including its title switch.");
+    }
+
+    private static void CheckSettingsHelp(Form form)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var settings = form.GetType();
+        var open = settings.GetMethod("OpenSettingsPage", fields);
+        int page = (int)settings.GetField("ClockPage", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+        open.Invoke(form, new object[] { page });
+        Application.DoEvents();
+        var content = (Panel)settings.GetField("_content", fields).GetValue(form);
+        var local = (CheckBox)settings.GetField("_cbLocal", fields).GetValue(form);
+        bool before = local.Checked;
+        Button button = null;
+        foreach (Control c in content.Controls)
+            if (c.AccessibleName == "显示本地时间说明") button = c as Button;
+        if (button == null || !button.TabStop || !button.AccessibleDescription.Contains("Windows"))
+            throw new Exception("Local clock help is missing or inaccessible.");
+        var type = button.GetType();
+        var leave = type.GetMethod("OnMouseLeave", fields);
+        type.GetMethod("OnMouseHover", fields).Invoke(button, new object[] { EventArgs.Empty });
+        Application.DoEvents();
+        var tip = (ToolTip)type.GetField("_tip", fields).GetValue(button);
+        var handle = (IntPtr)typeof(ToolTip).GetProperty("Handle", fields).GetValue(tip, null);
+        if (!IsWindowVisible(handle)) throw new Exception("Hover did not open the help tip.");
+        leave.Invoke(button, new object[] { EventArgs.Empty });
+        if (IsWindowVisible(handle)) throw new Exception("Pointer exit left the help tip visible.");
+        button.Focus();
+        button.PerformClick();
+        Application.DoEvents();
+        if (!IsWindowVisible(handle) || before != local.Checked)
+            throw new Exception("Clicking help did not show a tip or changed the adjacent setting.");
+        open.Invoke(form, new object[] { (page + 1) });
+        Application.DoEvents();
+        if (!button.IsDisposed || IsWindowVisible(handle))
+            throw new Exception("The help tip outlived its settings page.");
+        Console.WriteLine("PASS settings help: hover, leave, click, unchanged option and page disposal.");
     }
 
     // 自绘下拉列表：原生列表不出现；程序展开、F4、Alt+↓ 和点击都弹自绘列表，方向键移动高亮、
@@ -612,6 +665,16 @@ internal static class ClockResumeTest
             click();
             mouse(0x0201, 1, -30, -30);
             if (opened()) throw new Exception("Clicking outside must close the list.");
+
+            // 滚动设置页时，鼠标经过收起的下拉框不应意外修改并保存某个选项。
+            host.AutoScrollMinSize = new Size(0, 400);
+            SendMessage(combo.Handle, 0x020A, (IntPtr)0xFF880000L, IntPtr.Zero);
+            Application.DoEvents();
+            if (combo.SelectedIndex != 0 || host.AutoScrollPosition.Y >= 0)
+                throw new Exception("Wheel over a closed combo must scroll the page without changing its value: " +
+                    combo.SelectedIndex + ", " + host.AutoScrollPosition);
+            host.AutoScrollPosition = Point.Empty;
+            host.AutoScrollMinSize = Size.Empty;
 
             key(Keys.F4);
             // 64 位下系统给的滚轮参数：向下滚动是 0x00000000FF880000（高位补零，不是符号扩展）
@@ -1212,7 +1275,15 @@ internal static class ClockResumeTest
                 Application.DoEvents();
                 var search = (TextBox)manager.GetType().GetField("_search", fields).GetValue(manager);
                 var list = manager.GetType().GetField("_list", fields);
+                var editButton = (Control)manager.GetType().GetField("_edit", fields).GetValue(manager);
+                var deleteButton = (Control)manager.GetType().GetField("_delete", fields).GetValue(manager);
+                if (editButton.Enabled || deleteButton.Enabled) throw new Exception("Actions enabled without a row.");
+                var firstRow = ((Panel)list.GetValue(manager)).Controls[0];
+                typeof(Control).GetMethod("OnMouseClick", fields).Invoke(firstRow,
+                    new object[] { new MouseEventArgs(MouseButtons.Left, 1, 12, 12, 0) });
+                if (!editButton.Enabled || !deleteButton.Enabled) throw new Exception("Selection did not enable actions.");
                 search.Text = "team";
+                if (editButton.Enabled || deleteButton.Enabled) throw new Exception("Search kept the previous selection.");
                 if (((Panel)list.GetValue(manager)).Controls.Count != 2) throw new Exception("Case-insensitive search failed.");
                 search.Text = "客户";
                 if (((Panel)list.GetValue(manager)).Controls.Count != 2) throw new Exception("Search failed after direct edit.");
@@ -1221,6 +1292,33 @@ internal static class ClockResumeTest
                 if (((Panel)list.GetValue(manager)).Controls.Count != lines.Count + 1) throw new Exception("Clear lost rows.");
                 if (((Panel)list.GetValue(manager)).HorizontalScroll.Visible) throw new Exception("Unnecessary horizontal scrollbar.");
                 Snapshot(manager, "agenda-all");
+                // 从搜索结果直接新建，内容框可立即输入，保存后不能被旧筛选条件或滚动位置藏起来。
+                search.Text = "team";
+                bool focused = false;
+                using (var timer = new System.Windows.Forms.Timer { Interval = 80 })
+                {
+                    timer.Tick += delegate
+                    {
+                        foreach (Form dialog in manager.OwnedForms)
+                        {
+                            if (dialog.GetType().Name != "AgendaEditForm") continue;
+                            timer.Stop();
+                            var input = (TextBox)dialog.GetType().GetField("_tbText", fields).GetValue(dialog);
+                            focused = input.Focused;
+                            input.Text = "R&D 键盘新建";
+                            dialog.GetType().GetMethod("ProcessCmdKey", fields).Invoke(dialog,
+                                new object[] { new Message(), Keys.Control | Keys.Enter });
+                            if (dialog.DialogResult != DialogResult.OK) dialog.Close();
+                        }
+                    };
+                    timer.Start();
+                    manager.GetType().GetMethod("ProcessCmdKey", fields).Invoke(manager,
+                        new object[] { new Message(), Keys.Control | Keys.N });
+                }
+                var after = (Panel)list.GetValue(manager);
+                if (!focused || !File.ReadAllText(file).Contains("R&D 键盘新建") || search.Text != "" ||
+                    after.Controls.Count != lines.Count + 2 || after.Controls[lines.Count].Bottom > after.ClientSize.Height)
+                    throw new Exception("New agenda entry not focused, saved or visible after adding from search.");
                 manager.Close();
             }
             var choices = (System.Collections.IList)type.GetField("_recentNotices", fields).GetValue(clock);
@@ -1656,6 +1754,23 @@ internal static class ClockResumeTest
             var cover = new Form { StartPosition = FormStartPosition.Manual, Bounds = widgets[0].Bounds };
             cover.Show();
             Application.DoEvents();
+            Action<string> checkBehind = delegate(string action)
+            {
+                foreach (var widget in widgets)
+                    if (widget.TopMost || !IsAbove(cover, widget))
+                        throw new Exception(action + " raised a desktop card over the working window: " + widget.Text);
+            };
+            type.GetMethod("SyncWidgets", fields).Invoke(clock, null);
+            checkBehind("Saving settings");
+            foreach (var widget in widgets)
+            {
+                widget.GetType().GetMethod("RestoreOnDesktop", fields).Invoke(widget, null);
+                checkBehind("Restoring the desktop");
+                var visibility = widget.GetType().GetMethod("CheckVisibility", fields);
+                visibility.Invoke(widget, new object[] { true, Point.Empty });
+                visibility.Invoke(widget, new object[] { false, Point.Empty });
+                checkBehind("Leaving fullscreen");
+            }
             IntPtr hotkey = (IntPtr)0xb00d;
             SendMessage(clock.Handle, 0x312, hotkey, IntPtr.Zero);
             foreach (Form widget in widgets)
@@ -1664,8 +1779,7 @@ internal static class ClockResumeTest
             SendMessage(clock.Handle, 0x312, hotkey, IntPtr.Zero);
             if (widgets[0].TopMost || (GetStyle(widgets[0].Handle, -20) & 0x20) == 0)
                 throw new Exception("Peek did not restore the previous settings.");
-            if (!IsAbove(cover, widgets[0]) || !IsAbove(cover, widgets[1]) || !IsAbove(cover, widgets[2]))
-                throw new Exception("Temporary preview still occludes the original working window.");
+            checkBehind("Ending peek");
             cover.Dispose();
             // E1: peek 前已展开的今日小卡保持展开；只在 peek 期间展开的才随 peek 结束收起。
             var todayCard = widgets[0];

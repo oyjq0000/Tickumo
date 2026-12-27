@@ -78,12 +78,19 @@ namespace ChinaClock
             }
         }
 
-        // U3：运行时改尺寸（飞书同步弹窗随状态增减高度）——同步重算圆角 Region 与
-        // 关闭按钮热区。把构造器里原有的两处计算抽进来复用；这是对 ThemedDialog 的
-        // 唯一改动，其余三个弹窗（管理/编辑/节假日）只在构造期调用一次，行为不变
         protected void ResizeTo(int w, int h)
         {
-            int ww = Scale(w), hh = Scale(h);
+            ResizeClient(Scale(w), Scale(h));
+        }
+
+        // 内容展开时，底部操作区不能被任务栏挡住。缩回时保持原位。
+        protected void ResizeClient(int ww, int hh)
+        {
+            if (Visible && hh > ClientSize.Height)
+            {
+                Rectangle area = Screen.FromControl(this).WorkingArea;
+                if (Top + hh > area.Bottom) Top = Math.Max(area.Top, area.Bottom - hh);
+            }
             ClientSize = new Size(ww, hh);
             _closeRect = new Rectangle(ww - Scale(16) - Scale(32), Scale(8), Scale(32), Scale(32));
             Invalidate(); // 边框与标题按新尺寸重绘
@@ -150,6 +157,8 @@ namespace ChinaClock
             tb.BackColor = bg;
             tb.ForeColor = P.Text;
             tb.Location = new Point(Scale(10), (h - tb.Height) / 2);
+            tb.Width = w - 2 * tb.Left;
+            box.Click += delegate { tb.Focus(); };
             box.Controls.Add(tb);
             return box;
         }

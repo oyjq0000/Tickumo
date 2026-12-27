@@ -52,14 +52,17 @@ namespace ChinaClock
         {
             DateTime today = PickerDate(now.Date);
             int padL = Scale(20), padR = Scale(20);
-            int y = Scale(54);
+            // 每行按中心线对齐。复合字段拆成等宽两列，外沿与单个输入框一致。
+            int fieldX = Scale(124), fieldWidth = ClientSize.Width - padR - fieldX;
+            int half = (fieldWidth - Scale(28)) / 2, second = fieldWidth - half;
+            int y = Scale(63);
 
             // 类型
-            Label l1 = FieldLabel(padL, y, "类型");
+            FieldLabel(padL, y, "类型");
             _cboKind = new RoundComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = _fText,
                 FillColor = P.BtnBg, BorderColor = P.Border, TextColor = P.Text, Accent = P.Accent, AccessibleName = "类型" };
-            _cboKind.Size = new Size(Scale(160), Scale(24));
-            _cboKind.Location = new Point(ClientSize.Width - padR - Scale(160), y - Scale(3));
+            _cboKind.Size = new Size(fieldWidth, Scale(24));
+            CenterField(_cboKind, fieldX, y);
             foreach (string s in KindNames) _cboKind.Items.Add(s);
             _cboKind.SelectedIndexChanged += delegate { SyncKind(); UpdatePreview(); };
             Controls.Add(_cboKind);
@@ -67,77 +70,68 @@ namespace ChinaClock
 
             // 提前提醒（N 天前弹提醒，0=不提前；对 一次性/跨天/每年公历/每年农历/倒数 生效——
             // 农历按当年实际发生日换算，见 AdvanceDue 的 TryNextLunarOccurrence）
-            Label lAdv = FieldLabel(padL, y, "提前提醒");
+            FieldLabel(padL, y, "提前提醒");
             _nudAdv = new NumericUpDown();
             _nudAdv.Minimum = 0;
             _nudAdv.Maximum = 99;
             _nudAdv.Font = _fText;
-            _nudAdv.Size = new Size(Scale(56), Scale(24));
-            _nudAdv.Location = new Point(ClientSize.Width - padR - Scale(160), y - Scale(4));
+            _nudAdv.AccessibleName = "提前提醒天数";
+            _nudAdv.Size = new Size(half, Scale(24));
+            CenterField(_nudAdv, fieldX, y);
             _nudAdv.Value = src != null && src.AdvanceDays > 0 ? src.AdvanceDays : 0;
             _nudAdv.ValueChanged += delegate { UpdatePreview(); };
             Controls.Add(_nudAdv);
             Label lAdv2 = new Label();
-            lAdv2.Text = "天（0 = 不提前）";
+            lAdv2.Text = "天（0 表示不提前）";
             lAdv2.Font = _fSub;
             lAdv2.ForeColor = P.Sub;
             lAdv2.BackColor = P.Back;
             lAdv2.AutoSize = true;
-            lAdv2.Location = new Point(ClientSize.Width - padR - Scale(160) + Scale(64), y + Scale(2));
+            CenterField(lAdv2, _nudAdv.Right + Scale(8), y);
             Controls.Add(lAdv2);
             y += Scale(40);
 
             // 日期 / 月日 动态区（随类型切换显隐与文案）
+            _lblD1 = FieldLabel(padL, y, "日期");
             _dyn = new DbPanel();
-            _dyn.Size = new Size(ClientSize.Width - padL - padR, Scale(34));
-            _dyn.Location = new Point(padL, y);
+            _dyn.Size = new Size(fieldWidth, Scale(34));
+            CenterField(_dyn, fieldX, y);
             _dyn.BackColor = P.Back;
             Controls.Add(_dyn);
-            _lblD1 = new Label();
-            _lblD1.Font = _fText;
-            _lblD1.ForeColor = P.Text;
-            _lblD1.BackColor = P.Back;
-            _lblD1.AutoSize = true;
-            _lblD1.Location = new Point(0, Scale(7));
-            _dyn.Controls.Add(_lblD1);
             DateTime start = src == null ? today : src.Date;
             if (start < DateTimePicker.MinimumDateTime || start > DateTimePicker.MaximumDateTime) start = today;
             _d1 = MakeDate(start);
-            _d1.Location = new Point(Scale(96), Scale(3));
+            CenterField(_d1, 0, _dyn.Height / 2);
             _d1.ValueChanged += delegate { UpdatePreview(); };
             _dyn.Controls.Add(_d1);
             _lblD2 = new Label();
-            _lblD2.Text = "结束";
+            _lblD2.TextAlign = ContentAlignment.MiddleCenter;
             _lblD2.Font = _fText;
             _lblD2.ForeColor = P.Text;
             _lblD2.BackColor = P.Back;
-            _lblD2.AutoSize = true;
-            _lblD2.Location = new Point(Scale(226), Scale(7));
+            _lblD2.Bounds = new Rectangle(half, 0, second - half, _dyn.Height);
             _dyn.Controls.Add(_lblD2);
             _d2 = MakeDate(PickerDate(src != null && src.EndDate > src.Date ? src.EndDate : today.AddDays(1)));
-            _d2.Location = new Point(Scale(266), Scale(3));
-            _d2.Size = new Size(Scale(114), Scale(24));
+            _d2.AccessibleName = "结束日期";
+            _d2.Width = half;
+            CenterField(_d2, second, _dyn.Height / 2);
             _d2.ValueChanged += delegate { UpdatePreview(); };
             _dyn.Controls.Add(_d2);
-            _nudSM = MakeNud(1, 12, src != null && src.SolarMonth > 0 ? src.SolarMonth : 1, Scale(96), delegate { UpdatePreview(); });
-            _dyn.Controls.Add(_nudSM);
-            _nudSD = MakeNud(1, 31, src != null && src.SolarDay > 0 ? src.SolarDay : 1, Scale(160), delegate { UpdatePreview(); });
-            _dyn.Controls.Add(_nudSD);
-            _nudLM = MakeNud(1, 12, src != null && src.LunarMonth > 0 ? src.LunarMonth : 1, Scale(96), delegate { UpdatePreview(); });
-            _dyn.Controls.Add(_nudLM);
-            _nudLD = MakeNud(1, 30, src != null && src.LunarDay > 0 ? src.LunarDay : 1, Scale(160), delegate { UpdatePreview(); });
-            _dyn.Controls.Add(_nudLD);
+            _nudSM = MakeNud("公历月", 12, src != null && src.SolarMonth > 0 ? src.SolarMonth : 1, 0);
+            _nudSD = MakeNud("公历日", 31, src != null && src.SolarDay > 0 ? src.SolarDay : 1, second);
+            _nudLM = MakeNud("农历月", 12, src != null && src.LunarMonth > 0 ? src.LunarMonth : 1, 0);
+            _nudLD = MakeNud("农历日", 30, src != null && src.LunarDay > 0 ? src.LunarDay : 1, second);
             y += Scale(40);
 
             // 时间（勾选「定时提醒」后用选择器挑时:分，避免手写格式出错）
-            Label lt = FieldLabel(padL, y, "时间");
+            FieldLabel(padL, y, "时间");
             _cbTime = new CheckBox();
             _cbTime.Text = "定时提醒";
             _cbTime.Font = _fText;
             _cbTime.ForeColor = P.Text;
             _cbTime.BackColor = P.Back;
             _cbTime.AutoSize = true;
-            _cbTime.Location = new Point(ClientSize.Width - padR - Scale(160), y - Scale(2));
+            CenterField(_cbTime, fieldX, y);
             Controls.Add(_cbTime);
             _dTime = new DateTimePicker();
             _dTime.Format = DateTimePickerFormat.Custom;
@@ -145,8 +139,9 @@ namespace ChinaClock
             _dTime.Value = PickerDate(today.AddHours(now.Hour).AddMinutes(now.Minute));
             _dTime.ShowUpDown = true;
             _dTime.Font = _fText;
-            _dTime.Size = new Size(Scale(76), Scale(24));
-            _dTime.Location = new Point(ClientSize.Width - padR - Scale(72), y - Scale(3));
+            _dTime.AccessibleName = "提醒时间";
+            _dTime.Size = new Size(half, Scale(24));
+            CenterField(_dTime, fieldX + second, y);
             _dTime.Enabled = false;
             _dTime.ValueChanged += delegate { UpdatePreview(); };
             Controls.Add(_dTime);
@@ -167,7 +162,8 @@ namespace ChinaClock
             FieldLabel(padL, y, "定时提前量");
             _lead = new RoundComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = _fText,
                 FillColor = P.BtnBg, BorderColor = P.Border, TextColor = P.Text, Accent = P.Accent, AccessibleName = "定时提前量", Enabled = _cbTime.Checked,
-                Location = new Point(ClientSize.Width - padR - Scale(160), y - Scale(3)), Width = Scale(160) };
+                Width = fieldWidth };
+            CenterField(_lead, fieldX, y);
             _lead.Items.AddRange(AgendaRuleOptions.LeadLabels);
             int lead = src == null ? -1 : src.LeadMinutes;
             if (!_leadValues.Contains(lead))
@@ -179,7 +175,7 @@ namespace ChinaClock
             _lead.SelectedIndexChanged += delegate { UpdatePreview(); };
             _cbTime.CheckedChanged += delegate { _lead.Enabled = _cbTime.Checked; };
             Controls.Add(_lead);
-            y += Scale(36);
+            y += Scale(27);
             // 内容（整行）
             Label lc = new Label();
             lc.Text = "内容";
@@ -190,7 +186,7 @@ namespace ChinaClock
             lc.Location = new Point(padL, y);
             Controls.Add(lc);
             y += Scale(22);
-            _tbText = new TextBox();
+            _tbText = new TextBox { AccessibleName = "日程内容" };
             if (src != null) _tbText.Text = src.Text;
             Panel box = NewTextWrap(_tbText, ClientSize.Width - padL - padR, Scale(46));
             box.Location = new Point(padL, y);
@@ -204,22 +200,40 @@ namespace ChinaClock
             _preview.ForeColor = P.Blue;
             _preview.BackColor = P.Back;
             _preview.AutoSize = false;
-            _preview.Size = new Size(ClientSize.Width - padL - padR, Scale(18));
+            _preview.UseMnemonic = false;
+            _preview.AutoEllipsis = true;
+            _preview.Size = new Size(ClientSize.Width - padL - padR, Scale(40));
             _preview.Location = new Point(padL, y);
             Controls.Add(_preview);
 
             // 保存 / 取消
             RoundButton cancel = NewBtn("取消", 72, false);
-            cancel.Location = new Point(ClientSize.Width - padR - Scale(80), ClientSize.Height - Scale(44));
+            cancel.TabStop = true;
+            cancel.Location = new Point(ClientSize.Width - padR - cancel.Width, ClientSize.Height - Scale(44));
             cancel.Click += delegate { Close(); };
             Controls.Add(cancel);
             RoundButton ok = NewBtn("保存", 80, true);
-            ok.Location = new Point(ClientSize.Width - padR - Scale(168), ClientSize.Height - Scale(44));
+            ok.TabStop = true;
+            ok.AccessibleDescription = "Ctrl+Enter 保存日程";
+            ok.Location = new Point(cancel.Left - Scale(10) - ok.Width, cancel.Top);
             ok.Click += delegate { Save(); };
             Controls.Add(ok);
 
             _cboKind.SelectedIndex = KindIndexOf(src); // 触发 SyncKind + UpdatePreview
             UpdatePreview();
+            Shown += delegate { _tbText.Focus(); _tbText.Select(_tbText.TextLength, 0); };
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == (Keys.Control | Keys.Enter)) { Save(); return true; }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private static void CenterField(Control field, int x, int center)
+        {
+            int height = field.AutoSize ? field.GetPreferredSize(Size.Empty).Height : field.Height;
+            field.Location = new Point(x, center - height / 2);
         }
 
         private Label FieldLabel(int x, int y, string text)
@@ -230,21 +244,23 @@ namespace ChinaClock
             l.ForeColor = P.Text;
             l.BackColor = P.Back;
             l.AutoSize = true;
-            l.Location = new Point(x, y);
+            CenterField(l, x, y);
             Controls.Add(l);
             return l;
         }
 
-        private NumericUpDown MakeNud(int min, int max, int val, int x, EventHandler changed)
+        private NumericUpDown MakeNud(string name, int max, int val, int x)
         {
             NumericUpDown n = new NumericUpDown();
-            n.Minimum = min;
+            n.AccessibleName = name;
+            n.Minimum = 1;
             n.Maximum = max;
             n.Value = val;
             n.Font = _fText;
-            n.Size = new Size(Scale(56), Scale(24));
-            n.Location = new Point(x, Scale(3));
-            n.ValueChanged += delegate { changed(this, EventArgs.Empty); };
+            n.Width = _d2.Width;
+            CenterField(n, x, _dyn.Height / 2);
+            n.ValueChanged += delegate { UpdatePreview(); };
+            _dyn.Controls.Add(n);
             return n;
         }
 
@@ -271,9 +287,12 @@ namespace ChinaClock
             int k = _cboKind.SelectedIndex;
             if (k < 0) k = 0;
             bool multi = k == 1, solar = k == 2, lunar = k == 3;
-            _lblD1.Text = multi ? "开始" : (k == 4 ? "目标日" : (solar || lunar ? "月 / 日" : "日期"));
+            _lblD1.Text = multi ? "起止日期" : (k == 4 ? "目标日" : (solar || lunar ? "月 / 日" : "日期"));
+            _d1.AccessibleName = multi ? "开始日期" : _lblD1.Text;
+            _d1.Width = multi ? _d2.Width : _dyn.Width;
             _d1.Visible = !solar && !lunar;
-            _lblD2.Visible = multi;
+            _lblD2.Text = multi ? "至" : "/";
+            _lblD2.Visible = multi || solar || lunar;
             _d2.Visible = multi;
             _nudSM.Visible = solar;
             _nudSD.Visible = solar;
@@ -289,7 +308,7 @@ namespace ChinaClock
             if (_tbText == null) return null;
             string text = _tbText.Text.Trim();
             if (text.Length == 0) { err = "内容不能为空。"; return null; }
-            string time = _cbTime.Checked ? _dTime.Value.ToString("HH:mm") : null;
+            string time = _cbTime.Checked ? _dTime.Value.ToString("HH:mm", CultureInfo.InvariantCulture) : null;
             AgendaItem it = new AgendaItem();
             it.AdvanceDays = (int)_nudAdv.Value;
             int k = _cboKind.SelectedIndex;

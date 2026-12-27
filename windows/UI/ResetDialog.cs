@@ -8,7 +8,7 @@ namespace ChinaClock
     // 或者恢复全部设置。勾完点「重置」才执行。
     internal sealed class ResetDialog : RowDialog
     {
-        private const int DialogWidth = 460, DialogHeight = 372;
+        private const int DialogWidth = 460, DialogHeight = 346;
         private readonly ClockForm _clock;
         private readonly Action _retheme; // 恢复全部设置会改主题和强调色：设置窗跟着换肤
         private CheckBox _clockPosition, _widgetPositions, _overlayPosition, _everything;
@@ -30,27 +30,26 @@ namespace ChinaClock
             {
                 _clockPosition = NewCheck(false);
                 _clockPosition.AccessibleName = "重置任务栏时钟位置";
-                AddRow("任务栏时钟位置", "时钟与任务栏系统时钟错位后重新对位", _clockPosition, false);
+                _sheet.AddRow("任务栏时钟位置", _clockPosition);
 
                 _widgetPositions = NewCheck(false);
                 _widgetPositions.AccessibleName = "重置桌面组件位置";
                 _widgetPositions.Enabled = Settings.Widgets.Any; // 没有开启的组件时无事可做
-                AddRow("桌面组件位置", "恢复默认排列，清除贴边状态", _widgetPositions, false);
+                _sheet.AddRow("桌面组件位置", _widgetPositions, "恢复默认排列并清除贴边状态。");
 
                 _overlayPosition = NewCheck(false);
                 _overlayPosition.AccessibleName = "重置悬浮窗位置";
-                AddRow("悬浮窗位置", "桌面伙伴与订阅额度回到屏幕右下角", _overlayPosition, false);
+                _sheet.AddRow("悬浮窗位置", _overlayPosition, "将桌面伙伴和订阅额度移回屏幕右下角。");
 
                 _everything = NewCheck(false);
                 _everything.AccessibleName = "恢复全部设置";
-                AddRow("全部设置", "仅重置设置项；保留日程、节假日与同步配置", _everything, true);
+                _sheet.AddRow("全部设置", _everything, status: "保留日程、节假日和同步配置", danger: true);
 
                 RoundButton cancel = NewButton("取消", Scale(84), false);
-                cancel.Location = new Point(ClientSize.Width - Scale(24) - cancel.Width - Scale(12) - Scale(96),
-                    ClientSize.Height - Scale(10) - cancel.Height);
                 cancel.Click += delegate { Close(); };
                 _reset = NewButton("重置", Scale(96), true);
-                _reset.Location = new Point(ClientSize.Width - Scale(24) - _reset.Width, ClientSize.Height - Scale(10) - _reset.Height);
+                _reset.Location = new Point(Content.Right - Scale(24) - _reset.Width, ClientSize.Height - Scale(16) - _reset.Height);
+                cancel.Location = new Point(_reset.Left - Scale(12) - cancel.Width, _reset.Top);
                 _reset.Click += delegate { Reset(); };
                 Controls.Add(cancel);
                 Controls.Add(_reset);

@@ -962,7 +962,8 @@ namespace ChinaClock
             {
                 _pickMode = 3;
                 LoadUpcoming();
-                int next = AgendaView.NextIndex(_listItems, Now());
+                var upcoming = AgendaView.FindNext(_listItems, DateTime.UtcNow, MainClock.Zone);
+                int next = upcoming == null ? -1 : _listItems.IndexOf(upcoming.Item);
                 int capacity = Math.Max(1, (PickArea().Height - Scale(12)) / Scale(26));
                 _listScroll = next < capacity ? 0 : Math.Min(next - 1, _listItems.Count - capacity);
             }
@@ -1395,8 +1396,12 @@ namespace ChinaClock
                 return;
             }
             g.SetClip(a);
-            DateTime now = Now();
-            int next = AgendaView.NextIndex(_listItems, now);
+            DateTime utc = DateTime.UtcNow;
+            DateTime now = MainClock.ConvertFromUtc(utc);
+            var upcoming = AgendaView.FindNext(_listItems, utc, MainClock.Zone);
+            // 日期和倒计时共用一列，按最长倒计时预留宽度，避免每分钟刷新时标题左右跳动。
+            int chipWidth = Math.Max(Scale(64), TextRenderer.MeasureText(g, "23小时59分后", _fSmall).Width);
+            int textOffset = chipWidth + Scale(8);
             int skip = _listScroll;
             for (int i = skip; i < _listItems.Count; i++)
             {
@@ -1410,17 +1415,18 @@ namespace ChinaClock
                     using (SolidBrush b = new SolidBrush(_contextItem == null ? _cHover : _cSelBg))
                         FillRounded(g, b, rr, Scale(4));
                 bool today = it.Date == now.Date;
-                string chip = i == next ? "下一项" : today ? "今天" : it.Date == now.Date.AddDays(1) ? "明天"
+                bool next = upcoming != null && it == upcoming.Item;
+                string chip = next ? upcoming.CompactRemaining : today ? "今天" : it.Date == now.Date.AddDays(1) ? "明天"
                     : it.Date.ToString("M/d ") + WeekNames[((int)it.Date.DayOfWeek + 6) % 7];
                 TextRenderer.DrawText(g, chip, _fSmall,
-                    new Rectangle(rr.X, rr.Y, Scale(64), rowH),
+                    new Rectangle(rr.X, rr.Y, chipWidth, rowH),
                     it.Countdown ? _cAccent : (today ? _cAccent : _cSub),
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
                 string rowText = AgendaView.RowText(it);
-                int inset = Scale(72) + DrawSubscriptionDot(g, it, rr.X + Scale(72), rr.Y + rowH / 2);
+                int inset = textOffset + DrawSubscriptionDot(g, it, rr.X + textOffset, rr.Y + rowH / 2);
                 TextRenderer.DrawText(g, rowText, _fWeek,
                     new Rectangle(rr.X + inset, rr.Y, rr.Width - inset, rowH),
-                    AgendaInk(it, now, i == next),
+                    AgendaInk(it, now, next),
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             }
             g.ResetClip();
@@ -1428,9 +1434,10 @@ namespace ChinaClock
 
         private Color AgendaInk(AgendaItem item, DateTime now, bool next)
         {
+            if (next) return _cAccent;
             int minute = AgendaView.Minute(item);
             if (item.Date == now.Date && minute >= 0 && minute < now.Hour * 60 + now.Minute) return _cSub;
-            return next || item.Countdown ? _cAccent : _cText;
+            return item.Countdown ? _cAccent : _cText;
         }
 
         private int DrawSubscriptionDot(Graphics g, AgendaItem item, int x, int center)
@@ -1584,8 +1591,8 @@ namespace ChinaClock
                     DrawLabel(g, WeekNames[col], _fWeek, cell, col >= 5 ? _cRed : _cSub, TextFormatFlags.HorizontalCenter);
                 }
                 if (_wkCol > 0)
-                    DrawLabel(g, "周", _fSmall, new Rectangle(block.Title.Left, block.WeekHeader.Top, _wkCol - Scale(6),
-                        block.WeekHeader.Height), _cSub, TextFormatFlags.Right);
+                    DrawLabel(g, "周", _fWeek, new Rectangle(block.Title.Left, block.WeekHeader.Top,
+                        _wkCol, block.WeekHeader.Height), _cSub, TextFormatFlags.HorizontalCenter);
             }
 
             for (int row = 0; row < block.Weeks; row++)
@@ -1595,10 +1602,18 @@ namespace ChinaClock
                 DateTime monday = block.Start.AddDays(row * 7);
                 if (_wkCol > 0)
                     DrawLabel(g, CalendarData.IsoWeek(monday).ToString(), _fSmall,
-                        new Rectangle(block.Title.Left, strip.Top, _wkCol - Scale(6), strip.Height), _cSub, TextFormatFlags.Right);
+                        DayNumberBounds(new Rectangle(block.Title.Left, strip.Top, _wkCol, strip.Height)),
+                        _cSub, TextFormatFlags.HorizontalCenter);
                 for (int col = 0; col < 7; col++)
                     DrawCell(g, new Rectangle(strip.Left + _cellW * col, strip.Top, _cellW, strip.Height), monday.AddDays(col), block.Month);
             }
+        }
+
+        // 周数和公历日期使用同一行，农历和日程点的预留空间不参与数字居中。
+        private Rectangle DayNumberBounds(Rectangle cell)
+        {
+            int top = cell.Top + Math.Max(0, (cell.Height - Scale(58)) / 2);
+            return new Rectangle(cell.Left, top + Scale(2), cell.Width, Scale(24));
         }
 
         // 两行文字及独立的日程点区域。相邻月只显示公历日期。
@@ -1613,16 +1628,16 @@ namespace ChinaClock
             }
             else if (!other && _hotDate == d) FillHover(g, Rectangle.Inflate(r, -2, -2));
 
-            int top = r.Top + Math.Max(0, (r.Height - Scale(58)) / 2);
-            int diameter = Scale(24);
-            var circle = new Rectangle(r.Left + (r.Width - diameter) / 2, top + Scale(2), diameter, diameter);
+            Rectangle number = DayNumberBounds(r);
+            int top = number.Top - Scale(2), diameter = number.Height;
+            var circle = new Rectangle(r.Left + (r.Width - diameter) / 2, number.Top, diameter, diameter);
             if (today)
             {
                 using (var b = new SolidBrush(_cAccent)) g.FillEllipse(b, circle);
                 DrawInkCentered(g, d.Day.ToString(), _fDay, circle, Color.White);
             }
             else
-                DrawLabel(g, d.Day.ToString(), _fDay, new Rectangle(r.Left, circle.Y, r.Width, diameter),
+                DrawLabel(g, d.Day.ToString(), _fDay, number,
                     other ? _cDim : _cText, TextFormatFlags.HorizontalCenter);
             if (other) return;
 

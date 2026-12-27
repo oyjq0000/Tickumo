@@ -22,9 +22,11 @@ namespace ChinaClock
             CalendarMonthRows(check);
             CalendarTodayBadgeRendering(check);
             SettingsHeaderRendering(check);
+            SettingsSmallScreen(check);
             SettingsFontPreviews(check);
             SecondTimezoneSetting(check);
             SettingsTextSpacing(check);
+            SettingsThemeSwitch(check);
             SettingsControlConsistency(check);
             SettingsPages(check);
             HolidayHeaderLayout(check);
@@ -33,6 +35,73 @@ namespace ChinaClock
             AgendaDefaults(check);
             WidgetCases(check);
             WidgetLayoutCases(check);
+            WidgetWeekNumbers(check);
+        }
+
+        private static void WidgetWeekNumbers(Action<string, bool, string> check)
+        {
+            var widgets = Settings.Widgets;
+            bool show = Settings.ShowWeekNumbers;
+            try
+            {
+                Settings.Widgets = new WidgetSettings();
+                var type = typeof(DesktopWidgetForm);
+                var slot = type.GetMethod("MonthSlot", PrivateInstance);
+                var numberBounds = type.GetMethod("MonthNumberBounds", PrivateInstance);
+                var hit = type.GetMethod("HitDay", PrivateInstance);
+                var first = new DateTime(2027, 1, 1); // 首行是上一年的第 53 周，第二行是第 1 周。
+                foreach (int size in new[] { 85, 115 })
+                using (var card = new DesktopWidgetForm(null, WidgetKind.Month))
+                {
+                    var style = Settings.Widgets.Styles[(int)WidgetKind.Month];
+                    style.Size = size;
+                    style.Font = 110;
+                    Settings.ShowWeekNumbers = false;
+                    card.Configure();
+                    Write(card, "_month", first);
+                    type.GetMethod("RefreshMonth", PrivateInstance).Invoke(card, null);
+                    Func<int, int, Rectangle> box = (col, row) => (Rectangle)slot.Invoke(card, new object[] { col, row });
+                    Func<Rectangle, DateTime> dateAt = r => (DateTime)hit.Invoke(card,
+                        new object[] { new Point(r.Left + r.Width / 2, r.Top + r.Height / 2) });
+                    Size original = card.Size;
+                    Rectangle monday = box(0, 1);
+                    Settings.ShowWeekNumbers = true;
+                    bool clicks = monday.Left == box(-1, 1).Left && box(-1, 1).Right == box(0, 1).Left;
+                    for (int day = 0; day < 31; day++)
+                    {
+                        int index = day + 4;
+                        Rectangle cell = box(index % 7, index / 7), heading = box(index % 7, -1);
+                        clicks &= cell.Left == heading.Left && cell.Right == heading.Right
+                            && dateAt(cell) == first.AddDays(day) && dateAt(box(-1, index / 7)) == DateTime.MinValue;
+                    }
+                    bool aligned = true;
+                    using (var image = new Bitmap(card.Width, card.Height))
+                    {
+                        card.DrawToBitmap(image, card.ClientRectangle);
+                        int bg = card.BackColor.ToArgb();
+                        Rectangle title = InkBounds(image, box(-1, -1), bg);
+                        int badgeWidth = (int)Math.Round(12 * Read<float>(card, "_scale"));
+                        for (int row = 0; row < 5; row++)
+                        {
+                            var number = InkBounds(image, box(-1, row), bg);
+                            var day = box(4, row); // 每行的周五都在当月，首行元旦有「休」角标。
+                            var bounds = (Rectangle)numberBounds.Invoke(card, new object[] { day });
+                            bounds.Width -= badgeWidth;
+                            bounds.Inflate(0, -2);
+                            var digits = InkBounds(image, bounds, bg);
+                            int tolerance = Math.Max(4, day.Width / 9);
+                            aligned &= !title.IsEmpty && !number.IsEmpty && !digits.IsEmpty
+                                && Math.Abs(number.Left + number.Right - title.Left - title.Right) <= tolerance
+                                && Math.Abs(number.Top + number.Bottom - digits.Top - digits.Bottom) <= tolerance;
+                        }
+                    }
+                    check("常驻月历周数与标题、公历数字对齐 " + size + "%", aligned, "");
+                    Settings.ShowWeekNumbers = false;
+                    check("常驻月历周数列不误选日期，关闭后恢复原网格 " + size + "%",
+                        clicks && card.Size == original && box(0, 1) == monday && dateAt(monday) == first.AddDays(3), "");
+                }
+            }
+            finally { Settings.ShowWeekNumbers = show; Settings.Widgets = widgets; }
         }
 
         private static void WidgetLayoutCases(Action<string, bool, string> check)
@@ -360,6 +429,24 @@ namespace ChinaClock
                 prompt.Contains(@"C:\App\ChinaClockMcpBridge.exe") && prompt.Contains("china-clock")
                 && !prompt.Contains("CHINA_CLOCK_DATA_DIR")
                 && portable.Contains("CHINA_CLOCK_DATA_DIR") && portable.Contains(@"D:\Data"), "");
+            using (var dialog = new McpPromptDialog(@"C:\App\ChinaClockMcpBridge.exe", @"D:\Data"))
+            {
+                var text = Read<TextBox>(dialog, "_prompt");
+                var status = Read<Label>(dialog, "_status");
+                check("MCP 弹窗先只读预览完整提示词", text.ReadOnly && text.Multiline
+                    && text.Text == portable && status.Text == "", "");
+                string copied = null;
+                dialog.CopyPrompt(value => copied = value);
+                check("MCP 一键复制与预览一致并在原弹窗显示结果",
+                    copied == portable && status.Text.Contains("已复制"), status.Text);
+                dialog.CopyPrompt(delegate { throw new System.Runtime.InteropServices.ExternalException(); });
+                check("剪贴板被占用时保留提示词并可手动复制",
+                    text.SelectedText == portable && status.Text.Contains("Ctrl+C"), status.Text);
+            }
+            check("假日设置只显示上次更新时间，兼容已有的更新年份记录",
+                SettingsForm.FetchStateText("2026-12-27 12:20（更新 2026、2027 年）") == "上次更新 2026-12-27 12:20"
+                && SettingsForm.FetchStateText("2026-12-27 12:20") == "上次更新 2026-12-27 12:20"
+                && SettingsForm.FetchStateText("") == "尚未更新", "");
             bool preview = BuildVersion.Label.EndsWith("-preview", StringComparison.Ordinal);
             check("同版本号的正式版不写成「发现新版本」",
                 SettingsForm.ReleaseNotice("v" + BuildVersion.Number) == (preview ? "正式版 v" + BuildVersion.Number + " 已发布" : "发现新版本 v" + BuildVersion.Number)
@@ -789,6 +876,9 @@ namespace ChinaClock
                             panel.SelectDate(month);
                             int rows = month.Month == 2 ? 4 : month.Month == 12 ? 5 : 6;
                             DateTime start = month.AddDays(-(((int)month.DayOfWeek + 6) % 7));
+                            if (Settings.ShowWeekNumbers)
+                                check("周标题与周数居中，周数与公历日期同行 " + month.ToString("yyyy-MM"),
+                                    WeekNumbersAligned(panel, start, rows), "");
                             for (int row = 0; row < rows; row++)
                                 for (int col = 0; col < 7; col++)
                                     foreach (int y in new[] { top + row * (viewport.Bottom - top) / rows,
@@ -813,6 +903,38 @@ namespace ChinaClock
                 Settings.CalendarFontSize = original;
                 Settings.ShowWeekNumbers = weekNumbers;
             }
+        }
+
+        // 直接检查绘制出的文字，覆盖个位数、两位数周数和不同高度的日期行。
+        private static bool WeekNumbersAligned(CalendarPanel panel, DateTime start, int rows)
+        {
+            Rectangle view = Read<Rectangle>(panel, "_viewport");
+            int left = view.Left + Read<int>(panel, "_pad"), week = Read<int>(panel, "_wkCol");
+            int heading = Read<int>(panel, "_monthLabelH"), width = Read<int>(panel, "_cellW");
+            int top = view.Top + heading * 2, background = panel.BackColor.ToArgb();
+            double tolerance = Math.Max(2, week / 12.0);
+            using (var frame = new Bitmap(panel.Width, panel.Height))
+            {
+                panel.DrawToBitmap(frame, panel.ClientRectangle);
+                var title = InkBounds(frame, new Rectangle(left, top - heading, week, heading), background);
+                double center = left + week / 2.0;
+                if (title.IsEmpty || Math.Abs((title.Left + title.Right) / 2.0 - center) > tolerance) return false;
+                for (int row = 0; row < rows; row++)
+                {
+                    int y = top + row * (view.Bottom - top) / rows;
+                    int height = top + (row + 1) * (view.Bottom - top) / rows - y;
+                    var number = InkBounds(frame, new Rectangle(left, y, week, height), background);
+                    // 只取日期格上半部中央的数字，避开选中底色、今天圆标与右侧休班角标。
+                    int col = 0;
+                    while (start.AddDays(row * 7 + col) == Read<DateTime>(panel, "_selected")
+                        || start.AddDays(row * 7 + col) == Read<DateTime>(panel, "_todayCache")) col++;
+                    int x = left + week + col * width + width / 4;
+                    var day = InkBounds(frame, new Rectangle(x, y, width / 2, height / 2 - week / 12), background);
+                    if (number.IsEmpty || day.IsEmpty || Math.Abs((number.Left + number.Right) / 2.0 - center) > tolerance
+                        || Math.Abs(number.Top + number.Bottom - day.Top - day.Bottom) > 2 * tolerance) return false;
+                }
+            }
+            return true;
         }
 
         private static void CalendarTodayBadgeRendering(Action<string, bool, string> check)
@@ -939,12 +1061,94 @@ namespace ChinaClock
             }
         }
 
+        private static void SettingsSmallScreen(Action<string, bool, string> check)
+        {
+            // 模拟小屏、副屏负坐标以及仅默认外边距放不下的工作区。
+            float scale;
+            using (var g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96f;
+            bool fits = true, reachable = true, readable = true;
+            string alignmentError = "";
+            foreach (Size size in new[] { new Size(640, 336), new Size(640, 400), new Size(735, 540), new Size(1366, 720) })
+            {
+                int w = (int)Math.Round(size.Width * scale), h = (int)Math.Round(size.Height * scale);
+                var area = new Rectangle(-w, -60, w, h);
+                for (int page = 0; page <= SettingsForm.AboutPage; page++)
+                using (var form = new SettingsForm(null, page, area))
+                {
+                    fits &= area.Contains(form.Bounds) && form.ClientRectangle.Contains(Read<Rectangle>(form, "_closeRect"));
+                    var content = Read<Panel>(form, "_content");
+                    foreach (Control control in content.Controls)
+                    {
+                        fits &= control.Left >= 0 && control.Right <= content.Width - SystemInformation.VerticalScrollBarWidth;
+                        // 组合行的子控件共用中心线。独立滚动的更新日志按段落从顶部排版。
+                        var group = control as Panel;
+                        if (group != null && !group.AutoScroll && alignmentError.Length == 0)
+                        {
+                            string issue = GroupAlignmentError(group);
+                            if (issue.Length > 0) alignmentError = page + " " + size + " " + issue;
+                        }
+                    }
+                    if (page == SettingsForm.AppearancePage)
+                    {
+                        var palette = Read<Button[]>(form, "_swatchBtns")[0].Parent;
+                        foreach (Control button in palette.Controls) fits &= palette.ClientRectangle.Contains(button.Bounds);
+                    }
+                    if (page == SettingsForm.DesktopPage)
+                    {
+                        var status = Read<Label>(form, "_keyStatus");
+                        readable &= TextRenderer.MeasureText("两个快捷键不能相同", status.Font).Width <= status.Width;
+                    }
+                    if (page != SettingsForm.AppearancePage) continue;
+                    var nav = Read<Panel>(form, "_nav");
+                    var footer = nav.Controls[0];
+                    var rect = form.GetType().GetMethod("NavRect", PrivateInstance);
+                    var hit = form.GetType().GetMethod("NavHit", PrivateInstance);
+                    int bottom = 0;
+                    for (int i = 0; i <= SettingsForm.AboutPage; i++)
+                    {
+                        var item = (Rectangle)rect.Invoke(form, new object[] { i });
+                        var center = new Point(item.Left + item.Width / 2, item.Top + item.Height / 2);
+                        reachable &= item.Top >= bottom && nav.ClientRectangle.Contains(item)
+                            && (int)hit.Invoke(form, new object[] { center }) == i;
+                        bottom = item.Bottom;
+                    }
+                    reachable &= bottom < footer.Top && nav.ClientRectangle.Contains(footer.Bounds);
+                }
+            }
+            check("小屏和负坐标工作区完整显示设置窗口和关闭按钮", fits, "");
+            check("设置导航缩短后六个入口仍可点击且不遮挡版本号", reachable, "");
+            check("窄屏完整显示桌面快捷键冲突提示", readable, "");
+            check("六个设置页的组合控件随窗口宽度变化仍垂直居中", alignmentError.Length == 0, alignmentError);
+        }
+
+        private static string GroupAlignmentError(Control group)
+        {
+            foreach (Control part in group.Controls)
+                if (Math.Abs(part.Top + part.Height / 2 - group.Height / 2) > 1
+                    || !group.ClientRectangle.Contains(part.Bounds))
+                    return part.GetType().Name + " " + part.Text + " " + part.Bounds + " in " + group.ClientSize;
+            return "";
+        }
+
+        private static bool CenteredLabel(Control field, string title)
+        {
+            foreach (Control c in field.Parent.Controls)
+                if (c is Label && c.Text == title)
+                    return Math.Abs(c.Top + c.Height / 2 - field.Top - field.Height / 2) <= 1;
+            return false;
+        }
+
         private static void SettingsFontPreviews(Action<string, bool, string> check)
         {
             using (var clock = new TaskbarTimeDialog(null))
             using (var calendar = new SettingsForm(null, SettingsForm.AppearancePage))
             {
                 ComboBox clockSize = Read<ComboBox>(clock, "_cboClockFontSize");
+                ComboBox template = Read<ComboBox>(clock, "_template");
+                check("任务栏时间的模板、字号和显示选项与标题对齐",
+                    template.Left == clockSize.Left && template.Right == clockSize.Right
+                    && CenteredLabel(template, "时钟模板") && CenteredLabel(clockSize, "字号")
+                    && CenteredLabel(Read<CheckBox>(clock, "_cbSeconds"), "显示"), "");
                 int savedClockSize = Settings.ClockFontSize;
                 bool savedSeconds = Settings.ShowSeconds, savedWeekday = Settings.ShowWeekday, savedDateLine = Settings.ShowDateLine;
                 string savedFormat = Settings.CustomTimeFormat;
@@ -963,6 +1167,9 @@ namespace ChinaClock
                     CheckBox weekday = Read<CheckBox>(clock, "_cbWeekday");
                     CheckBox dateLine = Read<CheckBox>(clock, "_cbDateLine");
                     TextBox format = Read<TextBox>(clock, "_tbFormat");
+                    TextBox dateFormat = Read<TextBox>(clock, "_tbDate");
+                    check("任务栏两行格式输入框用满圆角容器内宽",
+                        FillsTextBox(format) && FillsTextBox(dateFormat), "");
                     seconds.Checked = !savedSeconds;
                     weekday.Checked = !savedWeekday;
                     dateLine.Checked = !savedDateLine;
@@ -1079,20 +1286,83 @@ namespace ChinaClock
             using (var form = new CompanionDialog(null))
             {
                 Panel content = Base<Panel>(form, "Content");
-                Label description = null;
+                Label title = null;
                 Panel buttons = null;
                 foreach (Control control in content.Controls)
                 {
                     Label label = control as Label;
-                    if (label != null && label.Text == "替换人物图片与动作") description = label;
+                    if (label != null && label.Text == "自定义形象") title = label;
                     Panel panel = control as Panel;
                     if (panel == null || panel.Controls.Count != 2) continue;
                     if (panel.Controls[0] is RoundButton && panel.Controls[1] is RoundButton) buttons = panel;
                 }
-                check("设置行说明文字与按钮组保留固定间距",
-                    description != null && buttons != null && description.AutoEllipsis
-                    && description.Right + 8 <= buttons.Left, "");
+                check("单行设置名称与按钮组垂直居中，省去重复说明",
+                    title != null && buttons != null && title.Right + 8 <= buttons.Left && GroupAlignmentError(buttons) == ""
+                    && Math.Abs(title.Top + title.Height / 2 - buttons.Top - buttons.Height / 2) <= 1
+                    && !HasRow(content, "替换人物图片与动作"), "");
             }
+            using (var dav = new CalDavForm())
+            {
+                var address = Read<TextBox>(dav, "_endpoint").Parent;
+                check("CalDAV 的字段标题、输入框、操作按钮和下拉框对齐",
+                    address.Left == Read<RoundButton>(dav, "_test").Left
+                    && CenteredLabel(address, "服务器地址") && CenteredLabel(Read<TextBox>(dav, "_account").Parent, "账号")
+                    && CenteredLabel(Read<TextBox>(dav, "_password").Parent, "密码")
+                    && CenteredLabel(Read<ComboBox>(dav, "_subscription"), "只读订阅")
+                    && CenteredLabel(Read<ComboBox>(dav, "_writer"), "双向同步"), "");
+            }
+            using (var clock = new SettingsForm(null, SettingsForm.ClockPage))
+            {
+                Panel rows = Read<Panel>(clock, "_content");
+                var names = new List<string>();
+                foreach (Control control in rows.Controls)
+                    if (control is SettingsHelp && control.TabStop && !string.IsNullOrEmpty(control.AccessibleDescription))
+                        names.Add(control.AccessibleName);
+                check("时钟页只在主时区、本地时间和下一项日程提供可聚焦的帮助",
+                    names.Count == 3 && names.Contains("主时区说明") && names.Contains("显示本地时间说明")
+                    && names.Contains("下一项日程说明") && !HasRow(rows, "单击后的操作")
+                    && !string.IsNullOrEmpty(Read<Label>(clock, "_lblTaskbarTime").Text), "");
+            }
+        }
+
+        private static void SettingsThemeSwitch(Action<string, bool, string> check)
+        {
+            int saved = Settings.ThemeMode;
+            string savedAccent = Settings.Accent;
+            try
+            {
+                Settings.ThemeMode = 1;
+                using (var form = new SettingsForm(null, 0))
+                {
+                    var nav = Read<Panel>(form, "_nav");
+                    int fontCount = Read<List<Font>>(form, "_fonts").Count;
+                    bool matched = true;
+                    foreach (string radio in new[] { "_rbDark", "_rbLight" })
+                    {
+                        Read<RadioButton>(form, radio).Checked = true;
+                        var p = Read<PanelPalette>(form, "P");
+                        matched &= p.Dark == (radio == "_rbDark") && nav.BackColor == p.Back &&
+                            nav.Controls[0].ForeColor == p.Sub && Read<Panel>(form, "_content").BackColor == p.Back;
+                    }
+                    check("设置切换深浅色时导航、内容和版本文字同步换色", matched, "");
+                    check("切换主题复用设置窗口字体", Read<List<Font>>(form, "_fonts").Count == fontCount, "");
+                    Settings.Accent = "#0F8A8A";
+                    form.GetType().GetMethod("Retheme", PrivateInstance).Invoke(form, null);
+                    Read<RadioButton>(form, "_rbDark").Checked = true;
+                    check("还原配置后切换主题保留刚载入的强调色", Settings.Accent == "#0F8A8A", "");
+                    var keys = form.GetType().GetMethod("ProcessCmdKey", PrivateInstance);
+                    keys.Invoke(form, new object[] { new Message(), Keys.Control | Keys.Shift | Keys.Tab });
+                    bool last = Read<int>(form, "_page") == SettingsForm.AboutPage;
+                    keys.Invoke(form, new object[] { new Message(), Keys.Control | Keys.Tab });
+                    check("Ctrl+Tab 与 Ctrl+Shift+Tab 在设置首尾页循环切换",
+                        last && Read<int>(form, "_page") == SettingsForm.AppearancePage
+                        && Read<List<Font>>(form, "_fonts").Count == fontCount, "");
+                }
+                check("亮橙与浅色按钮使用黑字，深色按钮使用白字",
+                    PanelPalette.ContrastText(ColorTranslator.FromHtml(Settings.DefaultAccent)) == Color.Black
+                    && PanelPalette.ContrastText(Color.White) == Color.Black && PanelPalette.ContrastText(Color.Navy) == Color.White, "");
+            }
+            finally { Settings.ThemeMode = saved; Settings.Accent = savedAccent; Settings.Save(); }
         }
 
         private static void SettingsControlConsistency(Action<string, bool, string> check)
@@ -1106,6 +1376,21 @@ namespace ChinaClock
                 ComboBox advance = Read<ComboBox>(agendaPage, "_cboAdv");
                 check("鼠标动作和提醒提前的下拉框保持等宽",
                     left.Width == middle.Width && middle.Width == advance.Width, "");
+                Control group = left.Parent;
+                bool aligned = middle.Parent == group && left.Right < middle.Left && middle.Right == group.Width;
+                int captions = 0;
+                foreach (Control part in group.Controls)
+                {
+                    if (part is Label) captions++;
+                    aligned &= part.Top + part.Height / 2 == group.Height / 2;
+                }
+                check("点击时钟的左键、中键和下拉框共用同一条中心线",
+                    aligned && captions == 2 && group.Right == Read<ComboBox>(clockPage, "_cboMainTz").Right, "");
+                int available = left.Width - (int)Math.Round(32 * Read<float>(clockPage, "_s")) - 4;
+                bool fits = true;
+                foreach (string action in left.Items)
+                    fits &= TextRenderer.MeasureText(action, left.Font).Width <= available;
+                check("点击时钟的动作名称在收起的下拉框内完整可见", fits, "");
 
                 RoundNumericUpDown threshold = Read<NumericUpDown>(quota, "_numQuotaWarning") as RoundNumericUpDown;
                 RoundButton[] colors = Read<RoundButton[]>(quota, "_quotaColorButtons");
@@ -1113,6 +1398,9 @@ namespace ChinaClock
                 foreach (RoundButton button in colors)
                     if (button == null || !button.Primary) rounded = false;
                 check("订阅阈值输入框和三种状态配色按钮使用统一圆角控件", rounded, "");
+                check("额度配色和刷新按钮与标题对齐", GroupAlignmentError(colors[0].Parent) == ""
+                    && CenteredLabel(colors[0].Parent, "能量条配色")
+                    && CenteredLabel(Read<RoundButton>(quota, "_quotaRefreshButton"), "额度数据"), "");
 
                 // 提醒历史在「日程与提醒」页：只按用户的选择启用，并能关掉。
                 var history = Read<CheckBox>(agendaPage, "_cbReminderHistory");
@@ -1190,6 +1478,31 @@ namespace ChinaClock
                     }
                 }
 
+                using (var form = new SettingsForm(null, SettingsForm.AboutPage))
+                {
+                    var nav = Read<Panel>(form, "_nav");
+                    var rect = typeof(SettingsForm).GetMethod("NavRect", PrivateInstance);
+                    var click = typeof(Control).GetMethod("OnMouseClick", PrivateInstance);
+                    var keys = typeof(SettingsForm).GetMethod("ProcessCmdKey", PrivateInstance);
+                    // 侧栏第三项是桌面，已有 --settings:N 入口仍使用原页号。
+                    int[] pages = { 0, 1, 4, 2, 3, 5 };
+                    bool clicks = true, cycling = true;
+                    for (int row = 0; row < pages.Length; row++)
+                    {
+                        var r = (Rectangle)rect.Invoke(form, new object[] { row });
+                        var mouse = new MouseEventArgs(MouseButtons.Left, 1, r.Left + r.Width / 2, r.Top + r.Height / 2, 0);
+                        click.Invoke(nav, new object[] { mouse });
+                        clicks &= Read<int>(form, "_page") == pages[row]
+                            && HasRow(Read<Panel>(form, "_content"), items[pages[row]]);
+                        keys.Invoke(form, new object[] { new Message(), Keys.Control | Keys.Tab });
+                        cycling &= Read<int>(form, "_page") == pages[(row + 1) % pages.Length];
+                        keys.Invoke(form, new object[] { new Message(), Keys.Control | Keys.Shift | Keys.Tab });
+                        cycling &= Read<int>(form, "_page") == pages[row];
+                    }
+                    check("设置侧栏第三项为桌面，六处点击与原有直达页号一致", clicks, "");
+                    check("设置快捷键按侧栏顺序双向切换", cycling, "");
+                }
+
                 using (var form = new SettingsForm(null, SettingsForm.DesktopPage))
                 {
                     CheckBox[] show = Read<CheckBox[]>(form, "_widgetChecks");
@@ -1257,7 +1570,7 @@ namespace ChinaClock
                         && HasRow(agendaRows, "节假日配置") && HasRow(agendaRows, "假日数据") && !HasRow(agendaRows, "飞书同步")
                         && HasRow(syncRows, "日历订阅（ICS）") && HasRow(syncRows, "飞书同步") && HasRow(syncRows, "CalDAV · iCloud")
                         && HasRow(syncRows, "导出配置") && HasRow(syncRows, "导入配置") && HasRow(syncRows, "MCP 接入（本地 AI）")
-                        && RowCount(syncRows) == 6, "");
+                        && HasButton(syncRows, "预览提示词") && RowCount(syncRows) == 6, "");
                     check("关于页只留官网、重置和开机自启，其余入口去掉",
                         HasRow(aboutRows, "当前版本") && HasRow(aboutRows, "自动检查更新") && HasRow(aboutRows, "开机自启")
                         && HasRow(aboutRows, "官网") && HasRow(aboutRows, "重置") && !HasRow(aboutRows, "发布页")
@@ -1276,9 +1589,15 @@ namespace ChinaClock
                     bool anyWidgets = Settings.Widgets.Any;
                     bool idle = !button.Enabled && !clockPosition.Checked && !widgetPositions.Checked && !overlayPosition.Checked
                         && !everything.Checked && widgetPositions.Enabled == anyWidgets;
-                    clockPosition.Checked = true;
+                    Label title = null;
+                    foreach (Control c in clockPosition.Parent.Controls)
+                        if (c is Label && c.Text == "任务栏时钟位置") title = (Label)c;
+                    var click = typeof(Control).GetMethod("OnMouseClick", PrivateInstance);
+                    var left = new MouseEventArgs(MouseButtons.Left, 1, 4, 4, 0);
+                    click.Invoke(title, new object[] { left });
                     bool oneItem = button.Enabled;
                     everything.Checked = true;
+                    click.Invoke(title, new object[] { left });
                     bool allOn = button.Enabled && clockPosition.Checked && widgetPositions.Checked && overlayPosition.Checked
                         && !clockPosition.Enabled && !widgetPositions.Enabled && !overlayPosition.Enabled;
                     everything.Checked = false;
@@ -1339,6 +1658,94 @@ namespace ChinaClock
                     new object[] { null, new MouseEventArgs(MouseButtons.Left, 1, next.X + 2, next.Y + 2, 0) });
                 check("节假日点击下一月立即更新月份状态",
                     Read<DateTime>(form, "_viewMonth") == before.AddMonths(1), "");
+
+                var grid = Read<Panel>(form, "_cal");
+                var list = Read<Panel>(form, "_list");
+                var edit = Read<RoundButton>(form, "_edit");
+                var tip = Read<Label>(form, "_tip");
+                var cell = typeof(HolidayOverrideForm).GetMethod("CalCell", PrivateInstance);
+                var hit = typeof(HolidayOverrideForm).GetMethod("CellAt", PrivateInstance);
+                bool fits = true;
+                foreach (DateTime month in new[] { new DateTime(2027, 2, 1), new DateTime(2026, 12, 1), new DateTime(2026, 3, 1) })
+                {
+                    Write(form, "_viewMonth", month);
+                    int start = ((int)month.DayOfWeek + 6) % 7, days = DateTime.DaysInMonth(month.Year, month.Month);
+                    for (int i = start; i < start + days; i++)
+                    {
+                        var r = (Rectangle)cell.Invoke(form, new object[] { i });
+                        var center = new Point(r.Left + r.Width / 2, r.Top + r.Height / 2);
+                        fits &= grid.ClientRectangle.Contains(r) && (int)hit.Invoke(form, new object[] { center }) == i;
+                        if (i == start + days - 1) fits &= grid.Height - r.Bottom < r.Height / 2;
+                    }
+                    if (start > 0)
+                    {
+                        var blank = (Rectangle)cell.Invoke(form, new object[] { 0 });
+                        fits &= (int)hit.Invoke(form, new object[] { blank.Location }) == -1;
+                    }
+                }
+                check("四至六周的月份都铺满月历，绘制与点击范围一致，空格不可点", fits, "");
+
+                // 只切换内存快照，不写入用户的节假日文件。
+                Action<string> show = delegate(string text)
+                {
+                    var snapshot = new HolidayOverrides.Snapshot(System.Text.Encoding.UTF8.GetBytes(text));
+                    typeof(HolidayOverrideForm).GetMethod("ShowSnapshot", PrivateInstance).Invoke(form, new object[] { snapshot });
+                    typeof(HolidayOverrideForm).GetMethod("RebuildList", PrivateInstance).Invoke(form, null);
+                };
+                show("");
+                int compact = form.Height;
+                check("没有休班标记时收起汇总，提示与文本编辑按钮共用底栏",
+                    list.Height == 0 && edit.Right == grid.Right && tip.Top == edit.Top && tip.Bottom == edit.Bottom
+                    && tip.Right < edit.Left && edit.Top > grid.Bottom && edit.Top - grid.Bottom < edit.Height, "");
+                string one = "休 2026-12-07\n休 2026-12-08 2026-12-09\n";
+                show(one);
+                int unit = list.Height;
+                show(one + "班 2026-12-10\n休 2026-12-13\n班 2026-12-28\n");
+                check("相邻同类标记合并，四段休班只显示三行并保留滚动范围",
+                    unit > 0 && Math.Abs(list.Height - 3 * unit) <= 2
+                    && list.AutoScrollMinSize.Height > list.Height && list.Top > grid.Bottom && list.Bottom < edit.Top, "");
+                show("");
+                check("清空休班恢复紧凑高度并移除滚动区域",
+                    form.Height == compact && list.AutoScrollMinSize.IsEmpty && list.Height == 0, "");
+
+                bool oldWeeks = Settings.ShowWeekNumbers;
+                try
+                {
+                    Write(form, "_viewMonth", new DateTime(2027, 1, 1));
+                    var weekCell = typeof(HolidayOverrideForm).GetMethod("WeekCell", PrivateInstance);
+                    Func<int, Rectangle> dayAt = i => (Rectangle)cell.Invoke(form, new object[] { i });
+                    Func<int, Rectangle> weekAt = row => (Rectangle)weekCell.Invoke(form, new object[] { row });
+                    Func<Rectangle, int> clickAt = r => (int)hit.Invoke(form,
+                        new object[] { new Point(r.Left + r.Width / 2, r.Top + r.Height / 2) });
+                    Settings.ShowWeekNumbers = false;
+                    Rectangle original = dayAt(7);
+                    Settings.ShowWeekNumbers = true;
+                    bool aligned = true, clicks = true;
+                    using (var image = new Bitmap(grid.Width, grid.Height))
+                    {
+                        grid.DrawToBitmap(image, grid.ClientRectangle);
+                        int bg = grid.BackColor.ToArgb();
+                        Rectangle first = weekAt(0);
+                        var weekTitle = InkBounds(image, new Rectangle(first.Left, 0, first.Width, first.Top), bg);
+                        for (int row = 0; row < 5; row++)
+                        {
+                            int friday = row * 7 + 4; // 跨年首行至末行的周五均在一月内。
+                            Rectangle week = weekAt(row), day = dayAt(friday);
+                            var number = InkBounds(image, week, bg);
+                            var digits = InkBounds(image, day, bg);
+                            int tolerance = Math.Max(4, week.Width / 6);
+                            aligned &= !weekTitle.IsEmpty && !number.IsEmpty && !digits.IsEmpty
+                                && Math.Abs(number.Left + number.Right - weekTitle.Left - weekTitle.Right) <= tolerance
+                                && Math.Abs(number.Top + number.Bottom - digits.Top - digits.Bottom) <= tolerance;
+                            clicks &= week.Right <= dayAt(row * 7).Left && clickAt(week) == -1 && clickAt(day) == friday;
+                        }
+                    }
+                    check("节假日周数与列标题、公历日期对齐", aligned, "");
+                    Settings.ShowWeekNumbers = false;
+                    check("节假日周数列不误标日期，关闭后恢复原网格",
+                        clicks && weekAt(0).Width == 0 && dayAt(7) == original && clickAt(original) == 7, "");
+                }
+                finally { Settings.ShowWeekNumbers = oldWeeks; }
             }
         }
 
@@ -1405,6 +1812,11 @@ namespace ChinaClock
                 clipped.Right == small.Right - 4 && clipped.Bottom == small.Bottom - 4 && small.Contains(clipped), clipped.ToString());
         }
 
+        private static bool FillsTextBox(TextBox text)
+        {
+            return text.Left > 0 && text.Parent.ClientSize.Width == text.Width + 2 * text.Left;
+        }
+
         private static void AgendaDefaults(Action<string, bool, string> check)
         {
             DateTime utc = Utc(2026, 12, 10, 3, 20);
@@ -1418,6 +1830,24 @@ namespace ChinaClock
                 check("B07 美西仍为 12 月 9 日时，北京主时区新建日程使用 12 月 10 日",
                     pacific.Day == 9 && first == new DateTime(2026, 12, 10)
                     && second == new DateTime(2026, 12, 11) && time.TimeOfDay == new TimeSpan(11, 20, 0), "");
+                var kind = Read<ComboBox>(form, "_cboKind");
+                var dates = Read<Panel>(form, "_dyn");
+                var start = Read<DateTimePicker>(form, "_d1");
+                var end = Read<DateTimePicker>(form, "_d2");
+                var lead = Read<ComboBox>(form, "_lead");
+                bool aligned = kind.Left == dates.Left && kind.Right == dates.Right
+                    && kind.Left == lead.Left && kind.Right == lead.Right
+                    && kind.Left == Read<NumericUpDown>(form, "_nudAdv").Left
+                    && kind.Left == Read<CheckBox>(form, "_cbTime").Left
+                    && kind.Right == Read<DateTimePicker>(form, "_dTime").Right;
+                for (int i = 0; i < kind.Items.Count; i++)
+                {
+                    kind.SelectedIndex = i;
+                    Control left = i == 2 || i == 3 ? (Control)Read<NumericUpDown>(form, i == 2 ? "_nudSM" : "_nudLM") : start;
+                    Control right = i == 2 || i == 3 ? (Control)Read<NumericUpDown>(form, i == 2 ? "_nudSD" : "_nudLD") : i == 1 ? end : start;
+                    aligned &= left.Left == 0 && right.Right == dates.Width && (left == right || left.Right < right.Left);
+                }
+                check("各类日程的起止日期、月日与时间都对齐输入栏", aligned, "");
             }
 
             using (var form = new AgendaEditForm(AgendaStore.ParseLine("2027-01-10|例会"), china))
@@ -1428,6 +1858,25 @@ namespace ChinaClock
                 Read<CheckBox>(form, "_cbTime").Checked = true;
                 check("编辑窗口预览提示全天标题冲突，明确设置时间后保留完整标题",
                     warned && preview.Text.Contains("2027-01-10|11:20 10:00 发布版本"), preview.Text);
+                var input = Read<TextBox>(form, "_tbText");
+                check("日程标题占满输入框，长预览支持省略且保留 & 字符",
+                    FillsTextBox(input) && preview.AutoEllipsis && !preview.UseMnemonic, "");
+                var thread = System.Threading.Thread.CurrentThread;
+                var saved = thread.CurrentCulture;
+                try
+                {
+                    var custom = (System.Globalization.CultureInfo)saved.Clone();
+                    custom.DateTimeFormat.TimeSeparator = ".";
+                    thread.CurrentCulture = custom;
+                    input.Text = "R&D 例会";
+                    check("非冒号时间分隔符下定时日程可按标准格式保存",
+                        preview.Text.Contains("2027-01-10|11:20 R&D 例会"), preview.Text);
+                    form.GetType().GetMethod("ProcessCmdKey", PrivateInstance).Invoke(form,
+                        new object[] { new Message(), Keys.Control | Keys.Enter });
+                    check("Ctrl+Enter 保存日程与预览一致", form.DialogResult == DialogResult.OK
+                        && form.Result != null && form.Result.Time == "11:20" && form.Result.Text == input.Text, "");
+                }
+                finally { thread.CurrentCulture = saved; }
             }
         }
 

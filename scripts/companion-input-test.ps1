@@ -21,6 +21,19 @@ public static class CompanionInputNative {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr handle, out RECT rect);
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr handle, uint message, IntPtr wParam, IntPtr lParam);
+  public static bool CalendarVisible(int processId, IntPtr overlay) {
+    bool found = false;
+    EnumWindows(delegate(IntPtr handle, IntPtr parameter) {
+      uint id;
+      GetWindowThreadProcessId(handle, out id);
+      RECT r;
+      if (id == (uint)processId && handle != overlay && IsWindowVisible(handle) &&
+          GetWindowRect(handle, out r) && r.Right - r.Left >= 300 && r.Bottom - r.Top >= 350)
+        found = true;
+      return !found;
+    }, IntPtr.Zero);
+    return found;
+  }
   public static IntPtr FindOverlay(int processId, string title) {
     IntPtr found = IntPtr.Zero;
     EnumWindows(delegate(IntPtr handle, IntPtr parameter) {
@@ -44,6 +57,7 @@ $data = Join-Path $repo 'artifacts\companion-input-data'
 $out = Join-Path $repo 'artifacts\windows'
 $oldData = $env:CHINA_CLOCK_DATA_DIR
 $proc = $null
+$initialCursor = [System.Windows.Forms.Cursor]::Position
 $overlay = [IntPtr]::Zero
 $focusForm = $null
 function Save-Frame([string]$Action, [System.Drawing.Color]$Color) {
@@ -141,12 +155,14 @@ try {
   $before = Get-Bounds $overlay
   $width = $before.Right - $before.Left
   $height = $before.Bottom - $before.Top
-  $x = [int]($before.Left + 70)
+  # In the combined demo the avatar is centered at 70 DIP in a 230 DIP tall window.
+  $avatarX = [int][Math]::Round(70 * $height / 230)
+  $x = [int]($before.Left + $avatarX)
   $y = [int]($before.Top + $height * 0.58)
   Mouse-Move $x $y
   Mouse-Down
-  Mouse-Move ($x + 20) ($y + 8)
-  Mouse-Move ($x + 90) ($y + 35)
+  Mouse-Move ($x - 20) ($y - 8)
+  Mouse-Move ($x - 90) ($y - 35)
   Start-Sleep -Milliseconds 500
   $during = Get-Bounds $overlay
   $dragMoved = [Math]::Abs($during.Left - $before.Left) -ge 60
@@ -155,7 +171,7 @@ try {
   for ($attempt = 0; $attempt -lt 10; $attempt++) {
     Capture-Overlay $overlay 'companion-input-drag.png' -KeepCapture
     $dragShot = [System.Drawing.Bitmap]::FromFile((Join-Path $out 'companion-input-drag.png'))
-    try { $dragPixel = $dragShot.GetPixel(70, [int]($dragShot.Height / 2)) }
+    try { $dragPixel = $dragShot.GetPixel($avatarX, [int]($dragShot.Height / 2)) }
     finally { $dragShot.Dispose() }
     if ([Math]::Abs($dragPixel.R - 255) -le 15 -and [Math]::Abs($dragPixel.G - 165) -le 15 -and $dragPixel.B -le 15) { break }
     Start-Sleep -Milliseconds 100
@@ -170,20 +186,17 @@ try {
   $releasedHeight = $released.Bottom - $released.Top
   Mouse-Move ([int]($released.Left - 30)) ([int]($released.Top - 30))
   Start-Sleep -Milliseconds 700
-  Mouse-Move ([int]($released.Left + 70)) ([int]($released.Top + $releasedHeight * 0.25))
+  Mouse-Move ([int]($released.Left + $avatarX)) ([int]($released.Top + $releasedHeight * 0.25))
   Mouse-Down
   Start-Sleep -Milliseconds 80
   Mouse-Up
-  # Cancel the combined-layout expand timer without starting another avatar action.
-  Mouse-Move ([int]($released.Right - 5)) ([int]($released.Top + 5))
-  Mouse-Down
-  Mouse-Up
-  Start-Sleep -Milliseconds 100
+  # A second press cancels the pending single click. Let the system double-click window expire.
+  Start-Sleep -Milliseconds ([System.Windows.Forms.SystemInformation]::DoubleClickTime + 60)
   $pixel = $null
   for ($attempt = 0; $attempt -lt 10; $attempt++) {
     Capture-Overlay $overlay 'companion-input-pet.png' -KeepCapture
     $petShot = [System.Drawing.Bitmap]::FromFile((Join-Path $out 'companion-input-pet.png'))
-    try { $pixel = $petShot.GetPixel(70, [int]($petShot.Height / 2)) }
+    try { $pixel = $petShot.GetPixel($avatarX, [int]($petShot.Height / 2)) }
     finally { $petShot.Dispose() }
     if ([Math]::Abs($pixel.R - 147) -le 15 -and [Math]::Abs($pixel.G - 112) -le 15 -and [Math]::Abs($pixel.B - 219) -le 15) { break }
     Start-Sleep -Milliseconds 100
@@ -193,17 +206,21 @@ try {
   }
   $calendarBounds = Get-Bounds $overlay
   for ($click = 0; $click -lt 2; $click++) {
-    Mouse-Move ([int]($calendarBounds.Left + 70)) ([int]($calendarBounds.Top + 80))
+    Mouse-Move ([int]($calendarBounds.Left + $avatarX)) ([int]($calendarBounds.Top + $releasedHeight * 0.35))
     Mouse-Down
     Mouse-Up
   }
-  Start-Sleep -Milliseconds 1600
+  for ($i = 0; $i -lt 40 -and ![CompanionInputNative]::CalendarVisible($proc.Id, $overlay); $i++) {
+    Start-Sleep -Milliseconds 100
+  }
+  if (![CompanionInputNative]::CalendarVisible($proc.Id, $overlay)) { throw 'Double click did not open the calendar' }
   Capture-Overlay $overlay 'companion-calendar.png'
   if ($proc.HasExited) { throw 'Companion exited after calendar double click' }
   if (-not $dragMoved) { throw 'Overlay did not move during drag' }
-  Write-Output 'PASS: window mouse messages moved/released the overlay and rendered both temporary drag and pet frames.'
+  Write-Output 'PASS: drag, release, pet frame and double-click to open the calendar.'
 } finally {
   try { Mouse-Up } catch { }
+  [System.Windows.Forms.Cursor]::Position = $initialCursor
   if ($null -ne $focusForm) { try { $focusForm.Close(); $focusForm.Dispose() } catch { } }
   if ($null -ne $proc) {
     try { if (-not $proc.HasExited) { $proc.Kill() }; $proc.WaitForExit(3000) | Out-Null } catch { }

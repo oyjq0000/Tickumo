@@ -11,7 +11,7 @@ namespace ChinaClock
         private readonly ClockForm _clock;
         private ComboBox _cboCompanionActivity;
 
-        internal CompanionDialog(ClockForm clock) : base("桌面伙伴", 460, 196)
+        internal CompanionDialog(ClockForm clock) : base("桌面伙伴", 460, 190)
         {
             _clock = clock;
             Build();
@@ -25,15 +25,11 @@ namespace ChinaClock
                 _cboCompanionActivity = NewCombo(Scale(160), Settings.CompanionActivity,
                     new[] { "安静 · 2 分钟", "标准 · 45 秒", "活泼 · 30 秒" });
                 _cboCompanionActivity.AccessibleName = "伙伴活跃度";
-                AddRow("活跃度", "控制待机时自动做小动作的间隔", _cboCompanionActivity, false);
+                _sheet.AddRow("活跃度", _cboCompanionActivity, "控制伙伴待机时自动做小动作的间隔。");
 
-                var buttons = new Panel { Size = new Size(Scale(218), Scale(36)), BackColor = P.Back };
                 RoundButton open = NewButton("打开目录", Scale(104), false);
                 RoundButton reload = NewButton("重新加载", Scale(104), false);
-                reload.Location = new Point(open.Width + Scale(10), 0);
-                buttons.Controls.Add(open);
-                buttons.Controls.Add(reload);
-                AddRow("自定义形象", "替换人物图片与动作", buttons, false);
+                _sheet.AddRow("自定义形象", _sheet.ButtonPair(open, reload, 10));
                 open.Click += delegate
                 {
                     try { Process.Start("explorer.exe", "\"" + CompanionArt.EnsureExternalDirectory() + "\""); }

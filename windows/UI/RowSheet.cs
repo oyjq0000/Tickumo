@@ -6,22 +6,25 @@ namespace ChinaClock
 {
     // ============================ 行式设置面板 ============================
 
-    // 设置窗右侧内容区和设置弹窗共用的一套行布局：左侧标题加灰色说明、右侧控件、
+    // 设置窗右侧内容区和设置弹窗共用的一套行布局：左侧标题和可选帮助、右侧控件、
     // 底部 1px 分隔线（Win11 设置 / ElevenClock 的行式样）。行高、边距和控件工厂只在
     // 这里定义，弹窗和设置页才不会各自漂移。坐标按 96dpi 设计，经宿主的 Scale() 按 DPI 缩放。
     internal sealed class RowSheet
     {
         internal readonly Panel Content;
+        private readonly int _width;
         internal int RowY;                  // 行游标：下一行的顶部
+        internal int StatusIndent;          // 多行状态并列时共用的起始位置
         private readonly PanelPalette _p;
         private readonly Func<int, int> _scale;
         private readonly Action _apply;     // 控件改动后的即时保存；构建期由宿主自己拦下
         private readonly Font _fPage, _fTitle, _fDesc, _fCtl;
 
         internal RowSheet(Panel content, PanelPalette palette, Func<int, int> scale,
-            Font page, Font title, Font desc, Font ctl, Action apply)
+            Font page, Font title, Font desc, Font ctl, Action apply, int layoutWidth = 0)
         {
             Content = content;
+            _width = Math.Max(content.Width, layoutWidth);
             _p = palette;
             _scale = scale;
             _apply = apply;
@@ -56,91 +59,87 @@ namespace ChinaClock
             RowY += Scale(16) + Scale(36);
         }
 
-        // 一行：左侧标题(+灰色说明)，右侧控件，底部 1px 分隔线。
-        // 返回说明 Label（无说明时返回 null）——「立即更新」行的动态状态文本用。
-        // 带说明的行高 56：设置窗一屏正好放下七行，不用滚动。
-        internal Label AddRow(string title, string desc, Control right, bool danger)
+        // 设置名称和帮助按钮共用一条中心线，问号有独立的点击区域。
+        private Label AddTitle(string title, int center, int available, string help, bool danger, out int end)
         {
-            int padL = Scale(28), padR = Scale(24);
-            int rowH = desc != null ? Scale(56) : Scale(44);
-            int rightWidth = right == null ? 0 : right is CheckBox ? right.GetPreferredSize(Size.Empty).Width : right.Width;
-            int textWidth = Math.Max(Scale(60), Content.Width - padL - padR - rightWidth - (right == null ? 0 : Scale(16)));
-
-            Label t = new Label();
-            t.Text = title;
-            t.Font = _fTitle;
-            t.ForeColor = danger ? _p.Red : _p.Text;
-            t.BackColor = _p.Back;
-            t.AutoSize = false;
-            t.AutoEllipsis = true;
-            t.Size = new Size(textWidth, Scale(20));
-            t.Location = new Point(padL, RowY + (desc != null ? Scale(9) : Scale(13)));
-            Content.Controls.Add(t);
-
-            Label descLabel = null;
-            if (desc != null)
+            int pad = Scale(28), height = Scale(24);
+            var label = new Label {
+                Text = title, Font = _fTitle, ForeColor = danger ? _p.Red : _p.Text, BackColor = _p.Back,
+                AutoEllipsis = true, UseMnemonic = false, TextAlign = ContentAlignment.MiddleLeft,
+                Location = new Point(pad, center - height / 2)
+            };
+            int limit = available - (help == null ? 0 : height);
+            label.Size = new Size(Math.Min(label.PreferredWidth + Scale(2), Math.Max(1, limit)), height);
+            Content.Controls.Add(label);
+            end = label.Right;
+            if (help != null)
             {
-                descLabel = new Label();
-                descLabel.Text = desc;
-                descLabel.Font = _fDesc;
-                descLabel.ForeColor = _p.Sub;
-                descLabel.BackColor = _p.Back;
-                descLabel.AutoSize = false;
-                descLabel.AutoEllipsis = true;
-                descLabel.Size = new Size(textWidth, Scale(18));
-                descLabel.Location = new Point(padL, RowY + Scale(31));
-                Content.Controls.Add(descLabel);
+                var button = new SettingsHelp(title, help, _fCtl, _p, Scale) { Location = new Point(end, label.Top) };
+                Content.Controls.Add(button);
+                end = button.Right;
             }
-
-            if (right != null)
-            {
-                right.Font = _fCtl;
-                right.BackColor = _p.Back;
-                right.ForeColor = _p.Text;
-                right.Location = new Point(Content.Width - padR - rightWidth, RowY + (rowH - right.Height) / 2);
-                Content.Controls.Add(right);
-                right.BringToFront(); // WinForms 后加的 z 序在底：说明 Label 若过长延伸到按钮 x 区会盖住按钮（MCP 行实测），右侧控件一律提到最上层
-            }
-
-            AddSeparator(padL, padR, RowY + rowH);
-            RowY += rowH;
-            return descLabel;
+            return label;
         }
 
-        // 全宽输入行：标题+说明在上，控件整行铺在下（Win11 文本输入行式样，避免长说明与右对齐控件相撞）
-        internal void AddRowFull(string title, string desc, Control right)
+        // 简单选项只放一行。需要持续可见的配置、风险和异常使用独立的状态栏位。
+        internal Label AddRow(string title, Control right, string help = null, string status = null, bool danger = false)
         {
-            int padL = Scale(28), padR = Scale(24);
-            int controlTop = Scale(desc == null ? 34 : 50);
-            int rowH = Math.Max(Scale(88), controlTop + right.Height + Scale(8));
-
-            Label t = new Label();
-            t.Text = title;
-            t.Font = _fTitle;
-            t.ForeColor = _p.Text;
-            t.BackColor = _p.Back;
-            t.AutoSize = true;
-            t.Location = new Point(padL, RowY + Scale(9));
-            Content.Controls.Add(t);
-
-            if (desc != null)
+            int padL = Scale(28), padR = Scale(24), rowH = Scale(52);
+            int center = RowY + rowH / 2;
+            if (string.IsNullOrEmpty(right.AccessibleName))
             {
-                Label d = new Label();
-                d.Text = desc;
-                d.Font = _fDesc;
-                d.ForeColor = _p.Sub;
-                d.BackColor = _p.Back;
-                d.AutoSize = true;
-                d.Location = new Point(padL, RowY + Scale(31));
-                Content.Controls.Add(d);
+                if (right is CheckBox || right is ComboBox) right.AccessibleName = title;
+                else if (right is RoundButton) right.AccessibleName = title + " " + right.Text;
+            }
+            if (help != null && string.IsNullOrEmpty(right.AccessibleDescription)) right.AccessibleDescription = help;
+            right.Font = _fCtl;
+            right.BackColor = _p.Back;
+            right.ForeColor = _p.Text;
+            Size size = right is CheckBox ? right.GetPreferredSize(Size.Empty) : right.Size;
+            right.Location = new Point(_width - padR - size.Width, center - size.Height / 2);
+            int textRight = right.Left - Scale(12), end;
+            Label label = AddTitle(title, center, textRight - padL, help, danger, out end);
+            // 点击无文字复选框对应的标题也能切换，不包含帮助按钮。
+            var check = right as CheckBox;
+            if (check != null && check.Text.Length == 0)
+            {
+                label.Cursor = check.Enabled ? Cursors.Hand : Cursors.Default;
+                check.EnabledChanged += delegate { label.Cursor = check.Enabled ? Cursors.Hand : Cursors.Default; };
+                label.MouseClick += delegate(object sender, MouseEventArgs e)
+                {
+                    if (e.Button != MouseButtons.Left || !check.Enabled) return;
+                    check.Focus();
+                    check.Checked = !check.Checked;
+                };
             }
 
-            right.Location = new Point(padL, RowY + controlTop);
-            right.Width = Content.Width - padL - padR;
+            Label info = null;
+            if (status != null)
+            {
+                int left = Math.Max(end + Scale(8), padL + StatusIndent);
+                info = new Label {
+                    Text = status, Font = _fDesc, ForeColor = _p.Sub, BackColor = _p.Back, UseMnemonic = false,
+                    AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft,
+                    Bounds = new Rectangle(left, center - Scale(19), Math.Max(1, textRight - left), Scale(38))
+                };
+                Content.Controls.Add(info);
+            }
             Content.Controls.Add(right);
-
             AddSeparator(padL, padR, RowY + rowH);
             RowY += rowH;
+            return info;
+        }
+
+        // 滑块和订阅列表独占下一行。
+        internal void AddRowFull(string title, Control right, string help = null)
+        {
+            int padL = Scale(28), padR = Scale(24), width = _width - padL - padR, end;
+            AddTitle(title, RowY + Scale(20), width, help, false, out end);
+            right.Location = new Point(padL, RowY + Scale(36));
+            right.Width = width;
+            Content.Controls.Add(right);
+            RowY += Scale(36) + right.Height + Scale(10);
+            AddSeparator(padL, padR, RowY);
         }
 
         private void AddSeparator(int padL, int padR, int y)
@@ -148,7 +147,7 @@ namespace ChinaClock
             Label sep = new Label();
             sep.BackColor = _p.Border;
             sep.Location = new Point(padL, y);
-            sep.Size = new Size(Content.Width - padL - padR, 1);
+            sep.Size = new Size(_width - padL - padR, 1);
             Content.Controls.Add(sep);
         }
 
@@ -180,6 +179,8 @@ namespace ChinaClock
         {
             ComboBox c = new RoundComboBox
             {
+                // 排版前固定最终字体，避免放入组合行后继承父控件字体导致下拉框变高。
+                Font = _fCtl,
                 FillColor = _p.BtnBg,
                 BorderColor = _p.Border,
                 TextColor = _p.Text,
@@ -202,13 +203,14 @@ namespace ChinaClock
             rb.ForeColor = _p.Text;
             rb.BackColor = _p.Back;
             rb.Font = _fCtl;
-            rb.CheckedChanged += delegate { _apply(); };
+            rb.CheckedChanged += delegate { if (rb.Checked) _apply(); };
             return rb;
         }
 
         internal RoundButton NewButton(string text, int w, bool primary)
         {
             RoundButton b = new RoundButton();
+            b.TabStop = true;
             b.Text = text;
             b.Size = new Size(w, Scale(30));
             b.Font = _fCtl;
@@ -219,11 +221,19 @@ namespace ChinaClock
             return b;
         }
 
+        internal Panel ButtonPair(RoundButton first, RoundButton second, int gap)
+        {
+            var group = new Panel { Height = Math.Max(first.Height, second.Height), BackColor = _p.Back };
+            group.Controls.AddRange(new Control[] { first, second });
+            group.Width = PlaceIn(group, second, PlaceIn(group, first, 0) + Scale(gap));
+            return group;
+        }
+
         // 排在一行右侧的几个控件：从左到右靠左排，垂直居中，返回右边界。
         internal int PlaceIn(Control row, Control control, int left)
         {
             Size size = control.AutoSize ? control.GetPreferredSize(Size.Empty) : control.Size;
-            control.Bounds = new Rectangle(left, Math.Max(0, (row.Height - size.Height) / 2), size.Width, size.Height);
+            control.Bounds = new Rectangle(left, Math.Max(0, row.Height / 2 - size.Height / 2), size.Width, size.Height);
             return left + size.Width;
         }
 

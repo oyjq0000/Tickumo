@@ -40,7 +40,14 @@ namespace ChinaClock
             if (m.Msg == WmLButtonDown && CanOpen) { Focus(); OpenList(); return; }
             if ((m.Msg == WmKeyDown || m.Msg == WmSysKeyDown) && CanOpen && OpensList(m.WParam.ToInt32(), AltHeld(m)))
             { Focus(); OpenList(); return; }
-            if (m.Msg == WmMouseWheel && _popup != null) { _popup.ScrollBy(WheelDelta(m) > 0 ? -3 : 3); return; }
+            if (m.Msg == WmMouseWheel)
+            {
+                if (_popup != null) _popup.ScrollBy(WheelDelta(m) > 0 ? -3 : 3);
+                // 收起时让外层页面处理滚轮，避免路过下拉框就改写即时保存的设置。
+                else if (Parent != null && Parent.IsHandleCreated)
+                    m.Result = SendMessage(Parent.Handle, m.Msg, m.WParam, m.LParam);
+                return;
+            }
             // 程序或辅助功能设置 DroppedDown：展开请求不交给系统，原生列表从头到尾不出现；
             // 关闭请求照常处理，并顺带收起自绘列表。
             if (m.Msg == CbShowDropDown)

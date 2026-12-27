@@ -49,12 +49,6 @@ namespace ChinaClock
             return (item.Continuation ? "跨天 · " : item.Time == null ? "" : item.Time + " ") + item.Text;
         }
 
-        internal static int NextIndex(List<AgendaItem> rows, DateTime now)
-        {
-            int minute = now.Hour * 60 + now.Minute;
-            return rows.FindIndex(i => i.Date == now.Date && Minute(i) >= minute);
-        }
-
         internal static string NextTip(DateTime now, DateTime utc, int mode)
         {
             if (mode == 0) return "";
@@ -64,18 +58,23 @@ namespace ChinaClock
 
         internal sealed class NextEvent
         {
-            internal string Time, Title;
+            internal AgendaItem Item;
+            internal string Time;
+            internal string Title { get { return Item.Text; } }
             internal int Count;
             internal long Minutes;
 
-            internal string Remaining
+            internal string Remaining { get { return FormatRemaining(false); } }
+            internal string CompactRemaining { get { return FormatRemaining(true); } }
+
+            private string FormatRemaining(bool compact)
             {
-                get
-                {
-                    if (Minutes == 0) return "现在开始";
-                    return (Minutes >= 60 ? Minutes / 60 + " 小时" : "") + (Minutes > 60 && Minutes % 60 != 0 ? " " : "")
-                        + (Minutes % 60 == 0 ? "" : Minutes % 60 + " 分钟") + "后";
-                }
+                if (Minutes == 0) return "现在开始";
+                string space = compact ? "" : " ";
+                if (Minutes < 60) return Minutes + space + "分钟后";
+                string hours = Minutes / 60 + space + "小时";
+                if (Minutes % 60 == 0) return hours + "后";
+                return hours + space + Minutes % 60 + (compact ? "分后" : " 分钟后");
             }
         }
 
@@ -91,7 +90,7 @@ namespace ChinaClock
             DateTime today = TimeZoneInfo.ConvertTimeFromUtc(utc, zone).Date;
             long minute = utc.Ticks / TimeSpan.TicksPerMinute, next = long.MaxValue;
             int count = 0;
-            string title = "";
+            AgendaItem first = null;
             foreach (var item in rows)
             {
                 if (item.Date.Date != today || item.Time == null || item.Continuation) continue;
@@ -104,13 +103,13 @@ namespace ChinaClock
                 {
                     next = candidate;
                     count = 0;
-                    title = item.Text;
+                    first = item;
                 }
                 count++;
             }
             if (count == 0) return null;
             DateTime wall = TimeZoneInfo.ConvertTimeFromUtc(new DateTime(next * TimeSpan.TicksPerMinute, DateTimeKind.Utc), zone);
-            return new NextEvent { Time = wall.ToString("HH:mm", CultureInfo.InvariantCulture), Count = count, Title = title, Minutes = next - minute };
+            return new NextEvent { Time = wall.ToString("HH:mm", CultureInfo.InvariantCulture), Count = count, Item = first, Minutes = next - minute };
         }
 
         internal static string FormatTip(IEnumerable<AgendaItem> rows, DateTime utc, TimeZoneInfo zone, int mode)

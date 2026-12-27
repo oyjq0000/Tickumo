@@ -116,9 +116,7 @@ namespace ChinaClock
             if (!_peeking) return;
             _peeking = false;
             if (_widgetTimer != null) _widgetTimer.Interval = 250;
-            // 逆序恢复，先放回后提升的窗口，避免它们仍置顶时阻断前一个窗口的层级恢复。
-            for (int i = _widgets.Length - 1; i >= 0; i--)
-                if (_widgets[i] != null) _widgets[i].SetPeek(false);
+            foreach (var widget in _widgets) if (widget != null) widget.SetPeek(false);
         }
 
         internal void WidgetItem(AgendaItem item)

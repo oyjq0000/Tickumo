@@ -98,6 +98,19 @@ namespace ChinaClock
             catch { return ColorTranslator.FromHtml(Settings.DefaultAccent); }
         }
 
+        // 按 sRGB 相对亮度选择黑白中对比度较高的一种，自定义浅色也能看清按钮文字。
+        internal static Color ContrastText(Color fill)
+        {
+            double luminance = 0.2126 * Linear(fill.R) + 0.7152 * Linear(fill.G) + 0.0722 * Linear(fill.B);
+            return luminance > 0.179 ? Color.Black : Color.White;
+        }
+
+        private static double Linear(byte value)
+        {
+            double c = value / 255.0;
+            return c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+        }
+
         public static Color Blend(Color a, Color b, float t)
         {
             return Color.FromArgb(

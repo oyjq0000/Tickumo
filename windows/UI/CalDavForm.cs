@@ -25,12 +25,12 @@ namespace ChinaClock
             _endpoint = TextAt("服务器地址", profile.IsConfigured ? profile.Endpoint : CalDavProfile.ICloudEndpoint, 88, false);
             _account = TextAt("账号", profile.Account, 124, false);
             _password = TextAt("密码", "", 160, true);
-            _test = ButtonAt("测试并查找日历", 126, 128, 196, false, Discover);
-            _create = ButtonAt("创建「刻豆」日历", 266, 140, 196, false, CreateCalendar);
-            _subLabel = LabelAt("只读订阅", 16, 244, 108, 24);
+            _test = ButtonAt("测试并查找日历", 128, 128, 196, false, Discover);
+            _create = ButtonAt("创建「刻豆」日历", 268, 140, 196, false, CreateCalendar);
             _subscription = ChoiceAt("只读订阅", 240);
-            _writerLabel = LabelAt("双向同步", 16, 282, 108, 24);
+            _subLabel = FieldLabel(_subscription);
             _writer = ChoiceAt("双向同步", 278);
+            _writerLabel = FieldLabel(_writer);
             _note = LabelAt("双向同步只选专用「刻豆」日历。订阅只显示在月历和近期日程中。", 16, 316, 504, 20);
             _feedback = LabelAt(profile.IsConfigured ? CalDavSync.Status : "填写后点「测试并查找日历」，再选择日历并保存。", 16, 341, 504, 48);
             _save = ButtonAt("保存配置", 16, 92, 391, true, SaveProfile);
@@ -50,14 +50,22 @@ namespace ChinaClock
             return label;
         }
 
+        private Label FieldLabel(Control field)
+        {
+            var label = LabelAt(field.AccessibleName, 16, 0, 105, 24);
+            label.TextAlign = ContentAlignment.MiddleLeft;
+            label.Top = field.Top + field.Height / 2 - label.Height / 2;
+            return label;
+        }
+
         private TextBox TextAt(string title, string value, int y, bool password)
         {
-            LabelAt(title, 16, y + 5, 105, 24);
             var text = new TextBox { Text = value, UseSystemPasswordChar = password, AccessibleName = title };
             if (password && Settings.CalDav.IsConfigured) text.AccessibleDescription = "保持空白可使用已保存的密码";
             Panel box = NewTextWrap(text, Scale(392), Scale(28));
+            box.AccessibleName = title;
             box.Location = new Point(Scale(128), Scale(y));
-            text.Width = box.Width - Scale(20);
+            FieldLabel(box);
             Controls.Add(box);
             return text;
         }

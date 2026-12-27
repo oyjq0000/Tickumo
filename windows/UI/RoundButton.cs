@@ -7,7 +7,7 @@ namespace ChinaClock
 {
     // ============================ 圆角按钮 ============================
 
-    // 自绘圆角按钮：Primary=强调色实底白字；Neutral=中性底+边框。悬停加深。
+    // 自绘圆角按钮：Primary=强调色实底；Neutral=中性底+边框。悬停加深。
     internal sealed class RoundButton : Control
     {
         public bool Primary;
@@ -18,10 +18,16 @@ namespace ChinaClock
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             Cursor = Cursors.Hand;
+            AccessibleRole = AccessibleRole.PushButton;
             TabStop = false;
         }
 
         // Only keyboard-enabled commands opt in to tab navigation and activation.
+        protected override bool IsInputKey(Keys keyData)
+        {
+            return (TabStop && (keyData == Keys.Space || keyData == Keys.Enter)) || base.IsInputKey(keyData);
+        }
+
         protected override void OnKeyDown(KeyEventArgs e)
         {
             if (TabStop && e.Modifiers == Keys.None && (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter))
@@ -37,6 +43,12 @@ namespace ChinaClock
         protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); if (TabStop) Invalidate(); }
 
         private bool _hot, _pressed;
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            base.OnEnabledChanged(e);
+            if (!Enabled) _hot = _pressed = false;
+            Invalidate();
+        }
         protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hot = true; Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hot = false; _pressed = false; Invalidate(); }
         protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); _pressed = true; Invalidate(); }
@@ -53,13 +65,22 @@ namespace ChinaClock
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+            Color text = TextC;
             using (GraphicsPath p = Rounded(r, 6))
             {
-                if (Primary)
+                if (!Enabled)
+                {
+                    Color ink = PanelPalette.ContrastText(BackColor);
+                    using (var brush = new SolidBrush(PanelPalette.Blend(BackColor, ink, 0.08f)))
+                        g.FillPath(brush, p);
+                    text = PanelPalette.Blend(BackColor, ink, 0.45f);
+                }
+                else if (Primary)
                 {
                     // kimi 规范：悬停加深 8%，按下加深 16%
                     Color fill = _pressed ? PanelPalette.Blend(Accent, Color.Black, 0.16f)
                         : _hot ? PanelPalette.Blend(Accent, Color.Black, 0.08f) : Accent;
+                    text = PanelPalette.ContrastText(fill);
                     using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, p);
                 }
                 else
@@ -71,8 +92,8 @@ namespace ChinaClock
                 }
             }
             if (TabStop && Focused && ShowFocusCues)
-                ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(r, -4, -4), TextC, Primary ? Accent : NeutralBg);
-            TextRenderer.DrawText(g, Text, Font, r, TextC,
+                ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(r, -4, -4), text, Primary ? Accent : NeutralBg);
+            TextRenderer.DrawText(g, Text, Font, r, text,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
     }

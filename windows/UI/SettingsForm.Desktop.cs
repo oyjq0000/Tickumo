@@ -11,40 +11,25 @@ namespace ChinaClock
         private readonly CheckBox[] _widgetChecks = new CheckBox[3];
         private readonly RoundButton[] _widgetAdjust = new RoundButton[3];
         private ComboBox _peekKey, _quickKey;
-        private Label _keyStatus;
-        private ToolTip _widgetTips;
+        private Label _keyStatus, _quickStatus;
         private static readonly string[] KeysAvailable = new[] { "" }.Concat(
             "KNABDEFGHIJLMOPQRSTUVWXYZ".Select(c => c.ToString())).ToArray();
 
         private ComboBox WidgetShortcut(string name, string key)
         {
-            var combo = NewCombo(Scale(120), Array.IndexOf(KeysAvailable, key),
+            var combo = NewCombo(Scale(168), Array.IndexOf(KeysAvailable, key),
                 KeysAvailable.Select(k => k == "" ? "关闭" : "Ctrl + Alt + " + k).ToArray());
             combo.AccessibleName = name;
             return combo;
         }
 
-        private ToolTip WidgetTips
-        {
-            get
-            {
-                if (_widgetTips == null)
-                {
-                    _widgetTips = new ToolTip { ShowAlways = true, InitialDelay = 400 };
-                    Disposed += delegate { _widgetTips.Dispose(); };
-                }
-                return _widgetTips;
-            }
-        }
-
-        // 页 3 桌面：每行一个组件或悬浮窗，都是「显示开关 + 调整」，各自的设置在弹窗里。
+        // 页 4 桌面：每行一个组件或悬浮窗，都是「显示开关 + 调整」，各自的设置在弹窗里。
 
         private void BuildDesktop()
         {
             var w = Settings.Widgets;
             AddPageTitle("桌面");
             string[] titles = { "今日小卡", "倒数日", "常驻月历" };
-            string[] notes = { "显示今明两天接下来的安排", "显示节日、生日和纪念日的倒数", "贴在桌面的月历，悬停看日程" };
             for (int i = 0; i < titles.Length; i++)
             {
                 var kind = (WidgetKind)i;
@@ -62,7 +47,7 @@ namespace ChinaClock
                 var cb = _widgetChecks[i] = NewCheck(w.Enabled[i]);
                 cb.Text = "在桌面显示";
                 cb.AccessibleName = "在桌面显示" + titles[i];
-                AddRow(titles[i], notes[i], SwitchRow(cb, adjust), false);
+                _sheet.AddRow(titles[i], SwitchRow(cb, adjust));
             }
 
             // 桌面伙伴和订阅额度是同一类东西：桌面上按需显示的悬浮窗。开关留在页上，细节在各自的弹窗里。
@@ -70,33 +55,22 @@ namespace ChinaClock
             RoundButton companion = NewButton("调整", Scale(64), false);
             companion.AccessibleName = "调整桌面伙伴";
             companion.Click += delegate { OpenCompanionDialog(); };
-            AddRow("桌面伙伴", "二次元形象、互动动作与深夜关怀，不依赖订阅额度",
-                SwitchRow(ShowSwitch(_cbCompanion, "显示桌面伙伴"), companion), false);
+            _sheet.AddRow("桌面伙伴", SwitchRow(ShowSwitch(_cbCompanion, "显示桌面伙伴"), companion));
 
             _cbQuota = NewCheck(Settings.QuotaEnabled);
             RoundButton quota = NewButton("调整", Scale(64), false);
             quota.AccessibleName = "调整订阅额度";
             quota.Click += delegate { OpenQuotaDialog(); };
-            AddRow("订阅额度", "独立显示紧凑能量条与详情；最多同时展示三个订阅",
-                SwitchRow(ShowSwitch(_cbQuota, "显示订阅额度"), quota), false);
+            _sheet.AddRow("订阅额度", SwitchRow(ShowSwitch(_cbQuota, "显示订阅额度"), quota),
+                "显示订阅的剩余额度，最多同时查看三个订阅。");
 
             // 两个快捷键为三个组件共用或不属于任何单个组件，留在页面上；
             // 「显示日程标题」只作用于单张卡，在各组件的「调整」弹窗里。
             _peekKey = WidgetShortcut("临时查看组件", w.PeekKey);
             _quickKey = WidgetShortcut("快捷新建日程", w.QuickKey);
-            Label peekLabel = _sheet.SideLabel("临时查看"), quickLabel = _sheet.SideLabel("快捷新建");
-            var keys = new Panel { Height = Scale(32), BackColor = P.Back };
-            keys.Controls.Add(peekLabel);
-            keys.Controls.Add(_peekKey);
-            keys.Controls.Add(quickLabel);
-            keys.Controls.Add(_quickKey);
-            int x = _sheet.PlaceIn(keys, peekLabel, 0);
-            x = _sheet.PlaceIn(keys, _peekKey, x + Scale(6)) + Scale(12);
-            x = _sheet.PlaceIn(keys, quickLabel, x);
-            keys.Width = _sheet.PlaceIn(keys, _quickKey, x + Scale(6));
-            _keyStatus = AddRow("快捷键", "", keys, false);
-            WidgetTips.SetToolTip(_peekKey, "把组件临时提到最前面并暂停穿透，再按一次或按 Esc 收起");
-            WidgetTips.SetToolTip(_quickKey, "直接打开日程编辑器，按 Ctrl+Enter 保存；不依赖组件");
+            _keyStatus = _sheet.AddRow("临时查看组件", _peekKey,
+                "临时置顶日历组件并暂停鼠标穿透。再按一次快捷键或按 Esc 收起。", "");
+            _quickStatus = _sheet.AddRow("快捷新建日程", _quickKey, status: "");
             UpdateWidgetState();
         }
 
@@ -124,16 +98,14 @@ namespace ChinaClock
             ShowKeyStatus();
         }
 
-        // 说明区只有九个汉字宽，这行右侧排了两个下拉框，提示要短。
         private void ShowKeyStatus()
         {
-            string text;
-            if (_clock != null && _clock.PeekUnavailable) text = "临时查看键已被占用";
-            else if (_clock != null && _clock.QuickUnavailable) text = "快捷新建键已被占用";
-            else if (!Settings.Widgets.Any && Settings.Widgets.PeekKey != "") text = "启用组件后生效";
-            else text = "";
-            _keyStatus.Text = text;
-            _keyStatus.ForeColor = text.EndsWith("被占用", StringComparison.Ordinal) ? P.Red : P.Sub;
+            bool peekBusy = _clock != null && _clock.PeekUnavailable;
+            bool quickBusy = _clock != null && _clock.QuickUnavailable;
+            _keyStatus.Text = peekBusy ? "快捷键已被占用" : !Settings.Widgets.Any ? "启用日历组件后可用" : "";
+            _keyStatus.ForeColor = peekBusy ? P.Red : P.Sub;
+            _quickStatus.Text = quickBusy ? "快捷键已被占用" : "";
+            _quickStatus.ForeColor = quickBusy ? P.Red : P.Sub;
         }
 
         // 桌面页的保存。两个快捷键相同时撤回这次选择，页上其余开关照常生效。
@@ -161,11 +133,12 @@ namespace ChinaClock
             for (int i = 0; i < 3; i++) w.Enabled[i] = _widgetChecks[i].Checked;
             Settings.Save();
             if (_clock != null && !_clock.IsDisposed) _clock.SyncDesktopFeatures();
-            if (!conflict) UpdateWidgetState();
-            else
+            UpdateWidgetState();
+            if (conflict)
             {
-                _keyStatus.Text = "两个快捷键不能相同";
-                _keyStatus.ForeColor = P.Red;
+                var status = quick != w.QuickKey ? _quickStatus : _keyStatus;
+                status.Text = "两个快捷键不能相同";
+                status.ForeColor = P.Red;
             }
         }
 

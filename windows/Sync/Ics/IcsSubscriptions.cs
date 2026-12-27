@@ -151,7 +151,7 @@ namespace ChinaClock
         internal static bool Any { get { return Sources.Count != 0; } }
         internal static string Summary
         {
-            get { return Any ? "已订阅 " + Sources.Count + " 个日历 · 每 30 分钟刷新" : "通过链接订阅 Google 日历、课程表等，只读显示"; }
+            get { return Any ? "已订阅 " + Sources.Count + " 个日历 · 每 30 分钟刷新" : "未订阅"; }
         }
 
         internal static void Initialize(Control host)

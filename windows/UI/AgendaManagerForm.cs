@@ -32,6 +32,7 @@ namespace ChinaClock
         private readonly ThemedMenu _rowMenu;
         private readonly TextBox _search;
         private readonly RoundButton _clear;
+        private RoundButton _edit, _delete;
         private Row _contextRow;
         private int _beforeSearch;
         private string _rowWarning;
@@ -62,12 +63,12 @@ namespace ChinaClock
             };
             _rowMenu = new ThemedMenu(this);
             _rowMenu.Closed += delegate { _contextRow = null; if (!_list.IsDisposed) _list.Invalidate(true); };
-            _search = new TextBox { Width = Scale(284), AccessibleName = "搜索日程标题", MaxLength = 200 };
+            _search = new TextBox { AccessibleName = "搜索日程标题", MaxLength = 200 };
             var searchBox = NewTextWrap(_search, Scale(304), Scale(32));
             searchBox.Location = new Point(Scale(84), Scale(50));
             Controls.Add(searchBox);
-            Controls.Add(new Label { Text = "搜索标题", Font = _fSub, AutoSize = true, ForeColor = P.Sub,
-                Location = new Point(Scale(17), Scale(57)) });
+            Controls.Add(new Label { Text = "搜索标题", Font = _fSub, ForeColor = P.Sub,
+                TextAlign = ContentAlignment.MiddleLeft, Bounds = new Rectangle(Scale(17), searchBox.Top, Scale(64), searchBox.Height) });
             _clear = NewBtn("清空", 70, false);
             _clear.Enabled = false;
             _clear.Location = new Point(Scale(398), Scale(51));
@@ -78,22 +79,24 @@ namespace ChinaClock
                 bool searching = _search.Text.Trim().Length > 0;
                 if (!_clear.Enabled && searching) _beforeSearch = -_list.AutoScrollPosition.Y;
                 _clear.Enabled = searching;
-                _selRow = null;
                 RebuildList();
                 if (!searching) _list.AutoScrollPosition = new Point(0, _beforeSearch);
             };
-            RebuildList();
             BuildBottom();
+            RebuildList();
         }
 
         // 从存储层当前状态重建工作行（打开时与每次保存成功后调用——连续保存不丢历史行）
         private void ReloadRows()
         {
             _rows = new List<Row>();
-            _selRow = null;
             foreach (AgendaItem it in AgendaStore.AllItems())
                 _rows.Add(new Row { OrigLine = it.SourceLine, Cur = it });
             _rowWarning = AgendaStore.RowWarning;
+            // 按未筛选的总数确定高度，输入搜索词时窗口和按钮保持原位。
+            int listHeight = Math.Max(72, 20 + _rows.Count * 50);
+            if (AgendaStore.LoadError != null || _rowWarning != null) listHeight += 48;
+            ResizeTo(480, 92 + Math.Min(listHeight, 410) + 58);
         }
 
         // 关闭时解绑冲突确认回调（避免闭包把已关闭的窗体钉在内存里）
@@ -105,6 +108,7 @@ namespace ChinaClock
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (keyData == (Keys.Control | Keys.N)) { DoAdd(); return true; }
             if (keyData == (Keys.Control | Keys.F)) { _search.Focus(); _search.SelectAll(); return true; }
             if (keyData == Keys.Escape && _search.Text.Length != 0) { _search.Clear(); return true; }
             return base.ProcessCmdKey(ref msg, keyData);
@@ -116,8 +120,16 @@ namespace ChinaClock
             base.Dispose(disposing);
         }
 
+        private void SelectRow(Row row)
+        {
+            _selRow = row;
+            _edit.Enabled = _delete.Enabled = row != null;
+            if (_list != null) _list.Invalidate(true);
+        }
+
         private void RebuildList()
         {
+            SelectRow(null);
             if (_list != null) { Controls.Remove(_list); _list.Dispose(); }
             _list = new DbPanel();
             _list.Location = new Point(Scale(12), Scale(92));
@@ -177,7 +189,7 @@ namespace ChinaClock
                 };
                 row.MouseClick += delegate(object s3, MouseEventArgs me)
                 {
-                    if (me.Button == MouseButtons.Left) { _selRow = r; _list.Invalidate(true); return; }
+                    if (me.Button == MouseButtons.Left) { SelectRow(r); return; }
                     if (me.Button != MouseButtons.Right) return;
                     _contextRow = r;
                     _list.Invalidate(true);
@@ -196,12 +208,12 @@ namespace ChinaClock
             if (shown == 0 && AgendaStore.LoadError == null)
             {
                 Label empty = new Label();
-                empty.Text = query.Length == 0 ? "暂无日程，点下方「添加…」新建" : "没有匹配的日程，请换个关键词。";
+                empty.Text = query.Length == 0 ? "暂无日程，点击「添加」或按 Ctrl+N 新建" : "没有匹配的日程，请换个关键词。";
                 empty.Font = _fSub;
                 empty.ForeColor = P.Sub;
                 empty.BackColor = rowBg;
-                empty.AutoSize = true;
-                empty.Location = new Point(Scale(16), top + Scale(8));
+                empty.TextAlign = ContentAlignment.MiddleCenter;
+                empty.SetBounds(0, top, _list.ClientSize.Width, _list.ClientSize.Height - top - Scale(8));
                 _list.Controls.Add(empty);
             }
             Label tail = new Label();
@@ -230,7 +242,7 @@ namespace ChinaClock
             string body = (it.Time != null ? it.Time + "　" : "") + it.Text;
             Rectangle rBody = new Rectangle(Scale(8), Scale(27), rowWidth() - Scale(16), Scale(16));
             TextRenderer.DrawText(g, body, _fText, rBody, P.Sub,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
 
         private int rowWidth() { return _list.Width - Scale(22) - SystemInformation.VerticalScrollBarWidth; }
@@ -265,30 +277,30 @@ namespace ChinaClock
         {
             int by = ClientSize.Height - Scale(44);
             RoundButton add = NewBtn("添加", 84, false);
+            add.TabStop = true;
+            add.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
             add.Location = new Point(Scale(12), by);
-            add.Click += delegate
-            {
-                if (GuardLoadError()) return;
-                using (var f = new AgendaEditForm(null))
-                {
-                    if (f.ShowDialog(this) != DialogResult.OK || f.Result == null) return;
-                    Persist(new AgendaStore.ManagerEdit { Item = f.Result });
-                }
-            };
+            add.Click += delegate { DoAdd(); };
             Controls.Add(add);
 
-            RoundButton edit = NewBtn("编辑", 84, false);
-            edit.Location = new Point(Scale(104), by);
-            edit.Click += delegate { DoEdit(); };
-            Controls.Add(edit);
+            _edit = NewBtn("编辑", 84, false);
+            _edit.TabStop = true;
+            _edit.Anchor = add.Anchor;
+            _edit.Location = new Point(Scale(104), by);
+            _edit.Click += delegate { DoEdit(); };
+            Controls.Add(_edit);
 
-            RoundButton del = NewBtn("删除", 72, false);
-            del.Location = new Point(Scale(196), by);
-            del.Click += delegate { DoDelete(); };
-            Controls.Add(del);
+            _delete = NewBtn("删除", 72, false);
+            _delete.TabStop = true;
+            _delete.Anchor = add.Anchor;
+            _delete.Location = new Point(Scale(196), by);
+            _delete.Click += delegate { DoDelete(); };
+            Controls.Add(_delete);
 
             RoundButton txt = NewBtn("文本编辑", 96, false);
-            txt.Location = new Point(Scale(276), by);
+            txt.Anchor = add.Anchor;
+            txt.TabStop = true;
+            txt.Location = new Point(_clear.Right - txt.Width, by);
             txt.Click += delegate
             {
                 AgendaStore.EnsureFile();
@@ -309,6 +321,16 @@ namespace ChinaClock
             if (AgendaStore.LoadError == null || _rows.Count > 0) return false;
             MessageBox.Show("日程文件读取失败（" + AgendaStore.LoadError + "），为防数据丢失已暂停修改。", "日程管理");
             return true;
+        }
+
+        private void DoAdd()
+        {
+            if (GuardLoadError()) return;
+            using (var f = new AgendaEditForm(null))
+            {
+                if (f.ShowDialog(this) == DialogResult.OK && f.Result != null)
+                    Persist(new AgendaStore.ManagerEdit { Item = f.Result });
+            }
         }
 
         private void DoEdit(Row row = null)
@@ -339,10 +361,14 @@ namespace ChinaClock
             if (err != null) { MessageBox.Show(this, err, "日程管理"); return; }
             NotifySaved(edits);
             int top = -_list.AutoScrollPosition.Y;
-            _selRow = null;
             ReloadRows();
-            RebuildList();
-            _list.AutoScrollPosition = new Point(0, top);
+            // 新条目追加在文件末尾。只在筛选会隐藏它时清空搜索，清空本身就会重建列表。
+            bool added = edit.OrigLine == null && edit.Item != null;
+            if (added && edit.Item.Text.IndexOf(_search.Text.Trim(), StringComparison.OrdinalIgnoreCase) < 0)
+                _search.Clear();
+            else
+                RebuildList();
+            _list.AutoScrollPosition = new Point(0, added ? _list.DisplayRectangle.Height : top);
         }
     }
 }

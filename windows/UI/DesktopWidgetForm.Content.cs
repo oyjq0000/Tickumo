@@ -181,9 +181,23 @@ namespace ChinaClock
             return Rectangle.FromLTRB(X(x), Y(y), X(x + w), Y(y + h));
         }
 
-        private Rectangle Cell(int index)
+        // 负一行是星期标题，负一列是可选的 ISO 周数。标题、日期和点击区域共用列边界。
+        private Rectangle MonthSlot(int col, int row)
         {
-            return Box(11 + index % 7 * 38, 78 + index / 7 * CellHeight, 38, CellHeight);
+            const int left = 11, width = 266;
+            int weekWidth = Settings.ShowWeekNumbers ? 21 : 0;
+            int dayWidth = (width - weekWidth) / 7;
+            return Box(col < 0 ? left : left + weekWidth + col * dayWidth,
+                row < 0 ? 47 : 78 + row * CellHeight,
+                col < 0 ? weekWidth : dayWidth, row < 0 ? 23 : CellHeight);
+        }
+
+        private Rectangle Cell(int index) { return MonthSlot(index % 7, index / 7); }
+
+        private Rectangle MonthNumberBounds(Rectangle cell)
+        {
+            int top = cell.Top + Math.Max(0, (cell.Height - S(CellHeight)) / 2);
+            return new Rectangle(cell.X, top, cell.Width, S(LunarGrid ? 23 : 31));
         }
 
         private DateTime HitDay(Point point)
@@ -432,29 +446,45 @@ namespace ChinaClock
             const TextFormatFlags center = TextFormatFlags.HorizontalCenter;
             DrawCalendarHeader(g, _month.ToString("yyyy年M月", CultureInfo.InvariantCulture));
             for (int i = 0; i < 7; i++)
-                LabelText(g, Week[i], Box(11 + i * 38, 47, 38, 23), 12, i < 5 ? P.Sub : P.Red, false, center);
+                LabelText(g, Week[i], MonthSlot(i, -1), 12, i < 5 ? P.Sub : P.Red, false, center);
+            int offset = MondayIndex(_month);
+            if (Settings.ShowWeekNumbers)
+            {
+                LabelText(g, "周", MonthSlot(-1, -1), 12, P.Sub, false, center);
+                for (int row = 0; row < _monthRows; row++)
+                {
+                    DateTime monday = _month.AddDays(row * 7 - offset);
+                    LabelText(g, CalendarData.IsoWeek(monday).ToString(), MonthNumberBounds(MonthSlot(-1, row)),
+                        11, P.Sub, false, center);
+                }
+            }
             using (var pen = new Pen(P.Border)) g.DrawLine(pen, X(16), Y(73), X(272), Y(73));
             int days = DateTime.DaysInMonth(_month.Year, _month.Month);
             for (int i = 0; i < days; i++)
             {
                 DateTime date = _month.AddDays(i);
                 var info = CalendarData.Get(date);
-                Rectangle r = Cell(MondayIndex(_month) + i);
+                Rectangle r = Cell(offset + i);
                 bool current = date == _today;
                 bool special = info.Badge != null && !info.WeekendOnly;
                 if (current || date == _hoverDay) Fill(g, Rectangle.Inflate(r, -S(1), -S(1)), 9, current ? P.SelBg : P.Hover);
                 Color ink = current ? Ink : info.Badge == "休" ? P.RestFg : P.Text;
-                int textTop = r.Y + Math.Max(0, (r.Height - S(CellHeight)) / 2);
-                LabelText(g, (i + 1).ToString(), new Rectangle(r.X, textTop + (special ? S(3) : 0), r.Width, S(LunarGrid ? 23 : 31)), 14, ink, current, center);
+                Rectangle number = MonthNumberBounds(r);
+                LabelText(g, (i + 1).ToString(), number, 14, ink, current, center);
                 if (LunarGrid)
                 {
                     bool spring = info.Festival == "春节" || info.Festival == "除夕";
                     string lunar = spring ? info.Festival : info.TermName ?? info.LunarText;
-                    LabelText(g, lunar ?? "", new Rectangle(r.X, textTop + S(21), r.Width, S(19)), 10,
+                    LabelText(g, lunar ?? "", new Rectangle(r.X, number.Top + S(21), r.Width, S(19)), 10,
                         spring ? P.RestFg : info.TermName != null ? Ink : P.Sub, false, center);
                 }
-                if (special) LabelText(g, info.Badge, new Rectangle(r.Right - S(11), r.Top, S(12), S(13)),
-                    10, info.Badge == "休" ? P.RestFg : P.WorkFg, true, center);
+                if (special)
+                {
+                    // 角标跟随日期行，拉高卡片时也留在日期旁。窄格给两位数留出间距。
+                    int size = r.Width < S(37) && _style.Font > 100 ? 8 : 9;
+                    var badge = new Rectangle(r.Right - S(12), number.Top - S(LunarGrid ? 4 : 2), S(12), S(12));
+                    LabelText(g, info.Badge, badge, size, info.Badge == "休" ? P.RestFg : P.WorkFg, true, TextFormatFlags.Right);
+                }
                 if (_marked[i + 1])
                     using (var brush = new SolidBrush(P.Accent))
                         g.FillEllipse(brush, r.Left + r.Width / 2 - S(2), r.Bottom - S(7), S(4), S(4));

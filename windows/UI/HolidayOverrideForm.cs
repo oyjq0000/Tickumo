@@ -3,14 +3,11 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Globalization;
-using System.IO;
-using System.Text;
 using System.Windows.Forms;
 
 namespace ChinaClock
 {
-    // 节假日配置条目（月历点选式编辑，展开为单日）
+    // 连续的休息日或补班日在汇总中占一行。
     internal class HolidayOverrideEntry
     {
         public bool Work;       // true=班 false=休
@@ -21,10 +18,15 @@ namespace ChinaClock
     // 下方为只读汇总（连续同标合并显示）。更改合入磁盘的最新版本后即时生效。
     internal sealed class HolidayOverrideForm : ThemedDialog
     {
+        private const int DialogWidth = 480, CalendarTop = 88, CalendarHeight = 240;
+        private const int CalendarBottom = CalendarTop + CalendarHeight, FooterHeight = 56;
+        private const int SummaryRowHeight = 32, MaxSummaryRows = 3;
         private Panel _top;             // ‹ 年月 › + 画笔 chips（自绘）
         private Panel _cal;             // 月历编辑区（自绘）
         private Panel _list;            // 只读汇总（连续同标合并显示）
-        private List<HolidayOverrideEntry> _items = new List<HolidayOverrideEntry>();
+        private RoundButton _edit;
+        private Label _tip;
+        private readonly List<HolidayOverrideEntry> _ranges = new List<HolidayOverrideEntry>();
         private HolidayOverrides.Snapshot _snapshot;
         private string _loadError;
         private DateTime _viewMonth;    // 月历当前月（该月 1 号）
@@ -35,7 +37,7 @@ namespace ChinaClock
         private static readonly string[] WeekNames = { "一", "二", "三", "四", "五", "六", "日" };
 
         public HolidayOverrideForm()
-            : base("节假日配置", 560, 640)
+            : base("节假日配置", DialogWidth, CalendarBottom + FooterHeight)
         {
             DateTime today = MainClock.Now.Date;
             _viewMonth = new DateTime(today.Year, today.Month, 1);
@@ -54,7 +56,7 @@ namespace ChinaClock
             catch (Exception ex)
             {
                 _snapshot = null;
-                _items.Clear();
+                _ranges.Clear();
                 _loadError = ex.Message;
             }
         }
@@ -62,14 +64,19 @@ namespace ChinaClock
         private void ShowSnapshot(HolidayOverrides.Snapshot snapshot)
         {
             _snapshot = snapshot;
-            _items.Clear();
-            foreach (KeyValuePair<DateTime, string> day in snapshot.Days)
-                _items.Add(new HolidayOverrideEntry { Work = day.Value == "班", Start = day.Key, End = day.Key });
-        }
-
-        private HolidayOverrideEntry EntryAt(DateTime d)
-        {
-            return _items.Find(delegate(HolidayOverrideEntry e) { return e.Start == d.Date; });
+            _ranges.Clear();
+            HolidayOverrideEntry last = null;
+            foreach (var day in new SortedDictionary<DateTime, string>(snapshot.Days))
+            {
+                bool work = day.Value == "班";
+                if (last != null && last.Work == work && (day.Key - last.End).Days == 1)
+                    last.End = day.Key;
+                else
+                {
+                    last = new HolidayOverrideEntry { Work = work, Start = day.Key, End = day.Key };
+                    _ranges.Add(last);
+                }
+            }
         }
 
         // ---------- 布局 ----------
@@ -77,8 +84,8 @@ namespace ChinaClock
         private void BuildForm()
         {
             _top = new DbPanel();
-            _top.Location = new Point(Scale(12), Scale(52));
-            _top.Size = new Size(ClientSize.Width - Scale(24), Scale(36));
+            int pad = Scale(16), width = ClientSize.Width - 2 * pad;
+            _top.SetBounds(pad, Scale(46), width, Scale(36));
             _top.BackColor = P.Back;
             _top.Cursor = Cursors.Hand;
             _top.Paint += TopPaint;
@@ -88,27 +95,27 @@ namespace ChinaClock
             Controls.Add(_top);
 
             _cal = new DbPanel();
-            _cal.Location = new Point(Scale(12), Scale(96));
-            _cal.Size = new Size(ClientSize.Width - Scale(24), Scale(300));
+            _cal.SetBounds(pad, Scale(CalendarTop), width, Scale(CalendarBottom) - Scale(CalendarTop));
             _cal.BackColor = P.Dark ? Color.FromArgb(40, 40, 40) : Color.FromArgb(250, 250, 250);
-            _cal.Cursor = Cursors.Hand;
             _cal.Paint += CalPaint;
             _cal.MouseMove += CalMove;
-            _cal.MouseLeave += delegate { if (_hotCell != -1) { _hotCell = -1; _cal.Invalidate(); } };
+            _cal.MouseLeave += delegate { SetHotCell(-1); };
             _cal.MouseClick += CalClick;
             Controls.Add(_cal);
 
-            _list = new DbPanel();
-            _list.Location = new Point(Scale(12), Scale(404));
-            _list.Size = new Size(ClientSize.Width - Scale(24), ClientSize.Height - Scale(404) - Scale(48));
-            _list.AutoScroll = true;
-            _list.BackColor = P.Back;
+            _list = new DbPanel { BackColor = P.Back, AutoScroll = true, AccessibleName = "自定义休班汇总" };
+            _list.SetBounds(pad, _cal.Bottom + Scale(8), width, 0);
+            _list.Paint += PaintSummary;
             Controls.Add(_list);
 
-            int by = ClientSize.Height - Scale(44);
-            RoundButton txt = NewBtn("文本编辑", 96, false);
-            txt.Location = new Point(Scale(16), by);
-            txt.Click += delegate
+            _tip = new Label {
+                Text = "选「休」或「班」后点击日期，再点一次取消。",
+                Font = _fSub, ForeColor = P.Sub, TextAlign = ContentAlignment.MiddleLeft
+            };
+            Controls.Add(_tip);
+            _edit = NewBtn("文本编辑", 96, false);
+            _edit.TabStop = true;
+            _edit.Click += delegate
             {
                 try
                 {
@@ -118,26 +125,33 @@ namespace ChinaClock
                 }
                 catch (Exception ex) { MessageBox.Show("打开文本失败：" + ex.Message, Text); }
             };
-            Controls.Add(txt);
-            Label tip = new Label();
-            tip.Text = "选好画笔后在月历上点日期标记，再点一次取消；关闭走右上角 × 或 Esc";
-            tip.Font = _fSub;
-            tip.ForeColor = P.Sub;
-            tip.BackColor = P.Back;
-            tip.AutoSize = true;
-            tip.Location = new Point(Scale(122), by + Scale(8));
-            Controls.Add(tip);
+            Controls.Add(_edit);
+        }
+
+        // 月历和工具栏位置固定，只在下方按实际分组数展开汇总。
+        private void LayoutSummary(int height)
+        {
+            int extra = height == 0 ? 0 : 8 + height;
+            ResizeTo(DialogWidth, CalendarBottom + extra + FooterHeight);
+            _list.Height = Scale(height);
+            _list.Visible = height > 0;
+            _edit.Location = new Point(_cal.Right - _edit.Width, ClientSize.Height - Scale(13) - _edit.Height);
+            _tip.SetBounds(_cal.Left, _edit.Top, _edit.Left - _cal.Left - Scale(8), _edit.Height);
         }
 
         // ---------- 顶栏：翻月 + 画笔 ----------
 
-        private Rectangle TopPrev() { return new Rectangle(Scale(8), Scale(2), Scale(32), Scale(32)); }
-        private Rectangle TopNext() { return new Rectangle(Scale(160), Scale(2), Scale(32), Scale(32)); }
-        private Rectangle TopTitle() { return new Rectangle(Scale(44), 0, Scale(112), _top.Height); }
+        private Rectangle TopPrev() { return new Rectangle(0, Scale(2), Scale(32), Scale(32)); }
+        private Rectangle TopNext() { return new Rectangle(Scale(152), Scale(2), Scale(32), Scale(32)); }
+        private Rectangle TopTitle()
+        {
+            int center = (TopPrev().Right + TopNext().Left) / 2, width = Scale(112);
+            return new Rectangle(center - width / 2, 0, width, _top.Height);
+        }
 
         private Rectangle TopChip(int i)   // 0=休 1=班 2=清除（右侧从右往左排）
         {
-            int x = _top.Width - Scale(8);
+            int x = _top.Width;
             x -= Scale(56);
             if (i == 2) return new Rectangle(x, Scale(4), Scale(56), Scale(28));
             x -= Scale(6) + Scale(44);
@@ -171,7 +185,7 @@ namespace ChinaClock
                 if (sel)
                 {
                     bg = i == 0 ? P.RestFg : i == 1 ? P.WorkFg : P.Sub;
-                    fg = Color.White;
+                    fg = PanelPalette.ContrastText(bg);
                 }
                 else
                 {
@@ -197,39 +211,62 @@ namespace ChinaClock
             if (e.Button != MouseButtons.Left) return;
             for (int i = 0; i < 3; i++)
                 if (TopChip(i).Contains(e.Location)) { _brush = i; _top.Invalidate(); return; }
-            if (TopPrev().Contains(e.Location)) { _viewMonth = _viewMonth.AddMonths(-1); _top.Invalidate(); _cal.Invalidate(); return; }
-            if (TopNext().Contains(e.Location)) { _viewMonth = _viewMonth.AddMonths(1); _top.Invalidate(); _cal.Invalidate(); return; }
+            int step = TopPrev().Contains(e.Location) ? -1 : TopNext().Contains(e.Location) ? 1 : 0;
+            if (step == 0) return;
+            _viewMonth = _viewMonth.AddMonths(step);
+            SetHotCell(-1);
+            _top.Invalidate();
+            _cal.Invalidate();
         }
 
         // ---------- 月历编辑区 ----------
 
-        private int CalCellW() { return (_cal.Width - Scale(16)) / 7; }
+        private int MonthOffset { get { return ((int)_viewMonth.DayOfWeek + 6) % 7; } } // 周一=0
+        private int WeekCount { get { return (MonthOffset + DateTime.DaysInMonth(_viewMonth.Year, _viewMonth.Month) + 6) / 7; } }
+        private int WeekWidth { get { return Settings.ShowWeekNumbers ? Scale(30) : 0; } }
 
         private Rectangle CalCell(int i)
         {
-            int col = i % 7, row = i / 7;
-            return new Rectangle(Scale(8) + col * CalCellW(), Scale(22) + row * Scale(46), CalCellW() - Scale(4), Scale(44));
+            int col = i % 7, row = i / 7, weeks = WeekCount;
+            int pad = Scale(4), gap = Scale(2), top = Scale(26);
+            int left = pad + WeekWidth;
+            int width = _cal.Width - left - pad, height = _cal.Height - top - pad;
+            // 按边界等分，四至六周的月份都填满月历，缩放取整余量不积到最后一列。
+            return Rectangle.FromLTRB(left + col * width / 7 + gap, top + row * height / weeks + gap,
+                left + (col + 1) * width / 7 - gap, top + (row + 1) * height / weeks - gap);
+        }
+
+        // 周数与当行公历日期共用上下边界，首尾不满一周时也按周一计算。
+        private Rectangle WeekCell(int row)
+        {
+            Rectangle monday = CalCell(row * 7);
+            return new Rectangle(Scale(4), monday.Top, WeekWidth, monday.Height);
         }
 
         private DateTime CellDate(int i)
         {
-            DateTime first = new DateTime(_viewMonth.Year, _viewMonth.Month, 1);
-            int offset = ((int)first.DayOfWeek + 6) % 7; // 周一=0
-            return first.AddDays(i - offset);
+            return _viewMonth.AddDays(i - MonthOffset);
         }
 
         private void CalPaint(object s, PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            for (int c = 0; c < 7; c++)
+            const TextFormatFlags center = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter;
+            for (int c = Settings.ShowWeekNumbers ? -1 : 0; c < 7; c++)
             {
-                Rectangle hr = new Rectangle(Scale(8) + c * CalCellW(), Scale(2), CalCellW() - Scale(4), Scale(16));
-                TextRenderer.DrawText(g, WeekNames[c], _fSub, hr, P.Sub,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                Rectangle cell = c < 0 ? WeekCell(0) : CalCell(c);
+                Rectangle hr = new Rectangle(cell.X, Scale(2), cell.Width, Scale(24));
+                TextRenderer.DrawText(g, c < 0 ? "周" : WeekNames[c], _fSub, hr, P.Sub, center);
+            }
+            if (Settings.ShowWeekNumbers)
+            {
+                for (int row = 0; row < WeekCount; row++)
+                    TextRenderer.DrawText(g, CalendarData.IsoWeek(CellDate(row * 7)).ToString(),
+                        _fSub, WeekCell(row), P.Sub, center);
             }
             DateTime today = MainClock.Now.Date;
-            for (int i = 0; i < 42; i++)
+            for (int i = 0; i < 7 * WeekCount; i++)
             {
                 Rectangle r = CalCell(i);
                 DateTime d = CellDate(i);
@@ -241,16 +278,14 @@ namespace ChinaClock
                 if (todayCell)
                     using (SolidBrush b = new SolidBrush(P.SelBg))
                         g.FillPath(b, UiDraw.RoundedPath(r, Scale(6)));
-                Rectangle rNum = new Rectangle(r.X, r.Y + Scale(3), r.Width, Scale(18));
                 bool weekend = i % 7 >= 5;
-                TextRenderer.DrawText(g, d.Day.ToString(), _fText, rNum, weekend ? P.Red : P.Text,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.Top);
-                HolidayOverrideEntry en = EntryAt(d);
-                if (en != null)
+                TextRenderer.DrawText(g, d.Day.ToString(), _fText, r, weekend ? P.Red : P.Text, center);
+                string mark = _snapshot == null ? null : _snapshot.Badge(d);
+                if (mark != null)
                 {
-                    int bw = Scale(34);
-                    DrawChip(g, new Rectangle(r.X + (r.Width - bw) / 2, r.Bottom - Scale(19), bw, Scale(15)),
-                        en.Work ? "班" : "休", en.Work ? P.WorkBg : P.RestBg, en.Work ? P.WorkFg : P.RestFg);
+                    int badge = Scale(18);
+                    DrawChip(g, new Rectangle(r.Right - badge - Scale(1), r.Top + (r.Height - badge) / 2, badge, badge),
+                        mark, mark == "班" ? P.WorkBg : P.RestBg, mark == "班" ? P.WorkFg : P.RestFg);
                 }
                 if (todayCell)
                     using (Pen pen = new Pen(P.Accent))
@@ -258,24 +293,32 @@ namespace ChinaClock
             }
         }
 
+        private int CellAt(Point point)
+        {
+            int first = MonthOffset, end = first + DateTime.DaysInMonth(_viewMonth.Year, _viewMonth.Month);
+            for (int i = first; i < end; i++)
+                if (CalCell(i).Contains(point)) return i;
+            return -1;
+        }
+
         private void CalMove(object s, MouseEventArgs e)
         {
-            int hot = -1;
-            for (int i = 0; i < 42; i++)
-                if (CalCell(i).Contains(e.Location) && CellDate(i).Month == _viewMonth.Month) { hot = i; break; }
-            if (hot != _hotCell) { _hotCell = hot; _cal.Invalidate(); }
+            SetHotCell(CellAt(e.Location));
+        }
+
+        private void SetHotCell(int hot)
+        {
+            if (hot == _hotCell) return;
+            _hotCell = hot;
+            _cal.Cursor = hot >= 0 ? Cursors.Hand : Cursors.Default;
+            _cal.Invalidate();
         }
 
         private void CalClick(object s, MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left) return;
-            for (int i = 0; i < 42; i++)
-                if (CalCell(i).Contains(e.Location))
-                {
-                    DateTime d = CellDate(i);
-                    if (d.Month == _viewMonth.Month) ApplyBrush(d);
-                    return;
-                }
+            int cell = CellAt(e.Location);
+            if (cell >= 0) ApplyBrush(CellDate(cell));
         }
 
         // 画笔应用：点格标休/班，同标再点一次取消，「清除」擦除
@@ -301,79 +344,47 @@ namespace ChinaClock
 
         private void RebuildList()
         {
-            if (_list != null) { Controls.Remove(_list); _list.Dispose(); }
-            _list = new DbPanel();
-            _list.Location = new Point(Scale(12), Scale(404));
-            _list.Size = new Size(ClientSize.Width - Scale(24), ClientSize.Height - Scale(404) - Scale(48));
-            _list.AutoScroll = true;
-            _list.BackColor = P.Back;
-            Controls.Add(_list);
-            _list.BringToFront();
+            while (_list.Controls.Count > 0) _list.Controls[0].Dispose();
             if (_loadError != null)
             {
-                Label error = new Label { Text = "无法读取节假日配置。请处理错误后重试。\n" + _loadError, Font = _fSub, ForeColor = P.Red };
-                error.SetBounds(Scale(16), Scale(8), _list.ClientSize.Width - Scale(32), Scale(54));
-                _list.Controls.Add(error);
-                RoundButton retry = NewBtn("重试读取", 96, false);
-                retry.Location = new Point(Scale(16), Scale(68));
+                LayoutSummary(64);
+                var retry = NewBtn("重试读取", 96, false);
+                retry.TabStop = true;
+                retry.Location = new Point(_list.Width - retry.Width, (_list.Height - retry.Height) / 2);
                 retry.Click += delegate { LoadFile(); RebuildList(); _cal.Invalidate(); };
+                var error = new Label {
+                    Text = "无法读取节假日配置。\n" + _loadError, Font = _fSub, ForeColor = P.Red,
+                    AutoEllipsis = true, UseMnemonic = false, TextAlign = ContentAlignment.MiddleLeft,
+                    Size = new Size(retry.Left - Scale(12), _list.Height)
+                };
+                _list.Controls.Add(error);
                 _list.Controls.Add(retry);
                 return;
             }
-            _items.Sort(delegate(HolidayOverrideEntry a, HolidayOverrideEntry b) { return a.Start.CompareTo(b.Start); });
-            Color rowLine = P.Dark ? Color.FromArgb(60, 60, 60) : Color.FromArgb(224, 224, 224);
-            int y = Scale(6);
-            int idx = 0;
-            while (idx < _items.Count)
-            {
-                HolidayOverrideEntry first = _items[idx];
-                DateTime end = first.End;
-                int cnt = 1, j = idx + 1;
-                while (j < _items.Count && _items[j].Work == first.Work && _items[j].Start == end.AddDays(1))
-                {
-                    end = _items[j].End;
-                    cnt++;
-                    j++;
-                }
-                Panel row = new DbPanel();
-                row.Size = new Size(_list.ClientSize.Width - Scale(24), Scale(30));
-                row.Location = new Point(Scale(10), y);
-                row.BackColor = _list.BackColor;
-                HolidayOverrideEntry capFirst = first;
-                DateTime capEnd = end;
-                int capCnt = cnt;
-                row.Paint += delegate(object s2, PaintEventArgs e2)
-                {
-                    Graphics g = e2.Graphics;
-                    DrawChip(g, new Rectangle(Scale(8), Scale(6), Scale(34), Scale(18)),
-                        capFirst.Work ? "班" : "休", capFirst.Work ? P.WorkBg : P.RestBg, capFirst.Work ? P.WorkFg : P.RestFg);
-                    string meta = capFirst.Start.ToString("yyyy-MM-dd")
-                        + (capCnt > 1 ? " ~ " + capEnd.ToString("yyyy-MM-dd") : "")
-                        + "（" + capCnt + " 天）";
-                    TextRenderer.DrawText(g, meta, _fText,
-                        new Rectangle(Scale(8) + Scale(44), 0, row.Width - Scale(16) - Scale(44), row.Height), P.Text,
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-                };
-                _list.Controls.Add(row);
-                y += Scale(34);
-                idx = j;
-            }
-            if (_items.Count == 0)
-            {
-                Label empty = new Label();
-                empty.Text = "暂无自定义配置——选好画笔后在月历上点选即可标记";
-                empty.Font = _fSub;
-                empty.ForeColor = P.Sub;
-                empty.BackColor = _list.BackColor;
-                empty.AutoSize = true;
-                empty.Location = new Point(Scale(16), Scale(10));
-                _list.Controls.Add(empty);
-            }
-            Label tail = new Label();
-            tail.Size = new Size(1, Scale(10));
-            tail.Location = new Point(0, y);
-            _list.Controls.Add(tail);
+            LayoutSummary(Math.Min(_ranges.Count, MaxSummaryRows) * SummaryRowHeight);
+            _list.AutoScrollMinSize = new Size(0, Scale(_ranges.Count * SummaryRowHeight));
+            _list.Invalidate();
         }
 
+        private void PaintSummary(object sender, PaintEventArgs e)
+        {
+            if (_loadError != null) return;
+            int h = Scale(SummaryRowHeight), offset = _list.AutoScrollPosition.Y;
+            for (int i = -offset / h; i < _ranges.Count; i++)
+            {
+                int y = offset + i * h;
+                if (y >= _list.ClientSize.Height) break;
+                HolidayOverrideEntry entry = _ranges[i];
+                bool work = entry.Work;
+                DrawChip(e.Graphics, new Rectangle(Scale(4), y + (h - Scale(20)) / 2, Scale(32), Scale(20)),
+                    work ? "班" : "休", work ? P.WorkBg : P.RestBg, work ? P.WorkFg : P.RestFg);
+                string dates = entry.Start.ToString("yyyy-MM-dd");
+                if (entry.End != entry.Start) dates += "  –  " + entry.End.ToString("yyyy-MM-dd");
+                Rectangle text = new Rectangle(Scale(44), y, _list.ClientSize.Width - Scale(52), h);
+                TextRenderer.DrawText(e.Graphics, dates, _fText, text, P.Text, TextFormatFlags.VerticalCenter);
+                string days = ((entry.End - entry.Start).Days + 1) + " 天";
+                TextRenderer.DrawText(e.Graphics, days, _fSub, text, P.Sub, TextFormatFlags.VerticalCenter | TextFormatFlags.Right);
+            }
+        }
     }
 }
