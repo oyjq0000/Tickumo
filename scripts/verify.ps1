@@ -98,7 +98,7 @@ try {
     $mainReportPath = Join-Path $ArtifactDirectory 'selftest-result.txt'
     if (Test-Path -LiteralPath $mainReportPath) { Remove-Item -LiteralPath $mainReportPath -Force }
     $mainTest = Start-Process -FilePath $mainExe -ArgumentList '--selftest' -WindowStyle Hidden -Wait -PassThru
-    if (-not (Test-Path -LiteralPath $mainReportPath)) { throw 'Main self-test did not write a result.' }
+    if (-not (Test-Path -LiteralPath $mainReportPath)) { throw "Main self-test did not write a result (exit $($mainTest.ExitCode))." }
     $mainReport = [IO.File]::ReadAllText($mainReportPath, [Text.Encoding]::UTF8)
     Save-Report 'main-selftest.txt' $mainReport
     if ($mainTest.ExitCode -ne 0) { throw ('Main self-test exited with code ' + $mainTest.ExitCode) }

@@ -82,6 +82,13 @@ namespace ChinaClock
                 AgendaFileLock.IsolateSelfTest();
                 RunCoreTests(directory);
             }
+            catch (Exception ex)
+            {
+                // WinExe 没有控制台，构建机也看不到未处理异常的对话框。
+                Environment.ExitCode = 1;
+                File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "selftest-result.txt"),
+                    "[FAIL] 主程序自测异常\r\n" + ex);
+            }
             finally
             {
                 Environment.SetEnvironmentVariable(key, old);
