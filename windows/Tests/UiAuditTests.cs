@@ -913,9 +913,19 @@ namespace ChinaClock
             int heading = Read<int>(panel, "_monthLabelH"), width = Read<int>(panel, "_cellW");
             int top = view.Top + heading * 2, background = panel.BackColor.ToArgb();
             double tolerance = Math.Max(2, week / 12.0);
-            using (var frame = new Bitmap(panel.Width, panel.Height))
+            // 测试模拟 4096×4096 的工作区，Windows 仍会按真实屏幕限制顶层窗体大小。
+            // 按完整视口离屏绘制同一个月份，避免在小屏构建机上截掉末行。
+            using (var frame = new Bitmap(view.Right, view.Bottom))
             {
-                panel.DrawToBitmap(frame, panel.ClientRectangle);
+                using (var g = Graphics.FromImage(frame))
+                {
+                    g.Clear(panel.BackColor);
+                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    object[] args = { 0, null };
+                    if (!(bool)typeof(CalendarPanel).GetMethod("TryVisibleMonthBlock", PrivateInstance).Invoke(panel, args))
+                        return false;
+                    typeof(CalendarPanel).GetMethod("DrawBlock", PrivateInstance).Invoke(panel, new[] { g, args[1] });
+                }
                 var title = InkBounds(frame, new Rectangle(left, top - heading, week, heading), background);
                 double center = left + week / 2.0;
                 if (title.IsEmpty || Math.Abs((title.Left + title.Right) / 2.0 - center) > tolerance) return false;
