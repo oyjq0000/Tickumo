@@ -569,9 +569,9 @@ namespace ChinaClock
             _sheet.AddRow("显示本地时间", SwitchRow(_cbLocal, systemTime), "仅当 Windows 时区与主时区不同时，才会额外显示本地时间。");
 
             // 左键、中键两个动作并成一行：都是“点击时钟执行什么”，和时钟页其余行是一类。
-            _cboClickL = NewCombo(Scale(ComboWidth), ClampAction(Settings.ClickActionLeft, 0), ClickActions);
+            _cboClickL = _sheet.NewCombo(Scale(ComboWidth), ClampAction(Settings.ClickActionLeft, 0), ClickActions, compact: true);
             _cboClickL.AccessibleName = "左键单击时钟";
-            _cboClickM = NewCombo(Scale(ComboWidth), ClampAction(Settings.ClickActionMiddle, 1), ClickActions);
+            _cboClickM = _sheet.NewCombo(Scale(ComboWidth), ClampAction(Settings.ClickActionMiddle, 1), ClickActions, compact: true);
             _cboClickM.AccessibleName = "中键单击时钟";
             Label leftLabel = _sheet.SideLabel("左键"), middleLabel = _sheet.SideLabel("中键");
             var clicks = new Panel { Height = Scale(32), BackColor = P.Back };

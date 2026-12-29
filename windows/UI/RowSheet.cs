@@ -175,19 +175,14 @@ namespace ChinaClock
             return cb;
         }
 
-        internal ComboBox NewCombo(int w, int selIdx, object[] items)
+        internal ComboBox NewCombo(int w, int selIdx, object[] items, bool compact = false)
         {
-            ComboBox c = new RoundComboBox
+            ComboBox c = new RoundComboBox(_p, Scale(compact ? 26 : 30))
             {
                 // 排版前固定最终字体，避免放入组合行后继承父控件字体导致下拉框变高。
                 Font = _fCtl,
-                FillColor = _p.BtnBg,
-                BorderColor = _p.Border,
-                TextColor = _p.Text,
-                Accent = _p.Accent
+                Width = w
             };
-            c.DropDownStyle = ComboBoxStyle.DropDownList;
-            c.Size = new Size(w, Scale(24));
             foreach (object o in items) c.Items.Add(o);
             c.SelectedIndex = selIdx;
             c.SelectedIndexChanged += delegate { _apply(); };

@@ -125,7 +125,7 @@ namespace ChinaClock
                 _repeat = Choice("重复规则", 16, 116, new[] { "不重复", "每天", "每周", "工作日" });
                 _lead = Choice("提前提醒", 140, 142, AgendaRuleOptions.LeadLabels);
                 _recognize = new CheckBox { Text = "识别时间", Font = _fBtn, ForeColor = P.Text,
-                    Checked = true, Bounds = new Rectangle(S(296), S(309), S(98), S(28)) };
+                    Checked = true, Bounds = new Rectangle(S(296), _lead.Top, S(98), _lead.Height) };
                 Controls.Add(_recognize);
                 _recognize.CheckedChanged += delegate { UpdatePreview(); };
             }
@@ -265,10 +265,8 @@ namespace ChinaClock
 
         private ComboBox Choice(string name, int x, int width, string[] options)
         {
-            var combo = new RoundComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
-                FillColor = P.SelBg, BorderColor = P.Border, TextColor = P.Text, Accent = P.Accent,
-                AccessibleName = name, Font = _fBtn,
-                Bounds = new Rectangle(S(x), S(312), S(width), S(28)) };
+            var combo = new RoundComboBox(P, S(26)) { AccessibleName = name, Font = _fBtn,
+                Location = new Point(S(x), S(313)), Width = S(width) };
             combo.Items.AddRange(options);
             combo.SelectedIndex = 0;
             combo.SelectedIndexChanged += delegate { UpdatePreview(); };

@@ -72,10 +72,7 @@ namespace ChinaClock
 
         private ComboBox ChoiceAt(string title, int y)
         {
-            var box = new RoundComboBox {
-                AccessibleName = title, DropDownStyle = ComboBoxStyle.DropDownList, Font = _fText,
-                FillColor = P.BtnBg, BorderColor = P.Border, TextColor = P.Text, Accent = P.Accent
-            };
+            var box = new RoundComboBox(P, Scale(30)) { AccessibleName = title, Font = _fText };
             box.SetBounds(Scale(128), Scale(y), Scale(392), Scale(30));
             Controls.Add(box);
             return box;

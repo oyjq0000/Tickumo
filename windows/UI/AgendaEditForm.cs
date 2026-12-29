@@ -59,9 +59,7 @@ namespace ChinaClock
 
             // 类型
             FieldLabel(padL, y, "类型");
-            _cboKind = new RoundComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = _fText,
-                FillColor = P.BtnBg, BorderColor = P.Border, TextColor = P.Text, Accent = P.Accent, AccessibleName = "类型" };
-            _cboKind.Size = new Size(fieldWidth, Scale(24));
+            _cboKind = new RoundComboBox(P, Scale(30)) { Font = _fText, AccessibleName = "类型", Width = fieldWidth };
             CenterField(_cboKind, fieldX, y);
             foreach (string s in KindNames) _cboKind.Items.Add(s);
             _cboKind.SelectedIndexChanged += delegate { SyncKind(); UpdatePreview(); };
@@ -160,8 +158,7 @@ namespace ChinaClock
             y += Scale(40);
 
             FieldLabel(padL, y, "定时提前量");
-            _lead = new RoundComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = _fText,
-                FillColor = P.BtnBg, BorderColor = P.Border, TextColor = P.Text, Accent = P.Accent, AccessibleName = "定时提前量", Enabled = _cbTime.Checked,
+            _lead = new RoundComboBox(P, Scale(30)) { Font = _fText, AccessibleName = "定时提前量", Enabled = _cbTime.Checked,
                 Width = fieldWidth };
             CenterField(_lead, fieldX, y);
             _lead.Items.AddRange(AgendaRuleOptions.LeadLabels);

@@ -22,12 +22,14 @@ namespace ChinaClock
         private DbPanel _preview;
         private bool _building;
         private readonly Font[] _previewFonts;
+        private readonly Font _stepFont;
         private RoundButton[] _formatButtons;
         private readonly string[] _formatValues = { "", "HH:mm", "HH:mm:ss" };
 
         public TaskbarTimeDialog(ClockForm clock) : base("任务栏时间", 480, 500)
         {
             _clock = clock;
+            _stepFont = RegFont(new Font("Segoe UI", 12f));
             _previewFonts = new[]
             {
                 RegFont(new Font("Microsoft YaHei UI", 15F, FontStyle.Bold)),
@@ -43,9 +45,11 @@ namespace ChinaClock
 
         private readonly List<Control> _formatPage = new List<Control>(), _stylePage = new List<Control>();
         private readonly List<Control> _compactOptions = new List<Control>(), _systemOptions = new List<Control>();
-        private ComboBox _fontFamily, _timeSize, _dateSize, _contentWidth, _offset;
+        private ComboBox _fontFamily;
+        private ClockPixelEditor _timeSize, _dateSize, _contentWidth, _offset;
         private CheckBox _bold;
-        private RoundButton _formatTab, _styleTab, _reset, _calibrate;
+        private ClockTab _formatTab, _styleTab;
+        private RoundButton _reset, _calibrate;
         private bool _style;
         private ThemedMenu _insertMenu;
         private string _customTop, _customBottom;
@@ -71,8 +75,9 @@ namespace ChinaClock
             _status.AutoEllipsis = true;
             Controls.Add(_status);
 
-            _formatTab = ButtonAt("显示格式", 20, 171, 216, delegate { ShowPage(false); });
-            _styleTab = ButtonAt("字体与位置", 244, 171, 216, delegate { ShowPage(true); });
+            _formatTab = new ClockTab(this, "显示格式", false);
+            _styleTab = new ClockTab(this, "字体与位置", true);
+            Controls.AddRange(new Control[] { _formatTab, _styleTab });
             _template = Combo("时钟模板", 120, 215, 340);
             foreach (var preset in ClockTemplate.Presets) _template.Items.Add(preset.Name);
             _template.SelectedIndex = ClockTemplate.CurrentIndex;
@@ -88,7 +93,7 @@ namespace ChinaClock
             {
                 if (_building) return;
                 _building = true;
-                _timeSize.SelectedIndex = _dateSize.SelectedIndex = 0;
+                _timeSize.Value = _dateSize.Value = 0;
                 _building = false;
                 ApplyChanges();
             };
@@ -131,12 +136,12 @@ namespace ChinaClock
             Row(_stylePage, "字体", _fontFamily, "");
             _bold = Check("加粗", "时钟加粗", Settings.ClockBold, 390, 215);
             _stylePage.Add(_bold);
-            _timeSize = SizeRow("第一行", 255, Settings.ClockTimePixels, 8, 48, 1, "空间不足时会自动缩小字号，优先保留时间。");
-            _dateSize = SizeRow("第二行", 295, Settings.ClockDatePixels, 8, 48, 1, "调整日期和分行显示的星期字号。");
+            _timeSize = SizeRow("首行字号", 255, Settings.ClockTimePixels, 8, 48, 1, "可输入 8 到 48 像素。空间不足时自动缩小，优先保留时间。");
+            _dateSize = SizeRow("次行字号", 295, Settings.ClockDatePixels, 8, 48, 1, "可输入 8 到 48 像素，调整日期和分行显示的星期。");
             _contentWidth = SizeRow("内容宽度", 335, Settings.ClockWidth, 60, 320, 4,
-                "限制文字可用宽度。底色仍会覆盖系统时钟，最大宽度受任务栏可用空间限制。");
+                "可输入 60 到 320 像素，用加减按钮每次调整 4 像素。实际宽度受任务栏空间限制。");
             _offset = SizeRow("水平偏移", 375, Settings.ClockOffset, -24, 24, 1,
-                "负数向左，正数向右。文字接近边缘时会自动限制偏移量。");
+                "可输入 -24 到 24 像素。负数向左，正数向右，接近边缘时自动限制偏移。");
             _reset = ButtonAt("恢复默认排版", 120, 413, 126, ResetLayout);
             _stylePage.Add(_reset);
 
@@ -187,9 +192,52 @@ namespace ChinaClock
             foreach (Control c in _stylePage) c.Visible = style;
             _tbFormat.Parent.Width = Scale(compact ? 260 : 340);
             _tbFormat.Width = _tbFormat.Parent.Width - _tbFormat.Left * 2;
-            SetSelected(_formatTab, !style);
-            SetSelected(_styleTab, style);
+            _formatTab.Invalidate();
+            _styleTab.Invalidate();
             ResumeLayout();
+        }
+
+        private sealed class ClockTab : Button
+        {
+            private readonly TaskbarTimeDialog _dialog;
+            private readonly bool _stylePage;
+            private readonly Font _activeFont;
+
+            internal ClockTab(TaskbarTimeDialog dialog, string title, bool style)
+            {
+                _dialog = dialog;
+                _stylePage = style;
+                Text = title;
+                Font = dialog._fText;
+                _activeFont = dialog.RegFont(new Font(Font, FontStyle.Bold));
+                BackColor = dialog.P.Back;
+                FlatStyle = FlatStyle.Flat;
+                Cursor = Cursors.Hand;
+                AccessibleRole = AccessibleRole.PageTab;
+                Bounds = new Rectangle(dialog.Scale(style ? 240 : 20), dialog.Scale(152), dialog.Scale(220), dialog.Scale(36));
+                Click += delegate { dialog.ShowPage(style); };
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                bool active = _dialog._style == _stylePage;
+                var p = _dialog.P;
+                Graphics g = e.Graphics;
+                g.Clear(p.Back);
+                Color text = !Enabled ? p.Dim : active || ClientRectangle.Contains(PointToClient(Cursor.Position)) ? p.Text : p.Sub;
+                TextRenderer.DrawText(g, Text, active ? _activeFont : Font, ClientRectangle, text,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                using (var pen = new Pen(p.Border)) g.DrawLine(pen, 0, Height - 1, Width, Height - 1);
+                if (active)
+                {
+                    int w = _dialog.Scale(42), h = _dialog.Scale(3);
+                    var mark = new Rectangle((Width - w) / 2, Height - h, w, h);
+                    using (var brush = new SolidBrush(p.Accent))
+                    using (var path = UiDraw.RoundedPath(mark, h / 2)) g.FillPath(brush, path);
+                }
+                if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,
+                    Rectangle.Inflate(ClientRectangle, -4, -4), p.Text, p.Back);
+            }
         }
 
         private bool _fontsLoaded;
@@ -244,14 +292,18 @@ namespace ChinaClock
         {
             _building = true;
             _bold.Checked = false;
-            _fontFamily.SelectedIndex = _timeSize.SelectedIndex = _dateSize.SelectedIndex = 0;
-            _contentWidth.SelectedIndex = _offset.SelectedIndex = _cboClockFontSize.SelectedIndex = 0;
+            _fontFamily.SelectedIndex = _cboClockFontSize.SelectedIndex = 0;
+            _timeSize.Value = _dateSize.Value = _contentWidth.Value = _offset.Value = 0;
             _building = false;
             ApplyChanges();
         }
 
         private void UpdateStatus()
         {
+            bool live = _clock != null && !_clock.IsDisposed && _clock.ClockContentWidth > 0;
+            _timeSize.ShowAutomatic(live ? _clock.DisplayedTimePixels : 0);
+            _dateSize.ShowAutomatic(live ? _clock.DisplayedDatePixels : 0);
+            _contentWidth.ShowAutomatic(live ? _clock.ClockContentWidth : 0);
             _done.Enabled = !_invalid;
             _styleTab.Enabled = !_invalid;
             _status.ForeColor = _invalid ? P.Red : P.Sub;
@@ -308,35 +360,21 @@ namespace ChinaClock
 
         private ComboBox Combo(string title, int x, int center, int width)
         {
-            var combo = new RoundComboBox
-            {
-                Font = _fText, Width = Scale(width), AccessibleName = title,
-                FillColor = P.BtnBg, BorderColor = P.Border, TextColor = P.Text, Accent = P.Accent
-            };
+            var combo = new RoundComboBox(P, Scale(30)) { Font = _fText, Width = Scale(width), AccessibleName = title };
             Controls.Add(combo);
             combo.Location = new Point(Scale(x), Scale(center) - combo.Height / 2);
             return combo;
         }
 
-        private ComboBox SizeRow(string title, int center, int selected, int min, int max, int step, string help)
+        private ClockPixelEditor SizeRow(string title, int center, int selected, int min, int max, int step, string help)
         {
-            var combo = Combo(title, 120, center, 340);
-            combo.Items.Add(min < 0 ? "居中" : "自动");
-            var values = new List<int> { 0 };
-            for (int i = min; i <= max; i++)
-            {
-                if (i == 0 || ((i - min) % step != 0 && i != selected)) continue;
-                values.Add(i);
-                combo.Items.Add((min < 0 && i > 0 ? "+" : "") + i + " px");
-            }
-            combo.Tag = values;
-            combo.SelectedIndex = Math.Max(0, values.IndexOf(selected));
-            combo.SelectedIndexChanged += delegate { ApplyChanges(); };
-            Row(_stylePage, title, combo, help);
-            return combo;
+            var editor = new ClockPixelEditor(P, Scale, _fText, _stepFont, title, selected, min, max, step);
+            editor.Location = new Point(Scale(120), Scale(center) - editor.Height / 2);
+            editor.ValueChanged += ApplyChanges;
+            Controls.Add(editor);
+            Row(_stylePage, title, editor, help);
+            return editor;
         }
-
-        private static int Pixels(ComboBox combo) { return ((List<int>)combo.Tag)[combo.SelectedIndex]; }
 
         private CheckBox Check(string text, string name, bool value, int x, int center)
         {
@@ -416,7 +454,7 @@ namespace ChinaClock
             if (_formatButtons == null || _tbFormat == null) return;
             string value = _tbFormat.Text.Trim();
             _cbSeconds.Enabled = value.Length == 0;
-            bool perLine = _timeSize.SelectedIndex > 0 || _dateSize.SelectedIndex > 0;
+            bool perLine = _timeSize.Value > 0 || _dateSize.Value > 0;
             _building = true;
             if (perLine)
             {
@@ -496,10 +534,10 @@ namespace ChinaClock
             if (_cboClockFontSize.SelectedIndex < 3) Settings.ClockFontSize = _cboClockFontSize.SelectedIndex;
             Settings.ClockBold = _bold.Checked;
             Settings.ClockFont = _fontFamily.SelectedIndex > 0 ? (string)_fontFamily.SelectedItem : "";
-            Settings.ClockTimePixels = Pixels(_timeSize);
-            Settings.ClockDatePixels = Pixels(_dateSize);
-            Settings.ClockWidth = Pixels(_contentWidth);
-            Settings.ClockOffset = Pixels(_offset);
+            Settings.ClockTimePixels = _timeSize.Value;
+            Settings.ClockDatePixels = _dateSize.Value;
+            Settings.ClockWidth = _contentWidth.Value;
+            Settings.ClockOffset = _offset.Value;
             Settings.ShowSeconds = _cbSeconds.Checked;
             Settings.ShowWeekday = _cbWeekday.Checked;
             Settings.ShowDateLine = _cbDateLine.Checked;
@@ -531,6 +569,8 @@ namespace ChinaClock
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            foreach (var field in new[] { _timeSize, _dateSize, _contentWidth, _offset })
+                if (field.ContainsFocus) field.Commit();
             if (_insertMenu != null) _insertMenu.Dispose();
             if (_refreshTimer != null) { _refreshTimer.Stop(); _refreshTimer.Dispose(); }
             base.OnFormClosing(e);

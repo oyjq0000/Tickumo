@@ -415,6 +415,28 @@ namespace ChinaClock
             check("下拉列表按行命中，上下内边距外不算",
                 RoundComboBox.RowAt(5, 28, 4, 8) == 0 && RoundComboBox.RowAt(60, 28, 4, 8) == 2
                 && RoundComboBox.RowAt(2, 28, 4, 8) == -1 && RoundComboBox.RowAt(300, 28, 4, 8) == -1, "");
+            foreach (int dpi in new[] { 96, 120, 144 })
+            {
+                Func<int, int> scale = n => (int)Math.Round(n * dpi / 96.0);
+                Rectangle area = new Rectangle(-1280, 0, 1280, 720);
+                int pad = scale(4), gap = scale(4), row = scale(32);
+                var anchor = new Rectangle(-200, 720 - (5 * row + 2 * pad + gap) - scale(30), scale(118), scale(30));
+                bool upward;
+                int shown = RoundComboBox.FitRows(area, anchor, 8, row, pad, gap, out upward);
+                bool below = !upward && shown == 5 && anchor.Bottom + gap + shown * row + pad * 2 <= area.Bottom;
+                anchor.Y = area.Bottom - anchor.Height - scale(8);
+                shown = RoundComboBox.FitRows(area, anchor, 8, row, pad, gap, out upward);
+                check("下拉菜单按可用空间缩短或向上展开 " + dpi + " DPI",
+                    below && upward && shown == 8 && anchor.Top - gap - shown * row - pad * 2 >= area.Top, "");
+                using (var normal = new RoundComboBox(PanelPalette.Load(), scale(30)))
+                using (var compact = new RoundComboBox(PanelPalette.Load(), scale(26)))
+                {
+                    normal.CreateControl();
+                    compact.CreateControl();
+                    check("下拉框普通和紧凑高度 " + dpi + " DPI",
+                        normal.Height == scale(30) && compact.Height == scale(26), normal.Height + "/" + compact.Height);
+                }
+            }
             check("F4 和 Alt+↓ 展开下拉列表，Alt+F4 和单独的 ↓ 不展开",
                 RoundComboBox.OpensList(0x73, false) && RoundComboBox.OpensList(0x28, true)
                 && !RoundComboBox.OpensList(0x73, true) && !RoundComboBox.OpensList(0x28, false), "");
@@ -1160,6 +1182,12 @@ namespace ChinaClock
                     && CenteredLabel(template, "时钟模板") && CenteredLabel(clockSize, "字号")
                     && CenteredLabel(Read<CheckBox>(clock, "_cbSeconds"), "显示"), "");
                 int savedClockSize = Settings.ClockFontSize;
+                var widthEditor = Read<ClockPixelEditor>(clock, "_contentWidth");
+                var widthInput = Read<TextBox>(widthEditor, "_input");
+                bool pendingWidth = widthInput.Text == "—" && widthEditor.Value == 0;
+                widthEditor.ShowAutomatic(157);
+                check("任务栏自动宽度等待实测，不把实测值写成手动配置",
+                    pendingWidth && widthInput.Text == "157 px" && widthEditor.Value == 0, widthInput.Text);
                 bool savedSeconds = Settings.ShowSeconds, savedWeekday = Settings.ShowWeekday, savedDateLine = Settings.ShowDateLine;
                 string savedFormat = Settings.CustomTimeFormat;
                 bool loadsClockSize = clockSize.SelectedIndex == savedClockSize;

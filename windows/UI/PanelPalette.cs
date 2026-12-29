@@ -16,6 +16,9 @@ namespace ChinaClock
         public bool Dark;
         public Color Back, Border, WindowBorder, Text, Sub, Red, Blue, Good, Accent, Dim, DimSub, SubLunar,
             SelBg, Hover, BtnBg, BtnHot, RestBg, RestFg, WorkBg, WorkFg, Dot;
+        internal Color FieldBg { get { return Blend(Back, Text, Dark ? 0.06f : 0.02f); } }
+        internal Color FieldBorder { get { return Blend(Back, Text, Dark ? 0.20f : 0.16f); } }
+        internal Color ChoiceBg { get { return Blend(Back, Accent, Dark ? 0.24f : 0.10f); } }
 
         public static PanelPalette Load()
         {

@@ -1060,6 +1060,8 @@ namespace ChinaClock
         private int _coverWidth, _clockOffset;
         private string _shortTime = "";
         internal int ClockContentWidth { get; private set; }
+        internal int DisplayedTimePixels { get { return _f1 == null ? 0 : (int)_f1.Size; } }
+        internal int DisplayedDatePixels { get { return _f2 == null ? 0 : (int)_f2.Size; } }
 
         private void PlaceClock(Rectangle r, bool vertical, int w, int h, string sig)
         {

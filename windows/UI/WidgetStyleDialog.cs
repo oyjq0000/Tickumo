@@ -163,9 +163,9 @@ namespace ChinaClock
         private ComboBox TargetRow(int y)
         {
             Controls.Add(new Label { Text = "倒数目标", Font = _fText, ForeColor = P.Text, AutoSize = true,
-                Location = new Point(Scale(23), Scale(y + 4)) });
+                Location = new Point(Scale(23), Scale(y + 15) - _fText.Height / 2) });
             var manage = NewBtn("管理", 52, false);
-            manage.Location = new Point(Scale(100), Scale(y - 3));
+            manage.Location = new Point(Scale(100), Scale(y));
             manage.Click += delegate
             {
                 using (var manager = new AgendaManagerForm()) manager.ShowDialog(this);
@@ -198,9 +198,9 @@ namespace ChinaClock
         {
             if (withLabel)
                 Controls.Add(new Label { Text = title, Font = _fText, ForeColor = P.Text, AutoSize = true,
-                    Location = new Point(Scale(23), Scale(y + 4)) });
+                    Location = new Point(Scale(23), Scale(y + 15) - _fText.Height / 2) });
             // 和设置页同款的圆角下拉框。
-            var combo = new RoundComboBox { FillColor = P.BtnBg, BorderColor = P.Border, TextColor = P.Text, Accent = P.Accent,
+            var combo = new RoundComboBox(P, Scale(30)) {
                 Font = _fText, AccessibleName = title, Location = new Point(Scale(190), Scale(y)), Width = Scale(167) };
             combo.Items.AddRange(items);
             combo.SelectedIndex = index;

@@ -340,7 +340,7 @@ namespace ChinaClock
             cb.AutoSize = true;
             cb.Checked = Settings.FeishuEnabled && !CalendarSync.WritesPaused;
             cb.Enabled = hasCred && hasCal; // 未就绪时禁用（连接三态下恒为 true，防御性保留）
-            cb.Location = new Point(Scale(padL), Scale(y + 2));
+            cb.Left = Scale(padL);
             cb.CheckedChanged += delegate
             {
                 if (_building || _busy) return;
@@ -356,11 +356,9 @@ namespace ChinaClock
             _ui.Add(cb);
             Controls.Add(cb);
 
-            MakeLabel("轮询间隔", _fText, P.Text, padL + 124, y + 4, 70, 18);
-            ComboBox cbo = new RoundComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = _fText,
-                FillColor = P.Dark ? Color.FromArgb(40, 40, 40) : Color.White, BorderColor = P.Border,
-                TextColor = P.Text, Accent = P.Accent, AccessibleName = "轮询间隔" };
-            cbo.Size = new Size(Scale(96), Scale(24));
+            cb.Top = Scale(y + 15) - cb.Height / 2;
+            MakeLabel("轮询间隔", _fText, P.Text, padL + 124, y, 70, 30).TextAlign = ContentAlignment.MiddleLeft;
+            ComboBox cbo = new RoundComboBox(P, Scale(30)) { Font = _fText, AccessibleName = "轮询间隔", Width = Scale(96) };
             cbo.Location = new Point(Scale(padL + 196), Scale(y));
             foreach (int m in PollOptions) cbo.Items.Add(m + " 分钟");
             int idx = Array.IndexOf(PollOptions, Settings.FeishuPollMinutes);

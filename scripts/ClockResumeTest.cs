@@ -4,6 +4,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -665,6 +666,29 @@ internal static class ClockResumeTest
             click();
             mouse(0x0201, 1, -30, -30);
             if (opened()) throw new Exception("Clicking outside must close the list.");
+            // 捕获鼠标时负坐标与列表右侧都能收到消息。高度命中而横向越界绝不能提交。
+            foreach (int side in new[] { -1, 1 })
+            {
+                click();
+                int outside = side < 0 ? -35 : popup().Width + 35;
+                mouse(0x0200, 0, outside, rowTop(1));
+                if ((int)popup().GetType().GetProperty("CursorRow", any).GetValue(popup(), null) != 0)
+                    throw new Exception("Hover outside moved the selection.");
+                mouse(0x0201, 1, outside, rowTop(1));
+                if (opened() || combo.SelectedIndex != 0) throw new Exception("Outside press picked a row or started scrolling.");
+                click();
+                mouse(0x0201, 1, 20, rowTop(1));
+                mouse(0x0202, 0, outside, rowTop(1));
+                if (opened() || combo.SelectedIndex != 0) throw new Exception("Dragging outside selected a row.");
+            }
+            click();
+            int barX = popup().Width - 10;
+            mouse(0x0201, 1, barX, rowTop(0));
+            mouse(0x0200, 1, barX, popup().Height - 1);
+            mouse(0x0202, 0, barX, popup().Height - 1);
+            if (!opened() || combo.SelectedIndex != 0 || top() != 14 - visible())
+                throw new Exception("Scrollbar dragging must scroll to the end without committing.");
+            key(Keys.Escape);
 
             // 滚动设置页时，鼠标经过收起的下拉框不应意外修改并保存某个选项。
             host.AutoScrollMinSize = new Size(0, 400);
@@ -713,9 +737,24 @@ internal static class ClockResumeTest
             combo.Enabled = false;
             Application.DoEvents();
             if (opened()) throw new Exception("Disabling the combo must close the list.");
+            combo.Enabled = true;
+            combo.Items.Clear();
+            combo.Items.AddRange(new object[] { "Aptos", "Arial", "Bahnschrift", "Calibri", "Cambria", "Cascadia",
+                "Consolas", "Georgia", "Microsoft YaHei", "Segoe UI", "Tahoma", "Verdana" });
+            combo.SelectedIndex = 6;
+            click();
+            if (top() != 6 - visible() / 2) throw new Exception("A long list should center the selected row.");
+            foreach (char ch in "cam") SendMessage(combo.Handle, 0x102, (IntPtr)ch, IntPtr.Zero);
+            if (combo.SelectedIndex != 6 || !opened()) throw new Exception("Type-ahead committed prematurely.");
+            key(Keys.Enter);
+            if (combo.Text != "Cambria") throw new Exception("Prefix search failed: " + combo.Text);
+            click();
+            foreach (char ch in "ca") SendMessage(combo.Handle, 0x102, (IntPtr)ch, IntPtr.Zero);
+            key(Keys.Escape);
+            if (combo.Text != "Cambria") throw new Exception("Esc must cancel prefix search.");
             host.Close();
         }
-        Console.WriteLine("PASS custom dropdown list: programmatic, keyboard and mouse opening, highlight, commit, dismissal and scrolling.");
+        Console.WriteLine("PASS custom dropdown list: mouse capture, outside release, scrollbar, centered selection, prefix search, keyboard and cancellation.");
     }
 
     // CalDAV 设置弹窗按状态分段：没配置时只有凭据和查找按钮，已有配置时才有日历下拉、保存、同步和断开。
@@ -1089,6 +1128,18 @@ internal static class ClockResumeTest
             p.GetField("_viewportH", fields).SetValue(panel, viewportHeight);
             p.GetField("_pickMode", fields).SetValue(panel, 0);
             panel.Invalidate();
+            type.GetField("_trayRect", fields).SetValue(clock, new Rectangle(0, 1000, 1920, 48));
+            type.GetMethod("FitToNativeClock", fields).Invoke(clock, new object[] { new Rectangle(1755, 1000, 147, 48) });
+            using (var styleDialog = (Form)Activator.CreateInstance(app.GetType("ChinaClock.TaskbarTimeDialog"), new object[] { clock }))
+            {
+                styleDialog.Show();
+                Application.DoEvents();
+                Snapshot(styleDialog, "clock-format-dark");
+                var tab = (Control)styleDialog.GetType().GetField("_styleTab", fields).GetValue(styleDialog);
+                typeof(Control).GetMethod("OnClick", fields).Invoke(tab, new object[] { EventArgs.Empty });
+                Snapshot(styleDialog, "clock-style-dark");
+                styleDialog.Close();
+            }
             clock.Close();
         }
         Console.WriteLine("PASS calendar toolbar, themed menus, overflow, widget toggles, Ctrl+N, selected date, persistence and compact clock.");
@@ -1768,13 +1819,54 @@ internal static class ClockResumeTest
         if (date.Text != "{农历}") throw new Exception("Lunar field insertion did not replace the selection.");
         fit(147);
         click("_styleTab");
+        Func<string, TextBox> input = name => (TextBox)control(name).GetType().GetField("_input", fields).GetValue(control(name));
+        Func<string, int> pixels = name => (int)control(name).GetType().GetProperty("Value", fields).GetValue(control(name), null);
+        Action<string, string> step = delegate(string name, string field)
+        {
+            var button = (Control)control(name).GetType().GetField(field, fields).GetValue(control(name));
+            typeof(Control).GetMethod("OnClick", fields).Invoke(button, new object[] { EventArgs.Empty });
+        };
+        Action<TextBox, Keys> press = delegate(TextBox box, Keys key)
+        {
+            Message msg = Message.Create(box.Handle, 0x100, (IntPtr)key, IntPtr.Zero);
+            if (!box.PreProcessMessage(ref msg)) throw new Exception("Pixel editor did not handle " + key);
+        };
+        Action<string, string> enter = delegate(string name, string text)
+        {
+            var box = input(name);
+            if (!box.Focus()) throw new Exception("Could not focus " + name);
+            box.Text = text;
+            press(box, Keys.Enter);
+        };
+        int autoSize = (int)((Font)value("_f1")).Size;
+        step("_timeSize", "_plus");
+        if (pixels("_timeSize") != autoSize + 1) throw new Exception("Increment must start at the displayed automatic size.");
+        step("_timeSize", "_reset");
+        if (pixels("_timeSize") != 0) throw new Exception("Automatic size was not restored.");
+        enter("_contentWidth", "111 px");
+        step("_contentWidth", "_plus");
+        if (pixels("_contentWidth") != 115) throw new Exception("Width increment should preserve non-preset values.");
+        enter("_contentWidth", "999");
+        if (pixels("_contentWidth") != 320) throw new Exception("Width limit was not applied.");
+        enter("_offset", "-3");
+        press(input("_offset"), Keys.Up);
+        if (pixels("_offset") != -2) throw new Exception("Negative offset increment failed.");
+        input("_offset").Text = "-19";
+        press(input("_offset"), Keys.Escape);
+        if (!form.Visible || pixels("_offset") != -2) throw new Exception("Esc changed the clock or closed the dialog.");
+        step("_offset", "_reset");
+        if (pixels("_offset") != 0) throw new Exception("Clock offset could not be centered.");
+        enter("_dateSize", "bad");
+        if (pixels("_dateSize") != 0) throw new Exception("Invalid size replaced the automatic value.");
         var font = (ComboBox)control("_fontFamily");
         font.SelectedItem = "Arial";
         ((CheckBox)control("_bold")).Checked = true;
-        ((ComboBox)control("_timeSize")).SelectedItem = "16 px";
-        ((ComboBox)control("_dateSize")).SelectedItem = "12 px";
-        ((ComboBox)control("_contentWidth")).SelectedItem = "112 px";
-        ((ComboBox)control("_offset")).SelectedItem = "+4 px";
+        enter("_timeSize", "16");
+        input("_dateSize").Focus();
+        input("_dateSize").Text = "12";
+        enter("_contentWidth", "112");
+        enter("_offset", "+4");
+        font.Focus();
         var first = (Font)value("_f1");
         var second = (Font)value("_f2");
         if (!first.Bold || first.Size != 16 || second.Size != 12 || (int)value("_clockOffset") != 4 ||
@@ -1790,10 +1882,11 @@ internal static class ClockResumeTest
             !(bool)settings.GetField("ClockBold", shared).GetValue(null) ||
             (string)settings.GetField("CustomClockBottom", shared).GetValue(null) != "{农历}")
             throw new Exception("Custom settings did not survive reload.");
-        ((ComboBox)control("_timeSize")).SelectedItem = "48 px";
-        ((ComboBox)control("_dateSize")).SelectedItem = "48 px";
-        ((ComboBox)control("_contentWidth")).SelectedItem = "60 px";
-        ((ComboBox)control("_offset")).SelectedItem = "-24 px";
+        enter("_timeSize", "48");
+        enter("_dateSize", "48");
+        enter("_contentWidth", "60");
+        enter("_offset", "-24");
+        font.Focus();
         fit(54);
         control("_preview").Refresh();
         Snapshot(form, "clock-style-limits");
@@ -1804,7 +1897,8 @@ internal static class ClockResumeTest
                 used + "/" + clock.Height + ", offset " + value("_clockOffset") + ", " + control("_status").Text);
         click("_reset");
         if (date.Text != "{农历}" || ((Font)value("_f1")).Bold || (int)value("_clockOffset") != 0 ||
-            ((ComboBox)control("_timeSize")).SelectedIndex != 0) throw new Exception("Layout reset affected the format.");
+            pixels("_timeSize") != 0 || pixels("_contentWidth") != 0 || pixels("_dateSize") != 0)
+            throw new Exception("Layout reset affected the format.");
         click("_formatTab");
         if (control("_cboClockFontSize").Text != "自动") throw new Exception("Layout reset did not restore automatic sizing.");
         click("_calibrate");
@@ -2103,6 +2197,9 @@ internal static class ClockResumeTest
             ((TextBox)edit.GetField("_box", fields).GetValue(editor)).Text = "上午9点站会";
             ((ComboBox)edit.GetField("_repeat", fields).GetValue(editor)).SelectedIndex = 3;
             ((ComboBox)edit.GetField("_lead", fields).GetValue(editor)).SelectedIndex = 4;
+            var choices = new[] { "_repeat", "_lead", "_recognize" }.Select(n => (Control)edit.GetField(n, fields).GetValue(editor));
+            if (choices.Select(c => c.Top + c.Height / 2).Distinct().Count() != 1)
+                throw new Exception("Quick entry choices and time recognition are not aligned.");
             Snapshot(editor, "widget-entry-rules");
             edit.GetMethod("Save", fields).Invoke(editor, null);
             if (!File.ReadAllText(agenda).Contains("分钟 15 工作日 " + chosen.ToString("yyyy-MM-dd") + "|09:00 站会"))
