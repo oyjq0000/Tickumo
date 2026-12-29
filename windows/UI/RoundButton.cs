@@ -13,6 +13,19 @@ namespace ChinaClock
         public bool Primary;
         public Color Accent, TextC, NeutralBg, NeutralBorder;
 
+        internal bool Quiet;
+        private PanelPalette _palette;
+
+        internal static RoundButton SettingsButton(PanelPalette palette, Font font, string text, Size size, bool primary)
+        {
+            return new RoundButton {
+                _palette = palette, Text = text, Font = font, Size = size, TabStop = true,
+                Primary = primary, Accent = palette.Accent, BackColor = palette.Back,
+                TextC = palette.Text, NeutralBg = palette.Dark ? palette.BtnBg : palette.Back,
+                NeutralBorder = palette.FieldBorder
+            };
+        }
+
         public RoundButton()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
@@ -66,7 +79,7 @@ namespace ChinaClock
             g.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
             Color text = TextC;
-            using (GraphicsPath p = Rounded(r, 6))
+            using (GraphicsPath p = Rounded(r, _palette == null ? 6 : (int)Math.Round(6 * g.DpiX / 96f)))
             {
                 if (!Enabled)
                 {
@@ -75,26 +88,36 @@ namespace ChinaClock
                         g.FillPath(brush, p);
                     text = PanelPalette.Blend(BackColor, ink, 0.45f);
                 }
+                else if (Quiet && _palette != null)
+                {
+                    if (_hot || _pressed)
+                        using (var brush = new SolidBrush(_pressed ? _palette.SelBg : _palette.Hover)) g.FillPath(brush, p);
+                }
                 else if (Primary)
                 {
                     // kimi 规范：悬停加深 8%，按下加深 16%
                     Color fill = _pressed ? PanelPalette.Blend(Accent, Color.Black, 0.16f)
                         : _hot ? PanelPalette.Blend(Accent, Color.Black, 0.08f) : Accent;
-                    text = PanelPalette.ContrastText(fill);
+                    text = _palette == null ? PanelPalette.ContrastText(fill) : PanelPalette.ButtonInk(fill);
                     using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, p);
+                    if (_palette != null && PanelPalette.Contrast(fill, BackColor) < 1.3)
+                        using (var pen = new Pen(_palette.Link)) g.DrawPath(pen, p);
                 }
                 else
                 {
-                    using (SolidBrush b = new SolidBrush(_hot ? PanelPalette.Blend(NeutralBg, Color.Black, 0.08f) : NeutralBg))
-                        g.FillPath(b, p);
-                    using (Pen pen = new Pen(_hot ? PanelPalette.Blend(NeutralBorder, Color.Black, 0.12f) : NeutralBorder))
+                    Color hot = _palette == null ? PanelPalette.Blend(NeutralBg, Color.Black, 0.08f) : _palette.Hover;
+                    using (SolidBrush b = new SolidBrush(_hot ? hot : NeutralBg)) g.FillPath(b, p);
+                    Color border = _palette == null ? PanelPalette.Blend(NeutralBorder, Color.Black, .12f)
+                        : PanelPalette.Blend(NeutralBorder, TextC, .16f);
+                    using (Pen pen = new Pen(_hot ? border : NeutralBorder))
                         g.DrawPath(pen, p);
                 }
             }
             if (TabStop && Focused && ShowFocusCues)
                 ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(r, -4, -4), text, Primary ? Accent : NeutralBg);
-            TextRenderer.DrawText(g, Text, Font, r, text,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter;
+            if (_palette != null) flags |= TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+            TextRenderer.DrawText(g, Text, Font, r, text, flags);
         }
     }
 }

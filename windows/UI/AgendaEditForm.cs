@@ -68,8 +68,8 @@ namespace ChinaClock
 
             // 提前提醒（N 天前弹提醒，0=不提前；对 一次性/跨天/每年公历/每年农历/倒数 生效——
             // 农历按当年实际发生日换算，见 AdvanceDue 的 TryNextLunarOccurrence）
-            FieldLabel(padL, y, "提前提醒");
-            _nudAdv = new NumericUpDown();
+            FieldLabel(padL, y, "提前天数");
+            _nudAdv = new RoundNumericUpDown { BackColor = P.FieldBg, ForeColor = P.Text, BorderColor = P.FieldBorder, Accent = P.Link };
             _nudAdv.Minimum = 0;
             _nudAdv.Maximum = 99;
             _nudAdv.Font = _fText;
@@ -123,7 +123,7 @@ namespace ChinaClock
 
             // 时间（勾选「定时提醒」后用选择器挑时:分，避免手写格式出错）
             FieldLabel(padL, y, "时间");
-            _cbTime = new CheckBox();
+            _cbTime = new SettingsCheck(P, Scale);
             _cbTime.Text = "定时提醒";
             _cbTime.Font = _fText;
             _cbTime.ForeColor = P.Text;
@@ -157,8 +157,8 @@ namespace ChinaClock
             }
             y += Scale(40);
 
-            FieldLabel(padL, y, "定时提前量");
-            _lead = new RoundComboBox(P, Scale(30)) { Font = _fText, AccessibleName = "定时提前量", Enabled = _cbTime.Checked,
+            FieldLabel(padL, y, "提醒时间");
+            _lead = new RoundComboBox(P, Scale(30)) { Font = _fText, AccessibleName = "定时提醒时间", Enabled = _cbTime.Checked,
                 Width = fieldWidth };
             CenterField(_lead, fieldX, y);
             _lead.Items.AddRange(AgendaRuleOptions.LeadLabels);
@@ -194,7 +194,7 @@ namespace ChinaClock
             // 保存预览：将写入的规范行（用户无需记格式）
             _preview = new Label();
             _preview.Font = _fSub;
-            _preview.ForeColor = P.Blue;
+            _preview.ForeColor = P.Sub;
             _preview.BackColor = P.Back;
             _preview.AutoSize = false;
             _preview.UseMnemonic = false;
@@ -206,13 +206,13 @@ namespace ChinaClock
             // 保存 / 取消
             RoundButton cancel = NewBtn("取消", 72, false);
             cancel.TabStop = true;
-            cancel.Location = new Point(ClientSize.Width - padR - cancel.Width, ClientSize.Height - Scale(44));
+            cancel.Location = new Point(ClientSize.Width - padR - Scale(90) - cancel.Width, ClientSize.Height - Scale(44));
             cancel.Click += delegate { Close(); };
             Controls.Add(cancel);
             RoundButton ok = NewBtn("保存", 80, true);
             ok.TabStop = true;
             ok.AccessibleDescription = "Ctrl+Enter 保存日程";
-            ok.Location = new Point(cancel.Left - Scale(10) - ok.Width, cancel.Top);
+            ok.Location = new Point(ClientSize.Width - padR - ok.Width, cancel.Top);
             ok.Click += delegate { Save(); };
             Controls.Add(ok);
 
@@ -248,7 +248,7 @@ namespace ChinaClock
 
         private NumericUpDown MakeNud(string name, int max, int val, int x)
         {
-            NumericUpDown n = new NumericUpDown();
+            NumericUpDown n = new RoundNumericUpDown { BackColor = P.FieldBg, ForeColor = P.Text, BorderColor = P.FieldBorder, Accent = P.Link };
             n.AccessibleName = name;
             n.Minimum = 1;
             n.Maximum = max;
@@ -355,7 +355,10 @@ namespace ChinaClock
             if (_preview == null) return;
             string line, err;
             AgendaItem it = TryBuild(out line, out err);
-            _preview.Text = it != null ? (it.LocalRule ? "仅本地保存　" : "保存后将写入：") + line : err;
+            bool empty = string.IsNullOrWhiteSpace(_tbText.Text);
+            _preview.ForeColor = it != null || empty ? P.Sub : P.Warning;
+            _preview.Text = it != null ? (it.LocalRule ? "仅本地保存　" : "日程预览　") + line
+                : empty ? "输入内容后显示预览。" : err;
         }
 
         private void Save()

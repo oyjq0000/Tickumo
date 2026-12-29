@@ -96,7 +96,7 @@ namespace ChinaClock
 
             _cal = new DbPanel();
             _cal.SetBounds(pad, Scale(CalendarTop), width, Scale(CalendarBottom) - Scale(CalendarTop));
-            _cal.BackColor = P.Dark ? Color.FromArgb(40, 40, 40) : Color.FromArgb(250, 250, 250);
+            _cal.BackColor = P.FieldBg;
             _cal.Paint += CalPaint;
             _cal.MouseMove += CalMove;
             _cal.MouseLeave += delegate { SetHotCell(-1); };
@@ -174,7 +174,7 @@ namespace ChinaClock
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             TextRenderer.DrawText(g, "›", _fClose, TopNext(), P.Text,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-            TextRenderer.DrawText(g, _viewMonth.ToString("yyyy年M月"), _fTitle, TopTitle(), P.Text,
+            TextRenderer.DrawText(g, _viewMonth.ToString("yyyy年M月"), _fHeading, TopTitle(), P.Text,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             string[] names = { "休", "班", "清除" };
             for (int i = 0; i < 3; i++)

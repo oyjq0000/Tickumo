@@ -15,13 +15,11 @@ namespace ChinaClock
         protected RowDialog(string title, int width, int height) : base(title, width, height)
         {
             ShowInTaskbar = false;
-            Font page = RegFont(new Font("Microsoft YaHei UI", 11.5F, FontStyle.Bold));
-            Font rowTitle = RegFont(new Font("Microsoft YaHei UI", 9.5F));
             Content = new DbPanel();
             // 与设置窗的内容区一致：避开外框描边，底部给圆角留 10px。
             Content.Bounds = Rectangle.FromLTRB(Scale(1), Scale(48) + 1, ClientSize.Width - Scale(1), ClientSize.Height - Scale(10));
             Controls.Add(Content);
-            _sheet = new RowSheet(Content, P, Scale, page, rowTitle, _fSub, _fBtn, Apply);
+            _sheet = new RowSheet(Content, P, Scale, _fHeading, _fHeading, _fSub, _fBtn, Apply);
             _sheet.RowY = Scale(16); // 不带页标题的弹窗：第一行离标题栏 16px
         }
 

@@ -145,7 +145,7 @@ namespace ChinaClock
                 recurTip.ForeColor = _subC;
                 recurTip.BackColor = P.Back;
                 recurTip.AutoEllipsis = true;
-                recurTip.Text = "当天另有 " + recur.Count + " 条规则日程，请在「设置 → 日程管理」中修改";
+                recurTip.Text = "另有 " + recur.Count + " 条规则日程，请到「本地日程」修改";
                 Controls.Add(recurTip);
             }
 

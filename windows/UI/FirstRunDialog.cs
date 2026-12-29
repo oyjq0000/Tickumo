@@ -31,7 +31,7 @@ namespace ChinaClock
                 Font = _fText, ForeColor = P.Text, AutoSize = true,
                 Location = new Point(Scale(17), Scale(51))
             });
-            _autoStart = new CheckBox {
+            _autoStart = new SettingsCheck(P, Scale) {
                 Text = "开机自启（推荐）", Checked = true, AutoSize = true,
                 Font = _fText, ForeColor = P.Text, BackColor = P.Back,
                 Location = new Point(Scale(20), Scale(85)), TabIndex = 0

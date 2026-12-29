@@ -18,7 +18,7 @@ namespace ChinaClock
             ShowInTaskbar = false;
             Controls.Add(new Label { Text = "勾选要显示的入口。「更多」始终保留。",
                 Font = _fSub, ForeColor = P.Sub, AutoSize = true, Location = new Point(Scale(21), Scale(53)) });
-            _list = new CheckedListBox
+            _list = new SettingsList(P, Scale)
             {
                 AccessibleName = "月历工具栏入口", CheckOnClick = true, Font = _fText, BackColor = P.BtnBg,
                 ForeColor = P.Text, BorderStyle = BorderStyle.None, IntegralHeight = false,

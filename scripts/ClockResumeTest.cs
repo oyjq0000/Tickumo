@@ -61,12 +61,14 @@ internal static class ClockResumeTest
             if (args.Length > 1 && args[1] == "--resize") { CheckWidgetResizing(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--about") { CheckAboutPage(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--widget-settings") { CheckWidgetSettingsPage(app, data); return 0; }
+            if (args.Length > 1 && args[1] == "--settings-modal") { Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException); CheckSettingsModals(app); return 0; }
             if (args.Length > 1 && args[1] == "--owned-modal") { CheckOwnedModal(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--toolbar") { CheckToolbar(app, data); return 0; }
             // 窗口过程里抛出的异常要直接冒到测试里，否则私有桌面上会弹出一个没人能点的异常对话框。
             if (args.Length > 1 && args[1] == "--dropdown") { Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException); CheckDropdownList(app); CheckCalDavDialog(app); return 0; }
             Check(app);
             CheckOwnedModal(app, data);
+            CheckSettingsModals(app);
             CheckAgendaFocus(app);
             CheckFirstRun(app, data);
             CheckQuotaDemo(app);
@@ -165,6 +167,53 @@ internal static class ClockResumeTest
                 Console.WriteLine("PASS hidden native clock releases tray slot and resumes after restore.");
             }
             CheckClockMenu(app, clock);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckSettingsModals(Assembly app)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var settingsType = app.GetType("ChinaClock.SettingsForm", true);
+        var editType = app.GetType("ChinaClock.IcsEditForm", true);
+        using (var settings = (Form)Activator.CreateInstance(settingsType, null, 3))
+        using (var list = (Form)Activator.CreateInstance(app.GetType("ChinaClock.IcsForm", true), new object[] { null }))
+        using (var edit = (Form)Activator.CreateInstance(editType, fields, null, new object[] { null }, null))
+        {
+            settings.Show();
+            Application.DoEvents();
+            Exception failure = null;
+            Action<Form, Form> check = delegate(Form owner, Form modal)
+            {
+                Form shade = owner.OwnedForms.Single(f => f != modal);
+                if (!shade.Visible || shade.ShowInTaskbar || shade.Bounds != owner.Bounds ||
+                    !IsAbove(modal, shade) || !IsAbove(shade, owner) || IsWindowEnabled(owner.Handle))
+                    throw new Exception("Settings overlay obscures the active dialog or misses its owner.");
+            };
+            edit.Shown += delegate
+            {
+                try { check(list, edit); }
+                catch (Exception ex) { failure = ex; }
+                finally { edit.Close(); }
+            };
+            list.Shown += delegate
+            {
+                try
+                {
+                    check(settings, list);
+                    edit.ShowDialog(list);
+                    if (list.OwnedForms.Length != 0 || !IsWindowEnabled(list.Handle))
+                        throw new Exception("Closing the editor left an overlay on the list.");
+                    check(settings, list);
+                }
+                catch (Exception ex) { failure = ex; }
+                finally { list.Close(); }
+            };
+            list.ShowDialog(settings);
+            if (failure != null) throw failure;
+            if (settings.OwnedForms.Length != 0 || !IsWindowEnabled(settings.Handle))
+                throw new Exception("Closing the subscription list did not restore settings.");
+            Console.WriteLine("PASS nested settings dialogs dim only their owners and release both overlays.");
         }
     }
 
@@ -292,6 +341,25 @@ internal static class ClockResumeTest
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool HasDarkTextOnOrange(Control button)
+    {
+        // TextC only describes neutral buttons. Check the painted confirmation, including in dark mode.
+        using (var bitmap = new Bitmap(button.Width, button.Height))
+        {
+            button.DrawToBitmap(bitmap, button.ClientRectangle);
+            Color fill = bitmap.GetPixel(bitmap.Width / 8, bitmap.Height / 2);
+            if (fill.R <= fill.G || fill.G <= fill.B) return false;
+            for (int y = bitmap.Height / 4; y < bitmap.Height * 3 / 4; y++)
+                for (int x = bitmap.Width / 4; x < bitmap.Width * 3 / 4; x++)
+                {
+                    Color ink = bitmap.GetPixel(x, y);
+                    if (ink.R < 90 && ink.G < 90 && ink.B < 100) return true;
+                }
+            return false;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void CheckAboutPage(Assembly app, string data)
     {
         const BindingFlags f = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
@@ -384,7 +452,7 @@ internal static class ClockResumeTest
                 Snapshot(form, "update" + suffix);
                 if (heading.Text != "发现新版本 " + newer || primary.Text != "确认更新" || !primary.Visible || !primary.Enabled ||
                     !(bool)primary.GetType().GetField("Primary", f).GetValue(primary) ||
-                    (Color)primary.GetType().GetField("TextC", f).GetValue(primary) != Color.White ||
+                    !HasDarkTextOnOrange(primary) ||
                     notes.UseMnemonic || !notes.Text.Contains("圆角") || (bool)installing.GetValue(updates) || (bool)editing.Invoke(null, null))
                     throw new Exception("Missing release details or confirmation.");
                 // A long log scrolls inside the capped box instead of stretching the page.
@@ -486,9 +554,10 @@ internal static class ClockResumeTest
                 foreach (string option in key.Items)
                     if (TextRenderer.MeasureText(option, key.Font).Width > key.Width - (int)Math.Ceiling(key.Font.GetHeight() * 2.2))
                         throw new Exception("Clipped keyboard shortcut: " + option);
-            // The show switch is labelled so it reads as "show on the desktop"; the adjust button has no ellipsis.
+            // The desktop heading labels the group. Each switch must still identify its widget to screen readers.
             for (int i = 0; i < 3; i++)
-                if (!adjust[i].Visible || !adjust[i].Enabled || adjust[i].Text.EndsWith("…") || enabled[i].Text != "在桌面显示" ||
+                if (!adjust[i].Visible || !adjust[i].Enabled || adjust[i].Text.EndsWith("…") || enabled[i].Text.Length != 0 ||
+                    enabled[i].AccessibleName != "在桌面显示" + new[] { "今日小卡", "倒数日", "常驻月历" }[i] ||
                     enabled[i].Right > adjust[i].Left ||
                     Math.Abs(adjust[i].Top + adjust[i].Height / 2 - enabled[i].Top - enabled[i].Height / 2) > 4)
                     throw new Exception("Widget " + i + " needs a labelled show switch beside its adjust button.");

@@ -54,10 +54,12 @@ namespace ChinaClock
         private Font _label, _sub, _icon;
         private bool _newGroup, _keepOpen;
         private readonly Control _actionOwner;
+        private readonly int _width;
 
-        internal ThemedMenu(Control actionOwner)
+        internal ThemedMenu(Control actionOwner, int width = 248)
         {
             _actionOwner = actionOwner;
+            _width = width;
             AutoSize = false;
             ShowImageMargin = ShowCheckMargin = false;
             Renderer = new MenuRenderer();
@@ -130,7 +132,7 @@ namespace ChinaClock
         // 月历按钮弹出前需要精确尺寸，用于将菜单对准按钮并避开屏幕边缘。
         internal void MeasureMenu()
         {
-            Size size = new Size(S(248), Arrange());
+            Size size = new Size(S(_width), Arrange());
             if (Size != size) Size = size;
         }
 
@@ -148,7 +150,7 @@ namespace ChinaClock
 
         private int Arrange()
         {
-            int x = S(7), width = S(248) - 2 * x, y = S(7), viewIndex = 0;
+            int x = S(7), width = S(_width) - 2 * x, y = S(7), viewIndex = 0;
             _rules.Clear();
             foreach (Command item in Items)
             {
@@ -239,6 +241,7 @@ namespace ChinaClock
             Color disabled = PanelPalette.Blend(p.Back, p.Text, .45f);
             Color icon = !item.Enabled ? disabled : item.NewEntry ? accent : item.CloseCard ? p.Red : p.Sub;
             Color ink = !item.Enabled ? disabled : item.CloseCard && item.Selected ? p.RestFg : p.Text;
+            if (item.Enabled && item.CloseCard && _actionOwner is ThemedDialog) ink = p.Red;
             TextRenderer.DrawText(g, item.Icon, _icon, new Rectangle(S(7), 0, S(22), h), icon, center);
             int right = w - S(10);
             if (item.Detail.Length > 0 || item.Checked)

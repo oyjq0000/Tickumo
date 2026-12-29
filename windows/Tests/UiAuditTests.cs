@@ -27,6 +27,9 @@ namespace ChinaClock
             SecondTimezoneSetting(check);
             SettingsTextSpacing(check);
             SettingsThemeSwitch(check);
+            SettingsColors(check);
+            SettingsCheckRepaint(check);
+            SubscriptionRows(check);
             SettingsControlConsistency(check);
             SettingsPages(check);
             HolidayHeaderLayout(check);
@@ -1403,6 +1406,106 @@ namespace ChinaClock
             finally { Settings.ThemeMode = saved; Settings.Accent = savedAccent; Settings.Save(); }
         }
 
+        private static void SettingsColors(Action<string, bool, string> check)
+        {
+            int mode = Settings.ThemeMode;
+            string accent = Settings.Accent;
+            try
+            {
+                bool readable = true;
+                foreach (int theme in new[] { 1, 2 })
+                foreach (string color in new[] { Settings.DefaultAccent, "#FFFFFF", "#000000", "#4472C4", "#FFFF00" })
+                {
+                    Settings.ThemeMode = theme;
+                    Settings.Accent = color;
+                    var p = PanelPalette.ForSettings();
+                    foreach (Color ink in new[] { p.Text, p.Sub, p.Link, p.Red, p.Warning })
+                        readable &= PanelPalette.Contrast(ink, p.Back) >= 4.5;
+                    readable &= PanelPalette.Contrast(p.Link, p.SelBg) >= 4.5;
+                    foreach (float shade in new[] { 0f, .08f, .16f })
+                    {
+                        Color fill = PanelPalette.Blend(p.Accent, Color.Black, shade);
+                        readable &= PanelPalette.Contrast(PanelPalette.ButtonInk(fill), fill) >= 4.5;
+                    }
+                }
+                check("深浅主题和自选强调色下设置文字与按钮对比度至少为 4.5", readable, "");
+                check("设置主按钮在品牌橙上使用深紫字",
+                    PanelPalette.ButtonInk(ColorTranslator.FromHtml(Settings.DefaultAccent)) == PanelPalette.BrandInk, "");
+            }
+            finally { Settings.ThemeMode = mode; Settings.Accent = accent; }
+        }
+
+        // 正常切页时 CheckBox 会拿到其他控件用过的缓冲区，空白位图无法复现残字。
+        private static void SettingsCheckRepaint(Action<string, bool, string> check)
+        {
+            var paint = typeof(SettingsCheck).GetMethod("OnPaint", PrivateInstance);
+            bool clean = true;
+            foreach (bool toggle in new[] { true, false })
+            using (var box = new SettingsCheck(PanelPalette.ForSettings(), n => n, toggle))
+            using (var image = new Bitmap(160, 26))
+            using (var graphics = Graphics.FromImage(image))
+            {
+                box.Size = image.Size;
+                box.BackColor = Color.White;
+                foreach (bool on in new[] { true, false })
+                {
+                    box.Checked = on;
+                    box.Text = on ? "每日自动更新" : "";
+                    graphics.Clear(Color.Magenta);
+                    using (var args = new PaintEventArgs(graphics, box.ClientRectangle))
+                        paint.Invoke(box, new object[] { args });
+                    clean &= image.GetPixel(0, 0).ToArgb() == box.BackColor.ToArgb()
+                        && image.GetPixel(145, 13).ToArgb() == box.BackColor.ToArgb();
+                }
+            }
+            check("设置开关和复选框在复用的绘图缓冲区上不残留旧文字", clean, "");
+        }
+
+        private static void SubscriptionRows(Action<string, bool, string> check)
+        {
+            var sources = (List<IcsSource>)typeof(IcsSubscriptions).GetField("Sources",
+                BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            var saved = sources.ToArray();
+            try
+            {
+                sources.Clear();
+                var first = new IcsSource("", null, "测试日历", 0) {
+                    UpdatedUtc = DateTime.UtcNow,
+                    View = new IcsView("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:one\r\n" +
+                        "DTSTART;VALUE=DATE:20261229\r\nSUMMARY:测试\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+                        TimeZoneInfo.Utc, new DateTime(2026, 12, 29))
+                };
+                sources.Add(first);
+                using (var list = new IcsForm(null))
+                {
+                    var panel = Read<Panel>(list, "_list");
+                    var refresh = Read<RoundButton>(list, "_refresh");
+                    var p = PanelPalette.ForSettings();
+                    bool muted = false, view = false, menu = false;
+                    foreach (Control c in panel.Controls[0].Controls)
+                    {
+                        if (c is Label && c.Text.Contains("1 条日程")) muted = c.ForeColor == p.Sub;
+                        var b = c as RoundButton;
+                        if (b == null || !b.Quiet || !b.TabStop) continue;
+                        if (b.Text == "查看日程") view = b.TextC == p.Link;
+                        if (b.AccessibleName.Contains("更多操作")) menu = true;
+                    }
+                    check("单订阅保留日程和更多操作，正常状态不整行染色",
+                        muted && view && menu && refresh.Text == "刷新", "");
+                    first.Error = "无法连接";
+                    sources.Add(new IcsSource("", null, "新日历", 1) { Error = "链接错误" });
+                    typeof(IcsForm).GetMethod("Rebuild", PrivateInstance).Invoke(list, null);
+                    bool cached = false, missing = false;
+                    foreach (Control c in panel.Controls[0].Controls)
+                        if (c.Text.Contains("仍显示上次的日程")) cached = c.ForeColor == p.Warning;
+                    foreach (Control c in panel.Controls[1].Controls)
+                        if (c.Text == "链接错误") missing = c.ForeColor == p.Red;
+                    check("多订阅区分旧日程可用与首次读取失败", cached && missing && refresh.Text == "全部刷新", "");
+                }
+            }
+            finally { sources.Clear(); sources.AddRange(saved); }
+        }
+
         private static void SettingsControlConsistency(Action<string, bool, string> check)
         {
             using (var clockPage = new SettingsForm(null, SettingsForm.ClockPage))
@@ -1531,7 +1634,7 @@ namespace ChinaClock
                         var mouse = new MouseEventArgs(MouseButtons.Left, 1, r.Left + r.Width / 2, r.Top + r.Height / 2, 0);
                         click.Invoke(nav, new object[] { mouse });
                         clicks &= Read<int>(form, "_page") == pages[row]
-                            && HasRow(Read<Panel>(form, "_content"), items[pages[row]]);
+                            && HasRow(Read<Panel>(form, "_content"), pages[row] == SettingsForm.DesktopPage ? "桌面显示" : items[pages[row]]);
                         keys.Invoke(form, new object[] { new Message(), Keys.Control | Keys.Tab });
                         cycling &= Read<int>(form, "_page") == pages[(row + 1) % pages.Length];
                         keys.Invoke(form, new object[] { new Message(), Keys.Control | Keys.Shift | Keys.Tab });
@@ -1604,8 +1707,8 @@ namespace ChinaClock
                         HasRow(clockRows, "显示本地时间") && HasRow(clockRows, "任务栏时间")
                         && !HasRow(clockRows, "系统时间设置") && HasButton(clockRows, "系统时间设置"), "");
                     check("日程与提醒页留提醒、日程和假日，同步入口去了备份与同步页",
-                        HasRow(agendaRows, "保存提醒历史") && HasRow(agendaRows, "日程提醒提前") && HasRow(agendaRows, "日程管理")
-                        && HasRow(agendaRows, "节假日配置") && HasRow(agendaRows, "假日数据") && !HasRow(agendaRows, "飞书同步")
+                        HasRow(agendaRows, "保存提醒历史") && HasRow(agendaRows, "提前提醒") && HasRow(agendaRows, "本地日程")
+                        && HasRow(agendaRows, "节假日标记") && HasRow(agendaRows, "假日数据") && !HasRow(agendaRows, "飞书同步")
                         && HasRow(syncRows, "日历订阅（ICS）") && HasRow(syncRows, "飞书同步") && HasRow(syncRows, "CalDAV · iCloud")
                         && HasRow(syncRows, "导出配置") && HasRow(syncRows, "导入配置") && HasRow(syncRows, "MCP 接入（本地 AI）")
                         && HasButton(syncRows, "预览提示词") && RowCount(syncRows) == 6, "");
@@ -1691,6 +1794,8 @@ namespace ChinaClock
                     previous.Right <= title.Left && title.Right <= next.Left
                     && title.Left + title.Width / 2 == (previous.Right + next.Left) / 2, "");
 
+                check("节假日标题可完整显示双位月份",
+                    TextRenderer.MeasureText("2026年12月", Base<Font>(form, "_fHeading")).Width <= title.Width, "");
                 DateTime before = Read<DateTime>(form, "_viewMonth");
                 form.GetType().GetMethod("TopClick", PrivateInstance).Invoke(form,
                     new object[] { null, new MouseEventArgs(MouseButtons.Left, 1, next.X + 2, next.Y + 2, 0) });

@@ -21,7 +21,8 @@ namespace ChinaClock
         protected float _s;
         private Rectangle _closeRect;
         private bool _closeHot;
-        protected Font _fTitle, _fText, _fSub, _fBtn, _fClose;
+        private DialogShade _shade;
+        protected Font _fTitle, _fHeading, _fText, _fSub, _fBtn, _fClose;
         private readonly List<Font> _fonts = new List<Font>();
 
         [DllImport("user32.dll")] private static extern bool ReleaseCapture();
@@ -29,7 +30,7 @@ namespace ChinaClock
 
         protected ThemedDialog(string title, int w, int h)
         {
-            P = PanelPalette.Load();
+            P = PanelPalette.ForSettings();
             Text = title;
             Icon = AppIcon.Shared;          // Alt-Tab 处显示品牌图标（三个结构化弹窗共用）
             FormBorderStyle = FormBorderStyle.None;
@@ -49,11 +50,11 @@ namespace ChinaClock
             _s = 1f;
             try { using (Graphics g = CreateGraphics()) _s = g.DpiX / 96f; } catch { }
             BackColor = P.Back;
-            _fTitle = RegFont(new Font("Microsoft YaHei UI", 11F, FontStyle.Bold));
-            _fText = RegFont(new Font("Microsoft YaHei UI", 9F));
-            _fSub = RegFont(new Font("Microsoft YaHei UI", 8.25F));
-            _fBtn = RegFont(new Font("Microsoft YaHei UI", 9F));
-            _fClose = RegFont(new Font("Segoe UI", 12F));
+            _fTitle = RegFont(SettingsStyle.Title(Scale));
+            _fHeading = RegFont(SettingsStyle.Heading(Scale));
+            _fText = _fBtn = RegFont(SettingsStyle.Body(Scale));
+            _fSub = RegFont(SettingsStyle.Caption(Scale));
+            _fClose = RegFont(new Font("Segoe UI", Scale(19), GraphicsUnit.Pixel));
             UiDraw.EnableCorners(this, () => Scale(10), () => P);
             ResizeTo(w, h); // U3：构造期与运行时改尺寸共用同一套计算，避免两份逻辑漂移
         }
@@ -75,6 +76,67 @@ namespace ChinaClock
                 // 夹回工作区：owner 贴边或弹窗大于 owner 时不至于跑出屏幕
                 Location = new Point(Math.Max(wa.Left, Math.Min(x, wa.Right - Width)),
                     Math.Max(wa.Top, Math.Min(y, wa.Bottom - Height)));
+                // 只压暗直接父窗。独立打开的编辑器、月历和非模态教程保持可见。
+                if (Modal && (Owner is SettingsForm || Owner is ThemedDialog) && Owner.Visible && _shade == null)
+                {
+                    _shade = new DialogShade(Owner, Scale(10), P.Dark);
+                    _shade.Show(Owner);
+                    _shade.Enabled = false;
+                }
+            }
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            if (!Visible) RemoveShade();
+            base.OnVisibleChanged(e);
+        }
+
+        private void RemoveShade()
+        {
+            if (_shade == null) return;
+            _shade.Dispose();
+            _shade = null;
+        }
+
+        // 与父窗一起最小化、移动和关闭，不抢焦点、不进任务栏，也不截取父窗中的凭据。
+        private sealed class DialogShade : Form
+        {
+            private readonly Form _parent;
+            private readonly int _radius;
+
+            internal DialogShade(Form parent, int radius, bool dark)
+            {
+                _parent = parent;
+                _radius = radius;
+                AutoScaleMode = AutoScaleMode.None;
+                FormBorderStyle = FormBorderStyle.None;
+                ShowInTaskbar = false;
+                StartPosition = FormStartPosition.Manual;
+                BackColor = dark ? Color.Black : Color.FromArgb(21, 18, 34);
+                Opacity = dark ? .32 : .15;
+                FollowParent(null, EventArgs.Empty);
+                parent.LocationChanged += FollowParent;
+                parent.SizeChanged += FollowParent;
+            }
+
+            protected override bool ShowWithoutActivation { get { return true; } }
+
+            private void FollowParent(object sender, EventArgs e)
+            {
+                if (_parent.WindowState == FormWindowState.Minimized) return;
+                Bounds = _parent.Bounds;
+                Region = UiDraw.WindowRegion(ClientRectangle, _radius);
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    _parent.LocationChanged -= FollowParent;
+                    _parent.SizeChanged -= FollowParent;
+                }
+                base.Dispose(disposing);
             }
         }
 
@@ -102,22 +164,15 @@ namespace ChinaClock
         // 底部按钮（与设置窗一致的中性/主按钮）
         protected RoundButton NewBtn(string text, int w, bool primary)
         {
-            RoundButton b = new RoundButton();
-            b.Text = text;
-            b.Size = new Size(Scale(w), Scale(30));
-            b.Font = _fBtn;
-            b.Primary = primary;
-            b.Accent = P.Accent;
-            if (primary) b.TextC = Color.White;
-            else { b.TextC = P.Text; b.NeutralBg = P.BtnBg; b.NeutralBorder = P.Border; }
-            return b;
+            return RoundButton.SettingsButton(P, _fBtn, text, new Size(Scale(w), Scale(30)), primary);
         }
 
         // 圆角小徽章（类型/休班标签）
         protected void DrawChip(Graphics g, Rectangle r, string text, Color bg, Color fg)
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, UiDraw.RoundedPath(r, r.Height / 2));
+            using (var path = UiDraw.RoundedPath(r, r.Height / 2))
+            using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, path);
             TextRenderer.DrawText(g, text, _fSub, r, fg,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         }
@@ -139,17 +194,20 @@ namespace ChinaClock
         {
             Panel box = new Panel();
             box.Size = new Size(w, h);
-            Color bg = P.Dark ? Color.FromArgb(40, 40, 40) : Color.FromArgb(250, 250, 250);
-            Color bd = P.Dark ? Color.FromArgb(72, 72, 72) : Color.FromArgb(216, 216, 216);
+            // 时钟模板切换时输入框会变宽或变窄，右侧圆角也要按新宽度重绘。
+            box.SizeChanged += delegate { box.Invalidate(); };
+            Color bg = P.FieldBg;
+            tb.GotFocus += delegate { box.Invalidate(); };
+            tb.LostFocus += delegate { box.Invalidate(); };
             box.Paint += delegate(object s, PaintEventArgs e2)
             {
                 Graphics g = e2.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 Rectangle rb = new Rectangle(0, 0, box.Width - 1, box.Height - 1);
-                using (GraphicsPath p = UiDraw.RoundedPath(rb, 6))
+                using (GraphicsPath p = UiDraw.RoundedPath(rb, Scale(6)))
                 {
                     using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, p);
-                    using (Pen pen = new Pen(bd)) g.DrawPath(pen, p);
+                    using (Pen pen = new Pen(tb.Focused ? P.Link : P.FieldBorder)) g.DrawPath(pen, p);
                 }
             };
             tb.BorderStyle = BorderStyle.None;
@@ -172,8 +230,8 @@ namespace ChinaClock
             TextRenderer.DrawText(g, Text, _fTitle, new Rectangle(Scale(16), 0, ClientSize.Width - Scale(64), Scale(48)), P.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             if (_closeHot)
-                using (SolidBrush b = new SolidBrush(P.Hover))
-                    g.FillPath(b, UiDraw.RoundedPath(_closeRect, Scale(6)));
+                using (var path = UiDraw.RoundedPath(_closeRect, Scale(6)))
+                using (SolidBrush b = new SolidBrush(P.Hover)) g.FillPath(b, path);
             TextRenderer.DrawText(g, "×", _fClose, _closeRect, _closeHot ? P.Text : P.Sub,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
@@ -214,6 +272,7 @@ namespace ChinaClock
         {
             // 模态窗 FormClosed 后，列表失焦仍会重绘，保存失败也可能再次 ShowDialog。
             // 等子控件销毁后再释放共享字体。
+            if (disposing) RemoveShade();
             base.Dispose(disposing);
             if (!disposing) return;
             foreach (Font f in _fonts) f.Dispose();

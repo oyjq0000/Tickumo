@@ -28,7 +28,7 @@ namespace ChinaClock
         private void BuildDesktop()
         {
             var w = Settings.Widgets;
-            AddPageTitle("桌面");
+            AddPageTitle("桌面显示");
             string[] titles = { "今日小卡", "倒数日", "常驻月历" };
             for (int i = 0; i < titles.Length; i++)
             {
@@ -43,10 +43,7 @@ namespace ChinaClock
                         if (dialog.ShowDialog(this) == DialogResult.OK && _clock != null) _clock.SyncWidgets();
                     }
                 };
-                // 勾选框带上“在桌面显示”几个字，才看得出它是显示开关。
-                var cb = _widgetChecks[i] = NewCheck(w.Enabled[i]);
-                cb.Text = "在桌面显示";
-                cb.AccessibleName = "在桌面显示" + titles[i];
+                var cb = _widgetChecks[i] = ShowSwitch(NewCheck(w.Enabled[i]), titles[i]);
                 _sheet.AddRow(titles[i], SwitchRow(cb, adjust));
             }
 
@@ -55,14 +52,14 @@ namespace ChinaClock
             RoundButton companion = NewButton("调整", Scale(64), false);
             companion.AccessibleName = "调整桌面伙伴";
             companion.Click += delegate { OpenCompanionDialog(); };
-            _sheet.AddRow("桌面伙伴", SwitchRow(ShowSwitch(_cbCompanion, "显示桌面伙伴"), companion));
+            _sheet.AddRow("桌面伙伴", SwitchRow(ShowSwitch(_cbCompanion, "桌面伙伴"), companion));
 
             _cbQuota = NewCheck(Settings.QuotaEnabled);
             RoundButton quota = NewButton("调整", Scale(64), false);
             quota.AccessibleName = "调整订阅额度";
             quota.Click += delegate { OpenQuotaDialog(); };
-            _sheet.AddRow("订阅额度", SwitchRow(ShowSwitch(_cbQuota, "显示订阅额度"), quota),
-                "显示订阅的剩余额度，最多同时查看三个订阅。");
+            _sheet.AddRow("订阅额度", SwitchRow(ShowSwitch(_cbQuota, "订阅额度"), quota),
+                "最多显示 3 个订阅的剩余额度。");
 
             // 两个快捷键为三个组件共用或不属于任何单个组件，留在页面上；
             // 「显示日程标题」只作用于单张卡，在各组件的「调整」弹窗里。
@@ -84,10 +81,10 @@ namespace ChinaClock
             return row;
         }
 
-        private CheckBox ShowSwitch(CheckBox check, string accessibleName)
+        // 标题说明开关用途，读屏时每个开关仍有独立的完整名称。
+        private static CheckBox ShowSwitch(CheckBox check, string name)
         {
-            check.Text = "在桌面显示";
-            check.AccessibleName = accessibleName;
+            check.AccessibleName = "在桌面显示" + name;
             return check;
         }
 

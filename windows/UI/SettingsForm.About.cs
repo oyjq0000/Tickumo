@@ -260,6 +260,7 @@ namespace ChinaClock
             _aboutHeading.Text = u.Installing ? "正在下载并校验…" : u.Checking ? "正在检查更新…" :
                 r != null ? (upgrade ? ReleaseNotice(r.Tag) : BuildVersion.Label != BuildVersion.Number ? "刻豆预览版" : "已是最新版本") :
                 u.Status != null ? "暂时无法检查更新" : knownNewer ? ReleaseNotice(known) : "尚未检查更新";
+            _aboutHeading.ForeColor = !busy && r == null && u.Status != null ? P.Warning : P.Text;
             if (_displayed != r || r == null)
             {
                 _aboutNotes.Text = u.Checking ? "正在获取版本信息…" : r == null ? u.Status ?? (knownNewer
@@ -282,14 +283,11 @@ namespace ChinaClock
             _aboutLater.Visible = _aboutSkip.Visible = _aboutPrimary.Visible = offer;
             if (r != null)
             {
-                // 没有校验信息时退成中性按钮，文字和边框也要跟着换，浅色主题下才不会白字白底。
+                // 没有校验信息时仅提供中性样式的手动下载。
                 bool verified = r.Digest != null;
                 _aboutPrimary.Text = verified ? "确认更新" : "手动下载";
                 _aboutPrimary.AccessibleName = _aboutPrimary.Text;
                 _aboutPrimary.Primary = verified;
-                _aboutPrimary.NeutralBg = P.BtnBg;
-                _aboutPrimary.NeutralBorder = P.Border;
-                _aboutPrimary.TextC = verified ? Color.White : P.Text;
                 _aboutPrimary.Invalidate();
             }
             _aboutCheck.Invalidate();

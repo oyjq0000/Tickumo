@@ -309,7 +309,7 @@ namespace ChinaClock
             _status.ForeColor = _invalid ? P.Red : P.Sub;
             if (_invalid) _status.Text = "格式无效，已保留上次有效的设置。";
             else if (_clock == null || _clock.IsDisposed || _clock.ClockTextWidth == 0)
-                _status.Text = "按任务栏实际宽度调整，优先保留时间";
+                _status.Text = "自动适应任务栏宽度，优先显示时间";
             else
             {
                 string note = _clock.FitNote;
@@ -378,7 +378,7 @@ namespace ChinaClock
 
         private CheckBox Check(string text, string name, bool value, int x, int center)
         {
-            var check = new CheckBox
+            var check = new SettingsCheck(P, Scale)
             {
                 Text = text, AutoSize = true, Checked = value, Font = _fText, ForeColor = P.Text,
                 BackColor = P.Back, AccessibleName = name, Left = Scale(x)
@@ -402,7 +402,8 @@ namespace ChinaClock
         private void SetSelected(RoundButton button, bool selected)
         {
             button.Primary = selected;
-            button.TextC = selected ? Color.White : P.Text;
+            button.TextC = P.Text;
+            if (button != _done) button.Accent = P.SelBg;
             button.Invalidate();
         }
 

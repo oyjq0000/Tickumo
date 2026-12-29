@@ -33,7 +33,7 @@ namespace ChinaClock
                 using (var brush = new SolidBrush(IcsSubscriptions.Colors[source.ColorIndex]))
                     e.Graphics.FillEllipse(brush, Scale(12), Scale(8), Scale(11), Scale(11));
             };
-            Caption(_preview, source.Name, 32, 0, 332, 26, false);
+            Caption(_preview, source.Name, 32, 0, 332, 26, false).Font = _fHeading;
             _status = Caption(_preview, "", 32, 26, 335, 22, true);
             _notice = Caption(_preview, "", 32, 48, 556, 22, true);
             _upcoming = ButtonAt(_preview, "", 374, 8, 112, false, delegate { Filter(true); });
@@ -61,7 +61,7 @@ namespace ChinaClock
             _preview.Controls.Add(_events);
             _empty = Caption(_preview, "", 20, 130, 564, 130, false);
             _empty.TextAlign = ContentAlignment.MiddleCenter;
-            _hint = Caption(_preview, "点击日程可在月历中查看当天详情", 10, 382, 420, 31, true);
+            _hint = Caption(_preview, "点击日程，在月历中查看详情", 10, 382, 420, 31, true);
             _back = ButtonAt(_preview, "返回订阅", 484, 382, 110, false, BackToList);
             UpdatePreview();
             Invalidate();
@@ -71,8 +71,8 @@ namespace ChinaClock
         {
             _status.Text = SyncStatus(_source);
             string warning = Warning(_source);
-            _status.ForeColor = warning.Length > 0 || _source.Busy ? P.Sub : P.Good;
-            _notice.ForeColor = warning.Length > 0 ? P.Red : P.Sub;
+            _status.ForeColor = P.Sub;
+            _notice.ForeColor = warning.Length > 0 ? P.Warning : P.Sub;
             var view = _source.View;
             _notice.Text = warning.Length > 0 ? warning
                 : "同步范围  " + view.FirstDate.ToString("yyyy-MM-dd") + " 至 " + view.LastDate.ToString("yyyy-MM-dd");
@@ -92,8 +92,7 @@ namespace ChinaClock
             _todayOnly = upcoming;
             _upcoming.Primary = upcoming;
             _all.Primary = !upcoming;
-            _upcoming.TextC = upcoming ? Color.White : P.Text;
-            _all.TextC = upcoming ? P.Text : Color.White;
+            _upcoming.Accent = _all.Accent = P.SelBg;
             _upcoming.Invalidate();
             _all.Invalidate();
             HoverEvent(-1);
@@ -146,7 +145,7 @@ namespace ChinaClock
             string time = item.Date < date ? "进行中" : item.Time ?? "全天";
             if (item.EndDate > date) time += " 至 " + item.EndDate.ToString("MM-dd");
             TextRenderer.DrawText(e.Graphics, day, _fText, new Rectangle(Scale(8), r.Y, Scale(134), r.Height),
-                date == _snapshot.Today ? P.Accent : P.Text, flags);
+                date == _snapshot.Today ? P.Link : P.Text, flags);
             TextRenderer.DrawText(e.Graphics, time, _fSub, new Rectangle(Scale(148), r.Y, Scale(100), r.Height), P.Sub, flags);
             TextRenderer.DrawText(e.Graphics, item.Text, _fText, new Rectangle(Scale(252), r.Y, r.Width - Scale(282), r.Height),
                 P.Text, flags);
@@ -175,7 +174,7 @@ namespace ChinaClock
             _source = null;
             _snapshot = null;
             _hover = -1;
-            Text = "日历订阅（ICS）";
+            Text = "日历订阅";
             _manage.Visible = true;
             Rebuild();
             Invalidate();

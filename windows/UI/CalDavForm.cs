@@ -21,7 +21,7 @@ namespace ChinaClock
         public CalDavForm() : base("CalDAV · iCloud 日历", DialogWidth, 436)
         {
             CalDavProfile profile = Settings.CalDav;
-            LabelAt("iCloud 请使用 Apple 账户及应用专用密码。其他服务请填写 HTTPS CalDAV 地址。", 16, 46, 504, 36);
+            LabelAt("iCloud 请用 Apple 账户和应用专用密码。其他服务请填 HTTPS CalDAV 地址。", 16, 46, 504, 36);
             _endpoint = TextAt("服务器地址", profile.IsConfigured ? profile.Endpoint : CalDavProfile.ICloudEndpoint, 88, false);
             _account = TextAt("账号", profile.Account, 124, false);
             _password = TextAt("密码", "", 160, true);
@@ -32,7 +32,7 @@ namespace ChinaClock
             _writer = ChoiceAt("双向同步", 278);
             _writerLabel = FieldLabel(_writer);
             _note = LabelAt("双向同步只选专用「刻豆」日历。订阅只显示在月历和近期日程中。", 16, 316, 504, 20);
-            _feedback = LabelAt(profile.IsConfigured ? CalDavSync.Status : "填写后点「测试并查找日历」，再选择日历并保存。", 16, 341, 504, 48);
+            _feedback = LabelAt(profile.IsConfigured ? CalDavSync.Status : "输入账号和密码，测试连接后选择日历。", 16, 341, 504, 48);
             _save = ButtonAt("保存配置", 16, 92, 391, true, SaveProfile);
             _sync = ButtonAt("立即同步", 119, 92, 391, false, SyncNow);
             _disconnect = ButtonAt("断开连接", 222, 92, 391, false, Disconnect);
@@ -53,6 +53,8 @@ namespace ChinaClock
         private Label FieldLabel(Control field)
         {
             var label = LabelAt(field.AccessibleName, 16, 0, 105, 24);
+            label.Font = _fText;
+            label.ForeColor = P.Text;
             label.TextAlign = ContentAlignment.MiddleLeft;
             label.Top = field.Top + field.Height / 2 - label.Height / 2;
             return label;
@@ -86,6 +88,9 @@ namespace ChinaClock
             bool choices = _tested != null || (configured && InputsMatch(saved));
             foreach (Control c in new Control[] { _subLabel, _subscription, _writerLabel, _writer, _note, _save }) c.Visible = choices;
             _sync.Visible = _disconnect.Visible = configured;
+            _test.Primary = !choices;
+            _test.Invalidate();
+            _disconnect.TextC = P.Red;
             int feedbackY = choices ? 341 : 236, x = 16;
             _feedback.SetBounds(Scale(16), Scale(feedbackY), Scale(504), Scale(48));
             if (!choices && !configured) { ResizeTo(DialogWidth, feedbackY + 48 + 16); return; }
@@ -151,7 +156,7 @@ namespace ChinaClock
         {
             CalDavProfile entered;
             try { entered = Credentials(); }
-            catch (InvalidOperationException ex) { _feedback.Text = ex.Message; return; }
+            catch (InvalidOperationException ex) { Warn(ex.Message); return; }
             Run("正在查找日历…", delegate { return CalDavSync.Client(entered).Discover(); }, delegate(List<CalDavCalendar> found)
             {
                 UpdateChoices(found, entered, "");
@@ -161,10 +166,10 @@ namespace ChinaClock
 
         private void CreateCalendar()
         {
-            if (Settings.FeishuEnabled) { _feedback.Text = CalendarSync.FeishuActive; return; }
+            if (Settings.FeishuEnabled) { Warn(CalendarSync.FeishuActive); return; }
             CalDavProfile entered;
             try { entered = _tested ?? Credentials(); }
-            catch (InvalidOperationException ex) { _feedback.Text = ex.Message; return; }
+            catch (InvalidOperationException ex) { Warn(ex.Message); return; }
             string selectedRead = ((CalDavCalendar)_subscription.SelectedItem).Url;
             string created = "";
             Run("正在查找或创建专用日历…", delegate
@@ -228,14 +233,14 @@ namespace ChinaClock
             CalDavProfile tested = _tested;
             if (tested == null && !InputsMatch(old))
             {
-                _feedback.Text = "请先测试连接并选择日历。";
+                Warn("请先测试连接并选择日历。");
                 return;
             }
             CalDavProfile credentials = tested ?? old;
             string read = ((CalDavCalendar)_subscription.SelectedItem).Url;
             string write = ((CalDavCalendar)_writer.SelectedItem).Url;
-            if (read.Length > 0 && read == write) { _feedback.Text = "请选择不同的订阅和同步日历。"; return; }
-            if (write.Length > 0 && Settings.FeishuEnabled) { _feedback.Text = CalendarSync.FeishuActive; return; }
+            if (read.Length > 0 && read == write) { Warn("请选择不同的订阅和同步日历。"); return; }
+            if (write.Length > 0 && Settings.FeishuEnabled) { Warn(CalendarSync.FeishuActive); return; }
             var profile = new CalDavProfile(credentials.Endpoint, credentials.Account, credentials.PasswordEnc, read, write, "");
             Run("正在保存配置…", delegate
             {
@@ -268,7 +273,7 @@ namespace ChinaClock
             if (!InputsMatch(profile) || ((CalDavCalendar)_subscription.SelectedItem).Url != profile.SubscriptionUrl
                 || ((CalDavCalendar)_writer.SelectedItem).Url != profile.WriteUrl)
             {
-                _feedback.Text = "请先保存当前配置。";
+                Warn("请先保存当前配置。");
                 return;
             }
             string approval = _approval;
@@ -307,9 +312,16 @@ namespace ChinaClock
             });
         }
 
+        private void Warn(string message)
+        {
+            _feedback.ForeColor = P.Warning;
+            _feedback.Text = message;
+        }
+
         private void Run<T>(string pending, Func<T> operation, Action<T> finished)
         {
             SetBusy(true);
+            _feedback.ForeColor = P.Sub;
             _feedback.Text = pending;
             ThreadPool.QueueUserWorkItem(delegate
             {
@@ -324,7 +336,7 @@ namespace ChinaClock
                         if (IsDisposed) return;
                         SetBusy(false);
                         if (error == null) finished(value);
-                        else _feedback.Text = error;
+                        else Warn(error);
                     });
                 }
                 catch (InvalidOperationException) { }

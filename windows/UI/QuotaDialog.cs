@@ -63,10 +63,10 @@ namespace ChinaClock
                 _numQuotaWarning.ValueChanged += delegate { Apply(); };
                 _sheet.AddRow("低额提醒（%）", _numQuotaWarning, "剩余额度低于这个百分比时提醒。设为 0 时仅在耗尽后提醒。");
 
-                Panel colors = new Panel { Size = new Size(Scale(320), Scale(30)), BackColor = P.Back };
+                Panel colors = new Panel { Size = new Size(Scale(320), Scale(32)), BackColor = P.Back };
                 _quotaColorButtons = new RoundButton[3];
                 string[] labels = { "正常", "偏低", "耗尽" };
-                string[] accessibleNames = { "血条正常颜色", "血条偏低颜色", "血条耗尽颜色" };
+                string[] accessibleNames = { "能量条正常颜色", "能量条偏低颜色", "能量条耗尽颜色" };
                 for (int i = 0; i < _quotaColorButtons.Length; i++)
                 {
                     int index = i;
@@ -135,7 +135,7 @@ namespace ChinaClock
                 for (int i = 0; i < _quotaSources.Length; i++)
                 {
                     QuotaSourceInfo source = _quotaSources[i];
-                    CheckBox cb = new CheckBox
+                    CheckBox cb = new SettingsCheck(P, Scale)
                     {
                         Text = source.Name + (source.IsCurrent ? "（当前使用）" : "")
                         + (source.IsSupported ? "" : " · " + source.UnsupportedReason),

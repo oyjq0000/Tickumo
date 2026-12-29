@@ -135,11 +135,11 @@ namespace ChinaClock
             _list.Location = new Point(Scale(12), Scale(92));
             _list.Size = new Size(ClientSize.Width - Scale(24), ClientSize.Height - Scale(92) - Scale(58));
             _list.AutoScroll = true;
-            _list.BackColor = P.Dark ? Color.FromArgb(40, 40, 40) : Color.FromArgb(250, 250, 250);
+            _list.BackColor = P.FieldBg;
             Controls.Add(_list);
             _list.BringToFront();
             Color rowBg = _list.BackColor;
-            Color rowLine = P.Dark ? Color.FromArgb(60, 60, 60) : Color.FromArgb(224, 224, 224);
+            Color rowLine = P.Border;
 
             // 读取失败横幅（审查 T02）：为防基于空集覆盖写，禁用增删改并显示原因
             if (AgendaStore.LoadError != null && _rows.Count == 0)
@@ -230,7 +230,7 @@ namespace ChinaClock
             Color baseC = ChipColor(it);
             Color chipBg = PanelPalette.Blend(_list.BackColor, baseC, P.Dark ? 0.35f : 0.18f);
             int cw = TextRenderer.MeasureText(chip, _fSub).Width + Scale(16);
-            DrawChip(g, new Rectangle(Scale(8), Scale(6), cw, Scale(18)), chip, chipBg, baseC);
+            DrawChip(g, new Rectangle(Scale(8), Scale(6), cw, Scale(18)), chip, chipBg, P.ReadableInk(baseC, chipBg));
             string meta = DateText(it) + (it.LeadMinutes < 0 ? "" : it.LeadMinutes == 0 ? "　准时" : "　提前 " + it.LeadMinutes + " 分钟") + (it.AdvanceDays > 0 ? "　提前 " + it.AdvanceDays + " 天" : "");
             string scope = AgendaActions.Scope(it);
             int sw = TextRenderer.MeasureText(scope, _fSub).Width + Scale(10);
@@ -240,7 +240,7 @@ namespace ChinaClock
             TextRenderer.DrawText(g, meta, _fText, rMeta, P.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             string body = (it.Time != null ? it.Time + "　" : "") + it.Text;
-            Rectangle rBody = new Rectangle(Scale(8), Scale(27), rowWidth() - Scale(16), Scale(16));
+            Rectangle rBody = new Rectangle(Scale(8), Scale(26), rowWidth() - Scale(16), Scale(21));
             TextRenderer.DrawText(g, body, _fText, rBody, P.Sub,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
@@ -258,7 +258,7 @@ namespace ChinaClock
 
         private Color ChipColor(AgendaItem it)
         {
-            if (it.Countdown) return P.Accent;
+            if (it.Countdown) return P.Link;
             if (it.LunarMonth > 0) return P.Red;
             if (it.SolarMonth > 0) return P.Good;
             return P.Blue;
@@ -276,7 +276,7 @@ namespace ChinaClock
         private void BuildBottom()
         {
             int by = ClientSize.Height - Scale(44);
-            RoundButton add = NewBtn("添加", 84, false);
+            RoundButton add = NewBtn("添加", 84, true);
             add.TabStop = true;
             add.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
             add.Location = new Point(Scale(12), by);
@@ -291,7 +291,7 @@ namespace ChinaClock
             Controls.Add(_edit);
 
             _delete = NewBtn("删除", 72, false);
-            _delete.TabStop = true;
+            _delete.TextC = P.Red;
             _delete.Anchor = add.Anchor;
             _delete.Location = new Point(Scale(196), by);
             _delete.Click += delegate { DoDelete(); };

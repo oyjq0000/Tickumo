@@ -79,6 +79,74 @@ namespace ChinaClock
             return p;
         }
 
+        // 设置页和设置弹窗共用一套文字与表面色。月历、桌面组件独立使用 Load()。
+        internal Color Link, Warning;
+        internal static readonly Color BrandInk = Color.FromArgb(41, 29, 54);
+
+        internal static PanelPalette ForSettings()
+        {
+            var p = Load();
+            if (p.Dark)
+            {
+                p.Back = Color.FromArgb(33, 31, 38);
+                p.Text = Color.FromArgb(245, 241, 249);
+                p.Sub = Color.FromArgb(190, 182, 199);
+                p.Border = Color.FromArgb(61, 57, 69);
+                p.BtnBg = Color.FromArgb(45, 42, 52);
+                p.Hover = Color.FromArgb(56, 52, 64);
+                p.Red = Color.FromArgb(255, 148, 139);
+                p.Warning = Color.FromArgb(255, 190, 109);
+            }
+            else
+            {
+                p.Text = BrandInk;
+                p.Sub = Color.FromArgb(107, 101, 114);
+                p.Border = Color.FromArgb(234, 231, 238);
+                p.BtnBg = Color.FromArgb(249, 248, 251);
+                p.Hover = Color.FromArgb(243, 241, 245);
+                p.Red = Color.FromArgb(180, 35, 24);
+                p.Warning = Color.FromArgb(154, 71, 8);
+                p.Blue = Color.FromArgb(40, 87, 161);
+                p.Good = Color.FromArgb(27, 110, 70);
+            }
+            p.WindowBorder = Blend(p.Back, p.Text, 0.25f);
+            Color tint = Contrast(p.Back, p.Accent) < 1.3 ? p.Text : p.Accent;
+            p.SelBg = Blend(p.Back, tint, p.Dark ? .19f : .12f);
+            p.BtnHot = p.Hover;
+            Color link = p.Accent;
+            if (link.ToArgb() == ColorTranslator.FromHtml(Settings.DefaultAccent).ToArgb())
+                link = p.Dark ? Color.FromArgb(255, 164, 120) : Color.FromArgb(194, 65, 12);
+            // 自选颜色可能接近背景色。把文字朝正文色调整，色块仍显示用户原色。
+            p.Link = p.ReadableInk(link, p.SelBg);
+            return p;
+        }
+
+        internal Color ReadableInk(Color ink, Color background)
+        {
+            for (int step = 0; step < 10; step++)
+            {
+                Color candidate = Blend(ink, Text, step / 10f);
+                if (Contrast(candidate, background) >= 4.5) return candidate;
+            }
+            return Text;
+        }
+
+        internal static Color ButtonInk(Color fill)
+        {
+            return Contrast(BrandInk, fill) >= 4.5 ? BrandInk : ContrastText(fill);
+        }
+
+        internal static double Contrast(Color a, Color b)
+        {
+            double x = Luminance(a) + .05, y = Luminance(b) + .05;
+            return Math.Max(x, y) / Math.Min(x, y);
+        }
+
+        private static double Luminance(Color color)
+        {
+            return .2126 * Linear(color.R) + .7152 * Linear(color.G) + .0722 * Linear(color.B);
+        }
+
         public static bool SystemThemeLight()
         {
             bool light = true;
@@ -104,7 +172,7 @@ namespace ChinaClock
         // 按 sRGB 相对亮度选择黑白中对比度较高的一种，自定义浅色也能看清按钮文字。
         internal static Color ContrastText(Color fill)
         {
-            double luminance = 0.2126 * Linear(fill.R) + 0.7152 * Linear(fill.G) + 0.0722 * Linear(fill.B);
+            double luminance = Luminance(fill);
             return luminance > 0.179 ? Color.Black : Color.White;
         }
 

@@ -13,6 +13,7 @@ namespace ChinaClock
     {
         internal readonly Panel Content;
         private readonly int _width;
+        private readonly bool _immediate;
         internal int RowY;                  // 行游标：下一行的顶部
         internal int StatusIndent;          // 多行状态并列时共用的起始位置
         private readonly PanelPalette _p;
@@ -21,13 +22,14 @@ namespace ChinaClock
         private readonly Font _fPage, _fTitle, _fDesc, _fCtl;
 
         internal RowSheet(Panel content, PanelPalette palette, Func<int, int> scale,
-            Font page, Font title, Font desc, Font ctl, Action apply, int layoutWidth = 0)
+            Font page, Font title, Font desc, Font ctl, Action apply, int layoutWidth = 0, bool immediate = false)
         {
             Content = content;
             _width = Math.Max(content.Width, layoutWidth);
             _p = palette;
             _scale = scale;
             _apply = apply;
+            _immediate = immediate;
             _fPage = page;
             _fTitle = title;
             _fDesc = desc;
@@ -165,7 +167,7 @@ namespace ChinaClock
 
         internal CheckBox NewCheck(bool val)
         {
-            CheckBox cb = new CheckBox();
+            CheckBox cb = new SettingsCheck(_p, _scale, _immediate);
             cb.AutoSize = true;
             cb.Checked = val;
             cb.ForeColor = _p.Text;
@@ -204,16 +206,7 @@ namespace ChinaClock
 
         internal RoundButton NewButton(string text, int w, bool primary)
         {
-            RoundButton b = new RoundButton();
-            b.TabStop = true;
-            b.Text = text;
-            b.Size = new Size(w, Scale(30));
-            b.Font = _fCtl;
-            b.Primary = primary;
-            b.Accent = _p.Accent;
-            if (primary) b.TextC = Color.White;
-            else { b.TextC = _p.Text; b.NeutralBg = _p.BtnBg; b.NeutralBorder = _p.Border; }
-            return b;
+            return RoundButton.SettingsButton(_p, _fCtl, text, new Size(w, Scale(32)), primary);
         }
 
         internal Panel ButtonPair(RoundButton first, RoundButton second, int gap)

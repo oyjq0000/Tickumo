@@ -26,7 +26,7 @@ namespace ChinaClock
         private float _s;
         private int _navW, _headH, _navStep, _pageWidth;
 
-        private Font _fHeader, _fNav, _fPage, _fTitle, _fHeading, _fDesc, _fCtl, _fClose;
+        private Font _fHeader, _fNav, _fNavIcon, _fPage, _fTitle, _fHeading, _fDesc, _fCtl, _fClose;
         private readonly List<Font> _fonts = new List<Font>(); // 统一在窗体关闭时释放
 
         private Panel _nav, _content;
@@ -42,6 +42,7 @@ namespace ChinaClock
         // 页号固定，供组件菜单和 --settings:N 等入口使用。侧栏行号通过 NavOrder 映射到页号。
         internal const int AppearancePage = 0, ClockPage = 1, AgendaPage = 2, SyncPage = 3, DesktopPage = 4;
         private static readonly int[] NavOrder = { AppearancePage, ClockPage, DesktopPage, AgendaPage, SyncPage, AboutPage };
+        private static readonly string[] NavIcons = { "\uE790", "\uE823", "\uE787", "\uE895", "\uE7F4", "\uE946" };
         private static readonly string[] NavItems = { "外观", "时钟", "日程与提醒", "备份与同步", "桌面", "关于与更新" };
 
         // 当前页控件引用（切页重建；即时保存模式下无跨页脏状态）
@@ -166,7 +167,7 @@ namespace ChinaClock
             _headH = Scale(48);
             _pageWidth = Math.Max(w - _navW, Scale(508)) - 2;
             ClientSize = new Size(w, h);
-            P = PanelPalette.Load();
+            P = PanelPalette.ForSettings();
             BackColor = P.Back;
             MakeFonts();
             UiDraw.EnableCorners(this, () => Scale(10), () => P);
@@ -232,14 +233,13 @@ namespace ChinaClock
 
         private void MakeFonts()
         {
-            _fHeader = AddFont(new Font("Microsoft YaHei UI", 11F, FontStyle.Bold));
-            _fNav = AddFont(new Font("Microsoft YaHei UI", 9.5F));
-            _fPage = AddFont(new Font("Microsoft YaHei UI", 11.5F, FontStyle.Bold));
-            _fTitle = AddFont(new Font("Microsoft YaHei UI", 9.5F));
-            _fHeading = AddFont(new Font(_fTitle, FontStyle.Bold));
-            _fDesc = AddFont(new Font("Microsoft YaHei UI", 8.25F));
-            _fCtl = AddFont(new Font("Microsoft YaHei UI", 9F));
-            _fClose = AddFont(new Font("Segoe UI", 12F));
+            _fHeader = AddFont(new Font("Microsoft YaHei UI", Scale(15), FontStyle.Bold, GraphicsUnit.Pixel));
+            _fNav = _fCtl = AddFont(SettingsStyle.Body(Scale));
+            _fNavIcon = AddFont(new Font("Segoe MDL2 Assets", Scale(15), GraphicsUnit.Pixel));
+            _fPage = AddFont(SettingsStyle.Title(Scale));
+            _fTitle = _fHeading = AddFont(SettingsStyle.Heading(Scale));
+            _fDesc = AddFont(SettingsStyle.Caption(Scale));
+            _fClose = AddFont(new Font("Segoe UI", Scale(19), GraphicsUnit.Pixel));
         }
 
         private Font AddFont(Font f) { _fonts.Add(f); return f; }
@@ -264,27 +264,36 @@ namespace ChinaClock
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color mark = PanelPalette.Contrast(P.Accent, P.Back) < 2 ? P.Link : P.Accent;
             for (int i = 0; i < NavOrder.Length; i++)
             {
                 int page = NavOrder[i];
                 Rectangle r = NavRect(i);
-                if (page == _page)
+                bool selected = page == _page;
+                if (selected || i == _navHot)
                 {
-                    using (SolidBrush b = new SolidBrush(P.SelBg)) g.FillPath(b, UiDraw.RoundedPath(r, Scale(6)));
-                    using (var b = new SolidBrush(P.Accent))
-                        g.FillRectangle(b, r.Left + Scale(5), r.Top + r.Height / 4, Scale(3), r.Height / 2);
+                    using (var path = UiDraw.RoundedPath(r, Scale(8)))
+                    using (var b = new SolidBrush(selected ? P.SelBg : P.Hover)) g.FillPath(b, path);
                 }
-                else if (i == _navHot)
-                {
-                    using (SolidBrush b = new SolidBrush(P.Hover)) g.FillPath(b, UiDraw.RoundedPath(r, Scale(6)));
-                }
-                TextRenderer.DrawText(g, NavItems[page], _fNav, r, P.Text,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                if (selected)
+                    using (var b = new SolidBrush(mark))
+                        g.FillRectangle(b, r.Left + Scale(4), r.Top + r.Height / 4, Scale(3), r.Height / 2);
+
+                bool compact = r.Width < Scale(132);
+                if (!compact)
+                    TextRenderer.DrawText(g, NavIcons[page], _fNavIcon,
+                        new Rectangle(r.Left + Scale(13), r.Top, Scale(22), r.Height), selected ? P.Link : P.Sub,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                int indent = Scale(compact ? 14 : 41);
+                TextRenderer.DrawText(g, NavItems[page], selected ? _fHeading : _fNav,
+                    new Rectangle(r.Left + indent, r.Top, r.Width - indent - Scale(16), r.Height), P.Text,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding
+                    | (compact ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left));
                 // 有尚未处理的新版本时，在「关于与更新」右侧点一个强调色圆点。
                 if (page == AboutPage && _updates != null && _updates.State.Notify(DateTime.UtcNow.Ticks))
                 {
                     int size = Scale(6);
-                    using (SolidBrush dot = new SolidBrush(P.Accent))
+                    using (SolidBrush dot = new SolidBrush(mark))
                         g.FillEllipse(dot, new Rectangle(r.Right - Scale(14), r.Top + (r.Height - size) / 2, size, size));
                 }
             }
@@ -313,7 +322,7 @@ namespace ChinaClock
             // 让原生滚动条也保持在外框内，滚动或切页时不擦除边线。
             _content.Bounds = Rectangle.FromLTRB(_navW + 1, _headH + 1, ClientSize.Width - 1, _nav.Bottom);
             _content.BackColor = P.Back;
-            _sheet = new RowSheet(_content, P, Scale, _fPage, _fTitle, _fDesc, _fCtl, Apply, _pageWidth);
+            _sheet = new RowSheet(_content, P, Scale, _fPage, _fTitle, _fDesc, _fCtl, Apply, _pageWidth, true);
             Controls.Add(_content);
             _content.BringToFront();
             switch (_page)
@@ -346,7 +355,7 @@ namespace ChinaClock
             _sheet.AddRowFull("日历字号", group);
             int buttonWidth = Scale(96), labelWidth = Scale(54), gap = Scale(8);
             int sliderWidth = group.Width - buttonWidth - labelWidth - gap;
-            _calendarFontSlider = new TrackBar
+            _calendarFontSlider = new SettingsSlider(P)
             {
                 AccessibleName = "日历字号",
                 AccessibleDescription = "从百分之百到百分之二百，每格增加百分之十",
@@ -438,15 +447,60 @@ namespace ChinaClock
         {
             Panel pn = new Panel();
             pn.BackColor = P.Back;
-            pn.Size = new Size(Math.Min(Scale(318), _pageWidth - Scale(220)), Scale(28));
+            pn.Size = new Size(Math.Min(Scale(318), _pageWidth - Scale(220)), Scale(32));
             _rbFollow = NewRadio("跟随系统", Settings.ThemeMode == 0);
             _rbLight = NewRadio("浅色", Settings.ThemeMode == 1);
             _rbDark = NewRadio("深色", Settings.ThemeMode == 2);
-            _sheet.PlaceIn(pn, _rbFollow, 0);
-            _sheet.PlaceIn(pn, _rbLight, Scale(112));
-            _sheet.PlaceIn(pn, _rbDark, Scale(186));
+            var choices = new[] { _rbFollow, _rbLight, _rbDark };
+            for (int i = 0; i < choices.Length; i++)
+            {
+                var radio = choices[i];
+                radio.AutoSize = false;
+                radio.FlatStyle = FlatStyle.Flat;
+                radio.Cursor = Cursors.Hand;
+                radio.SetBounds(i * pn.Width / 3, 0, (i + 1) * pn.Width / 3 - i * pn.Width / 3, pn.Height);
+                radio.Paint += PaintTheme;
+            }
             pn.Controls.AddRange(new Control[] { _rbFollow, _rbLight, _rbDark });
             return pn;
+        }
+
+        private void PaintTheme(object sender, PaintEventArgs e)
+        {
+            var radio = (RadioButton)sender;
+            var g = e.Graphics;
+            g.Clear(P.Back);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var bounds = Rectangle.Inflate(radio.ClientRectangle, -Scale(2), 0);
+            using (var path = UiDraw.RoundedPath(bounds, Scale(7)))
+            using (var fill = new SolidBrush(radio.Checked ? P.SelBg : P.BtnBg))
+            using (var pen = new Pen(radio.Checked ? P.Link : P.Border))
+            {
+                g.FillPath(fill, path);
+                g.DrawPath(pen, path);
+            }
+            TextRenderer.DrawText(g, radio.Text, _fCtl, bounds, radio.Checked ? P.Link : P.Text,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            if (radio.Focused && ShowFocusCues)
+                ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(bounds, -Scale(4), -Scale(4)), P.Text, P.Back);
+        }
+
+        private void PaintSwatch(object sender, PaintEventArgs e)
+        {
+            var button = (Button)sender;
+            var g = e.Graphics;
+            g.Clear(P.Back);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var bounds = new Rectangle(0, 0, button.Width - 1, button.Height - 1);
+            bool selected = button.Text.Length != 0;
+            if (selected || (button.Focused && ShowFocusCues))
+                using (var ring = new Pen(selected ? button.BackColor : P.Link, Scale(2)))
+                    g.DrawEllipse(ring, Rectangle.Inflate(bounds, -Scale(1), -Scale(1)));
+            using (var fill = new SolidBrush(button.BackColor))
+                g.FillEllipse(fill, Rectangle.Inflate(bounds, -Scale(4), -Scale(4)));
+            if (selected)
+                TextRenderer.DrawText(g, button.Text, _fDesc, button.ClientRectangle, button.ForeColor,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
         }
 
         private Panel NewSwatches()
@@ -468,26 +522,20 @@ namespace ChinaClock
                 b.FlatStyle = FlatStyle.Flat;
                 b.FlatAppearance.BorderSize = 0;
                 b.BackColor = ColorTranslator.FromHtml(c);
-                b.ForeColor = PanelPalette.ContrastText(b.BackColor);
+                b.ForeColor = PanelPalette.ButtonInk(b.BackColor);
                 b.AccessibleName = "强调色 " + c;
                 b.Font = _fCtl;
+                b.Cursor = Cursors.Hand;
+                b.Paint += PaintSwatch;
                 b.Click += delegate { _accent = c; MarkSwatch(); Apply(); };
                 _swatchBtns[i] = b;
                 pn.Controls.Add(b);
             }
             MarkSwatch(); // 当前强调色标"✓"
-            RoundButton custom = new RoundButton();
-            custom.Text = "自定义";
-            custom.TabStop = true;
+            RoundButton custom = NewButton("自定义", Scale(76), false);
             custom.AccessibleName = "自定义强调色";
-            custom.Size = new Size(Scale(76), Scale(28));
+            custom.Height = Scale(30);
             _sheet.PlaceIn(pn, custom, pn.Width - custom.Width);
-            custom.Primary = false;
-            custom.Accent = P.Accent;
-            custom.TextC = P.Sub;
-            custom.NeutralBg = P.BtnBg;
-            custom.NeutralBorder = P.Border;
-            custom.Font = _fCtl;
             custom.Click += delegate
             {
                 using (ColorDialog cd = new ColorDialog())
@@ -585,10 +633,10 @@ namespace ChinaClock
             _cboNextAgenda = NewCombo(Scale(160), Settings.NextAgendaTip,
                 new[] { "不显示", "仅显示时间", "显示时间和标题" });
             _cboNextAgenda.AccessibleName = "悬停显示下一项日程";
-            _sheet.AddRow("下一项日程", _cboNextAgenda, "鼠标悬停在任务栏时钟上时，显示今天下一项日程的时间和倒计时。可选择是否显示标题。");
+            _sheet.AddRow("下一项日程", _cboNextAgenda, "悬停在时钟上可查看今天下一项日程的时间和倒计时。可选是否显示标题。");
 
             _cbHotkey = NewCheck(Settings.HotkeyEnabled);
-            _cbHotkey.Text = "Ctrl + Alt + C  ";
+            _cbHotkey.Text = "Ctrl + Alt + C";
             _cbHotkey.CheckAlign = ContentAlignment.MiddleRight;
             _cbHotkey.AccessibleName = "打开月历快捷键 Ctrl+Alt+C";
             _calendarKeyStatus = _sheet.AddRow("打开月历快捷键", _cbHotkey, status: "");
@@ -649,22 +697,22 @@ namespace ChinaClock
             AddPageTitle("日程与提醒");
             _advValues = AdvValues();
             _cboAdv = NewCombo(Scale(ComboWidth), AdvIndex(), AdvLabels());
-            _sheet.AddRow("日程提醒提前", _cboAdv, "定时日程默认提前这么久提醒。单独设置过提前量的日程优先使用自己的设置。");
+            _sheet.AddRow("提前提醒", _cboAdv, "定时日程默认提前多久提醒。单条日程的设置优先。");
 
             _cbReminderHistory = NewCheck(Settings.ReminderHistoryEnabled);
             _cbReminderHistory.AccessibleName = "保存提醒历史";
-            _sheet.AddRow("保存提醒历史", _cbReminderHistory, status: "本机明文保存，最多两份日志");
+            _sheet.AddRow("保存提醒历史", _cbReminderHistory, status: "本机明文保存，最多 2 份日志");
 
             RoundButton ag = NewButton("管理", Scale(96), false);
-            _sheet.AddRow("日程管理", ag);
+            _sheet.AddRow("本地日程", ag);
             ag.Click += delegate
             {
                 try { using (var form = new AgendaManagerForm()) form.ShowDialog(this); }
                 catch (Exception ex) { MessageBox.Show("打开日程管理失败：" + ex.Message, Brand.DisplayName); }
             };
 
-            RoundButton hol = NewButton("配置", Scale(96), false);
-            _sheet.AddRow("节假日配置", hol);
+            RoundButton hol = NewButton("编辑", Scale(96), false);
+            _sheet.AddRow("节假日标记", hol);
             hol.Click += delegate
             {
                 try { using (var form = new HolidayOverrideForm()) form.ShowDialog(this); }
@@ -683,7 +731,11 @@ namespace ChinaClock
             fetch.Click += delegate
             {
                 fetch.Enabled = false;
-                if (_lblFetch != null) _lblFetch.Text = "正在更新…";
+                if (_lblFetch != null && !_lblFetch.IsDisposed)
+                {
+                    _lblFetch.ForeColor = P.Sub;
+                    _lblFetch.Text = "正在更新…";
+                }
                 HolidayFeed.FetchAsync(delegate(bool fetchOk)
                 {
                     try
@@ -692,7 +744,10 @@ namespace ChinaClock
                         {
                             fetch.Enabled = true;
                             if (_lblFetch != null && !_lblFetch.IsDisposed)
-                                _lblFetch.Text = fetchOk ? FetchStateText(Settings.HolidaysFetchedAt) : "更新失败，沿用本地数据";
+                            {
+                                _lblFetch.ForeColor = fetchOk ? P.Sub : P.Warning;
+                                _lblFetch.Text = fetchOk ? FetchStateText(Settings.HolidaysFetchedAt) : "更新失败，仍使用本地数据";
+                            }
                         });
                     }
                     catch { }
@@ -704,7 +759,7 @@ namespace ChinaClock
         private string FeishuSyncStatusText()
         {
             if (CalendarSync.WritesPaused && Settings.FeishuCalId.Length > 0)
-                return "备份恢复后已暂停 · 点击查看";
+                return "导入后已暂停同步";
             var state = FeishuSync.DeriveState(Settings.FeishuAppId.Length > 0 && Settings.FeishuSecretEnc.Length > 0,
                 Settings.FeishuCalId.Length > 0, Settings.FeishuEnabled, Settings.FeishuLastError);
             if (state == FeishuUiState.Unconfigured) return "未配置";
@@ -719,7 +774,7 @@ namespace ChinaClock
         private void BuildSync()
         {
             AddPageTitle("备份与同步");
-            _sheet.StatusIndent = Scale(148);
+            _sheet.StatusIndent = Scale(160);
             RoundButton ics = NewButton("管理", Scale(96), false);
             Label icsStatus = _sheet.AddRow("日历订阅（ICS）", ics,
                 "通过 ICS 链接订阅外部日历。订阅内容只读，修改请回到来源日历。", IcsSubscriptions.Summary);
@@ -770,7 +825,7 @@ namespace ChinaClock
             };
 
             RoundButton imp = NewButton("导入", Scale(96), false);
-            _sheet.AddRow("导入配置", imp, status: "还原后暂停双向同步");
+            _sheet.AddRow("导入配置", imp, status: "导入后暂停双向同步");
             imp.Click += delegate { Import(); };
 
             // MCP 接入（本地 AI 读/写日程，面向开发者）：bridge 是独立 stdio 小程序，由 AI 宿主
@@ -939,7 +994,7 @@ namespace ChinaClock
         internal void Retheme()
         {
             bool showCalendarPreview = _calendarPreview != null;
-            P = PanelPalette.Load();
+            P = PanelPalette.ForSettings();
             _accent = Settings.Accent; // 色板的选中态跟着当前设置，否则下次保存会把旧强调色写回去
             BackColor = P.Back;
             _nav.BackColor = P.Back;
@@ -980,11 +1035,11 @@ namespace ChinaClock
             g.SmoothingMode = SmoothingMode.AntiAlias;
             if (Region != null) UiDraw.DrawWindowBorder(g, ClientRectangle, Scale(10), P);
             TextRenderer.DrawText(g, Brand.DisplayName + " · 设置", _fHeader,
-                new Rectangle(Scale(20), 0, _navW - Scale(40), _headH), P.Text,
+                new Rectangle(Scale(20), 0, _navW - Scale(24), _headH), P.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             if (_closeHot)
-                using (SolidBrush b = new SolidBrush(P.Hover))
-                    g.FillPath(b, UiDraw.RoundedPath(_closeRect, Scale(6)));
+                using (var path = UiDraw.RoundedPath(_closeRect, Scale(6)))
+                using (SolidBrush b = new SolidBrush(P.Hover)) g.FillPath(b, path);
             TextRenderer.DrawText(g, "×", _fClose, _closeRect, _closeHot ? P.Text : P.Sub,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }

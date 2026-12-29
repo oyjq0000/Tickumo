@@ -132,7 +132,7 @@ namespace ChinaClock
                 ? BuildUnconfigured(W, padL, padR, cw, hasCal)
                 : BuildConnected(W, padL, padR, cw, hasCred, hasCal);
 
-            // 底部唯一反馈标签（info=Sub / success=Good / error=Red；重排后原样恢复）
+            // 底部唯一反馈标签（普通提示和成功信息用次级文字色，错误用红色；重排后原样恢复）
             _fb = MakeLabel(_fbText, _fSub, FbColor(), padL, y, cw, 30);
             y += 30;
 
@@ -146,25 +146,25 @@ namespace ChinaClock
         {
             bool unconf = _state == FeishuUiState.Unconfigured;
             string lastError = Settings.FeishuLastError;
-            MakeLabel(unconf ? "○ 尚未连接" : "○ 连接未完成", _fTitle, P.Text, padL, 56, cw, 24);
+            MakeLabel(unconf ? "尚未连接" : "连接未完成", _fHeading, unconf ? P.Text : P.Warning, padL, 56, cw, 24);
             // 副标题：一句话用途即可（V5）——隐私说明与展开教程首句重复，保留在教程 TutIntro 里；
             // 连接未完成给错误原文（最多 2 行）或缺日历提示
             string sub = unconf
-                ? "让日程与手机飞书日历自动互通（双向）。"
+                ? "在刻豆和飞书之间双向同步日程。"
                 : (lastError.Length > 0 ? FeishuSync.OneLineLimit(lastError, 44 * 2 - 1) : "凭据已保存，但同步日历尚未建立");
-            MakeLabel(sub, _fSub, P.Sub, padL, 84, cw, 34);
+            MakeLabel(sub, _fSub, P.Sub, padL, 84, cw, 36);
 
             // C4：连接未完成也要有按 Kind 的引导行（与已连接失败态同一 ErrorHint 来源，
             // 不会各说各话）——此前只露错误原文，190007 这类错误用户不知道该去后台
             // 加机器人。引导行省略时 y 不位移
-            int y = 130;
+            int y = 126;
             if (!unconf && lastError.Length > 0)
             {
                 bool hRep, hRec, hFoc;
                 string hint = FeishuSync.ErrorHint(FeishuSync.CurrentErrorKind(), out hRep, out hRec, out hFoc);
                 if (hint.Length > 0)
                 {
-                    MakeLabel(hint, _fSub, P.Sub, padL, 118, cw, 18);
+                    MakeLabel(hint, _fSub, P.Sub, padL, 120, cw, 20);
                     y = 152;
                 }
             }
@@ -193,15 +193,15 @@ namespace ChinaClock
             // 只有存在已保存凭据时"留空沿用"才成立
             if (Settings.FeishuSecretEnc.Length > 0)
             {
-                MakeLabel("Secret 留空 = 沿用已保存的凭据（加密存储、不回显）", _fSub, P.Sub, padL + 84, y + 1, cw - 84, 16);
+                MakeLabel("留空可继续使用已保存的 App Secret。", _fSub, P.Sub, padL + 84, y + 1, cw - 84, 19);
                 y += 20;
             }
             y += 6;
             btnConn.Location = new Point(Scale(padL), Scale(y));
             y += 32 + 12;
 
-            // 折叠教程开关（Unconfigured 默认展开 / ConnectFailed 默认收起，构造器已按状态定）
-            AddBtn("如何获取 App ID / Secret（约 2 分钟）", 300, false, padL, y, delegate
+            // 教程单独打开，方便对照填写凭据。
+            AddBtn("如何获取 App ID 和 App Secret？", 240, false, padL, y, delegate
             {
                 // C5：教程改为独立弹窗（非模态）——此前展开教程会把主卡片撑到很高，
                 // 置顶状态下直接盖住浏览器操作区；现在主卡片高度恒定，教程窗可随手
@@ -222,24 +222,22 @@ namespace ChinaClock
             Color titleC;
             if (_state == FeishuUiState.Syncing)
             {
-                title = "● 已连接 · 自动同步中";
-                titleC = P.Good;
+                title = "已连接 · 自动同步中";
+                titleC = P.Text;
                 sub = "App ID " + Settings.FeishuAppId + " · " + (lastSync.Length > 0 ? "上次同步 " + lastSync : "尚未同步");
             }
             else if (_state == FeishuUiState.Paused)
             {
-                // V1：字形用 ‖（U+2016，msyh.ttc cmap 存在）。⏸ U+23F8 不在雅黑 cmap 里，
-                // GDI 链接字体不可靠时会渲染成方块（tofu）
-                title = "‖ 已连接 · 自动同步已暂停";
+                title = "已连接 · 自动同步已暂停";
                 titleC = P.Sub;
                 sub = CalendarSync.WritesPaused ? CalendarSync.RestorePaused : (lastSync.Length > 0 ? "上次同步 " + lastSync : "尚未同步");
             }
             else
             {
-                title = "▲ 同步失败 · 上次成功 " + (lastSync.Length > 0 ? lastSync : "从未");
+                title = lastSync.Length > 0 ? "同步失败 · 上次成功于 " + lastSync : "同步失败 · 尚未成功同步";
                 titleC = P.Red; // 错误原文单独占一个 3 行区，见下
             }
-            MakeLabel(title, _fTitle, titleC, padL, 56, cw, 24);
+            MakeLabel(title, _fHeading, titleC, padL, 56, cw, 24);
             int y = 84;
 
             FeishuErrorKind ekind = FeishuErrorKind.None;
@@ -332,7 +330,7 @@ namespace ChinaClock
             y += 32 + 10;
 
             // ---- 操作行 2：选项行（自动同步 / 轮询间隔）+ 右侧「更多」折叠 ----
-            CheckBox cb = new CheckBox();
+            CheckBox cb = new SettingsCheck(P, Scale, true);
             cb.Text = "自动同步";
             cb.Font = _fText;
             cb.ForeColor = P.Text;
@@ -357,7 +355,7 @@ namespace ChinaClock
             Controls.Add(cb);
 
             cb.Top = Scale(y + 15) - cb.Height / 2;
-            MakeLabel("轮询间隔", _fText, P.Text, padL + 124, y, 70, 30).TextAlign = ContentAlignment.MiddleLeft;
+            MakeLabel("同步间隔", _fText, P.Text, padL + 124, y, 70, 30).TextAlign = ContentAlignment.MiddleLeft;
             ComboBox cbo = new RoundComboBox(P, Scale(30)) { Font = _fText, AccessibleName = "轮询间隔", Width = Scale(96) };
             cbo.Location = new Point(Scale(padL + 196), Scale(y));
             foreach (int m in PollOptions) cbo.Items.Add(m + " 分钟");
@@ -388,7 +386,7 @@ namespace ChinaClock
                 MakeLabel("更换凭据", _fText, P.Text, padL, y, cw, 18);
                 y += 24;
                 y = AddCredRow(padL, cw, y);
-                MakeLabel("App ID 改过则 Secret 必填；留空沿用已保存的凭据", _fSub, P.Sub, padL + 84, y + 1, cw - 84, 16);
+                MakeLabel("更换 App ID 时请重新填写 App Secret。", _fSub, P.Sub, padL + 84, y + 1, cw - 84, 19);
                 y += 20;
                 y += 4;
                 bool canReuseCal = hasCal; // 日历还在 → 重连不建；日历没了 → 允许自动建
@@ -432,28 +430,28 @@ namespace ChinaClock
         // 不再塞进标签（塞进去会被截成"App"）
         private int AddCredRow(int padL, int cw, int y)
         {
-            MakeLabel("App ID", _fText, P.Text, padL, y + 4, 80, 18);
+            MakeLabel("App ID", _fText, P.Text, padL, y + 3, 80, 21);
             TextBox tbId = new TextBox();
             tbId.Text = Settings.FeishuAppId;
             _tbAppId = tbId;
             NewTextRow(tbId, cw - 84, 26, padL + 84, y);
             y += 32;
-            MakeLabel("App Secret", _fText, P.Text, padL, y + 4, 80, 18);
+            MakeLabel("App Secret", _fText, P.Text, padL, y + 3, 80, 21);
             TextBox tbSec = new TextBox();
             tbSec.PasswordChar = '●';
             if (Settings.FeishuSecretEnc.Length > 0) tbSec.Text = SavedMask; // 已保存凭据 → 掩码占位（不回显明文）
             _tbSecret = tbSec;
             NewTextRow(tbSec, cw - 84, 26, padL + 84, y);
             y += 32;
-            MakeLabel("飞书手机号", _fText, P.Text, padL, y + 4, 80, 18);
+            MakeLabel("飞书手机号", _fText, P.Text, padL, y + 3, 80, 21);
             TextBox tbMob = new TextBox();
             _tbMobile = tbMob;
             NewTextRow(tbMob, cw - 84, 26, padL + 84, y);
             y += 32;
             MakeLabel(Settings.FeishuOpenId.Length > 0
-                ? "已授权过可留空；换飞书账号才需重填"
-                : "用于把共享日历授权给你（数据只进你自己的飞书）",
-                _fSub, P.Sub, padL + 84, y + 1, cw - 84, 16);
+                ? "已授权可留空，更换飞书账号时请重新填写。"
+                : "用于将共享日历授权给你的飞书账号。",
+                _fSub, P.Sub, padL + 84, y + 1, cw - 84, 19);
             return y + 20;
         }
 
@@ -463,6 +461,8 @@ namespace ChinaClock
         {
             Label l = new Label();
             l.Text = text;
+            l.AutoEllipsis = true;
+            l.UseMnemonic = false;
             l.Font = f;
             l.ForeColor = c;
             l.BackColor = P.Back;
@@ -497,9 +497,7 @@ namespace ChinaClock
 
         private Color FbColor()
         {
-            if (_fbKind == 1) return P.Good;
-            if (_fbKind == 2) return P.Red;
-            return P.Sub;
+            return _fbKind == 2 ? P.Red : P.Sub;
         }
 
         private void SetFeedback(string text, int kind)
@@ -656,12 +654,11 @@ namespace ChinaClock
         {
             const int padL = 22, padR = 22, W = 470;
             int cw = W - padL - padR;
-            // C7 布局：Intro 两行（Sub 色弱化）→ 段间留白 → 正文 6 行（用正文色
-            // _fText 9F 提升可读性，行高 ≈18px）→ 按钮行 → 反馈行
+            // 两行说明、六行正文，底部保留按钮与反馈。
             int y = 56;
             MakeLabel(TutIntro, _fSub, P.Sub, padL, y, cw, 40);
             y += 52;
-            MakeLabel(TutBody, _fText, P.Text, padL, y, cw, 112);
+            MakeLabel(TutBody, _fText, P.Text, padL, y, cw, 116);
             y += 122;
             int x = padL;
             x = AddBtn("打开开发者后台", 128, false, x, y, delegate
@@ -708,6 +705,8 @@ namespace ChinaClock
         {
             Label l = new Label();
             l.Text = text;
+            l.AutoEllipsis = true;
+            l.UseMnemonic = false;
             l.Font = f;
             l.ForeColor = c;
             l.BackColor = P.Back;
@@ -722,7 +721,7 @@ namespace ChinaClock
         {
             if (_fb == null || _fb.IsDisposed) return;
             _fb.Text = text ?? "";
-            _fb.ForeColor = kind == 1 ? P.Good : (kind == 2 ? P.Red : P.Sub);
+            _fb.ForeColor = kind == 2 ? P.Red : P.Sub;
         }
     }
 }

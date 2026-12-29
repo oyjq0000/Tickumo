@@ -16,7 +16,7 @@ namespace ChinaClock
             ShowInTaskbar = false;
             Controls.Add(new Label { Text = "选择 5 分钟后再次提醒的事项，未勾选的保持不变。",
                 Font = _fSub, ForeColor = P.Sub, AutoSize = true, Location = new Point(Scale(20), Scale(52)) });
-            _rows = new CheckedListBox
+            _rows = new SettingsList(P, Scale)
             {
                 AccessibleName = "需要再次提醒的日程", CheckOnClick = true, Font = _fText, BackColor = P.BtnBg,
                 ForeColor = P.Text, BorderStyle = BorderStyle.None, IntegralHeight = false, HorizontalScrollbar = true,

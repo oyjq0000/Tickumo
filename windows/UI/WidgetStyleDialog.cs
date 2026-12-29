@@ -39,7 +39,7 @@ namespace ChinaClock
             if (kind == WidgetKind.Countdown)
             {
                 _target = TargetRow(y);
-                _important = Check(23, y + 48, "列表显示最近三个重要日", Settings.Widgets.ImportantList);
+                _important = Check(23, y + 48, "显示最近 3 个重要日", Settings.Widgets.ImportantList);
                 y += 92;
             }
             if (kind == WidgetKind.Today)
@@ -181,13 +181,13 @@ namespace ChinaClock
 
         private void Caption(int y, string text)
         {
-            Controls.Add(new Label { Text = text, Font = _fSub, ForeColor = P.Sub, AutoSize = true,
+            Controls.Add(new Label { Text = text, Font = _fHeading, ForeColor = P.Text, AutoSize = true,
                 Location = new Point(Scale(23), Scale(y + 6)) });
         }
 
         private CheckBox Check(int x, int y, string title, bool value)
         {
-            var box = new CheckBox { Text = title, AutoSize = true, Font = _fText, ForeColor = P.Text, Checked = value,
+            var box = new SettingsCheck(P, Scale) { Text = title, AutoSize = true, Font = _fText, ForeColor = P.Text, Checked = value,
                 Location = new Point(Scale(x), Scale(y)) };
             Controls.Add(box);
             return box;
