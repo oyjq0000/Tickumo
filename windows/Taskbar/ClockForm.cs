@@ -31,11 +31,11 @@ namespace ChinaClock
         // 故允许可选“Clock/System clock/时钟/系統时钟(繁)/系统时钟”标签和分隔符后接时间；
         // 纯日期/通知文本不匹配
         internal static readonly Regex TimeNameRx = new Regex(
-            @"^\s*(?:(?:system\s+)?clock|系统时钟|系統時鐘|时钟|時鐘)?\s*[,,;；]?\s*\d{1,2}:\d{2}",
+            @"^\s*(?:(?:system\s+)?clock|系统时钟|系統時鐘|时钟|時鐘)?\s*[,，;；]?\s*(?:上午|下午|AM|PM)?\s*\d{1,2}:\d{2}",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         // 日期行沿用系统短日期格式（与原时钟显示格式一致）
-        private readonly string _datePattern = CultureInfo.CurrentCulture.DateTimeFormat.ShortDatePattern;
+        private string _datePattern = CultureInfo.CurrentCulture.DateTimeFormat.ShortDatePattern;
 
         private readonly System.Windows.Forms.Timer _uiTimer = new System.Windows.Forms.Timer();  // 秒级刷新文字
         private readonly System.Windows.Forms.Timer _fitTimer = new System.Windows.Forms.Timer(); // 定期重新定位/保持置顶
@@ -275,9 +275,16 @@ namespace ChinaClock
                 RefreshClock();
                 CheckAgenda();
             }
+            else if (m.Msg == 0x007E && _keepTopRunning) Recalibrate(); // WM_DISPLAYCHANGE
             else if (m.Msg == WM_TIMECHANGE || m.Msg == WM_SETTINGCHANGE)
             {
                 PollSystemZoneFromUi(); // Z2
+                if (_keepTopRunning && m.Msg == WM_SETTINGCHANGE)
+                {
+                    _datePattern = CultureInfo.CurrentCulture.DateTimeFormat.ShortDatePattern;
+                    _lastProbeAt = DateTime.MinValue;
+                    _lastStamp = -1;
+                }
                 if (m.Msg == WM_SETTINGCHANGE && _keepTopRunning && _trayHwnd != IntPtr.Zero &&
                     !TaskbarLayout.PretendDock.HasValue && TaskbarLayout.NativeClockHidden() != _nativeClockHidden)
                     Recalibrate();
@@ -772,6 +779,9 @@ namespace ChinaClock
         // 供设置窗「时钟」页调用：重新对位覆盖窗并重探任务栏（原右键菜单「重新校准位置」）
         internal void Recalibrate()
         {
+            _lastFitSig = "";
+            _probeRetries = 0;
+            _lastProbeAt = DateTime.MinValue;
             FitToNativeClock(Rectangle.Empty);
             ReprobeAsync(true);
         }
@@ -813,9 +823,13 @@ namespace ChinaClock
                 + "|" + (int)_dock
                 + "|" + _notifyRect.X + "," + _notifyRect.Y + "," + _notifyRect.Width + "," + _notifyRect.Height
                 + "|" + Settings.ClockFontSize + "|" + Settings.CompactClock
+                + "|" + Settings.ClockFont + "|" + Settings.ClockBold + "|" + Settings.ClockTimePixels
+                + "|" + Settings.ClockDatePixels + "|" + Settings.ClockWidth + "|" + Settings.ClockOffset
+                + "|" + Settings.CompactTime + "|" + Settings.CompactDate
                 + (Settings.CompactClock ? "|" + _compactNow.ToString("yyyyMMddHHmm") : "")
                 + "|" + _timeCore + "|" + _weekText + "|" + _timeText + "|" + _dateText + "|" + _tzText;
             if (sig == _lastFitSig) { UpdateClockVisibility(GetForegroundWindow()); return; }
+            _shortTime = "";
 
             bool vertical = _dock == DockEdge.Left || _dock == DockEdge.Right;
             // 侧边窄栏的可用宽度；Win11 水平停靠同样限宽——上限=原生钟左缘到屏幕右缘
@@ -835,6 +849,8 @@ namespace ChinaClock
                 maxW = Math.Max(60, r.Width + 10);
             }
 
+            _coverWidth = Math.Max(1, Math.Min(maxW, r.Width + 10));
+            if (Settings.ClockWidth > 0) maxW = Math.Min(maxW, Settings.ClockWidth);
             // F1：窄栏宽度自适应——放不下的行隐藏（时间行必须保留），仍超宽则缩字号。
             // 缩字号/藏行的宽度阈值留白必须与下方 w 的 padding 完全一致：FitTarget 左移钳制的
             // 容纳上限恰为 maxW（=屏幕右缘-2 减 原生钟左缘-4），若阈值用更小的 +14，
@@ -859,7 +875,7 @@ namespace ChinaClock
             int maxHeight = vertical ? Math.Max(0, _trayRect.Height - 12) : Math.Max(0, h - 4);
             if (Settings.CompactClock)
             {
-                int compactWidth = Math.Max(1, Math.Min(maxW, r.Width + 10));
+                int compactWidth = Settings.ClockWidth > 0 ? Math.Max(1, maxW) : _coverWidth;
                 // 紧凑双行只有两行，上下各留 1px（h-2），给放大后的日期行留出高度
                 FitCompact(compactWidth, h, Math.Max(0, h - 2));
                 PlaceClock(r, vertical, compactWidth, h, sig);
@@ -895,6 +911,9 @@ namespace ChinaClock
                 ClockLineMode m = TaskbarLayout.PickLineMode(Settings.ShowWeekday,
                     snapInline[i].Width, snapCore[i].Width, snapWeek[i].Width, wDate,
                     maxW, padding, stackH, maxHeight);
+                int otherHeight = stackH - snapCore[i].Height - (snapWeek[i].Height > 0 ? snapWeek[i].Height + 1 : 0);
+                if ((m == ClockLineMode.Inline ? snapInline[i].Height : snapCore[i].Height) + otherHeight > maxHeight)
+                    continue;
                 if (m == ClockLineMode.Inline) { inlineIdx = i; break; } // 档位从大到小，最先命中即最大可用档
                 if (m == ClockLineMode.Stacked && stackedIdx < 0) stackedIdx = i; // 仅备选：更小档仍优先找 Inline
                 if (m == ClockLineMode.NoWeek && noWeekIdx < 0) noWeekIdx = i;
@@ -947,7 +966,31 @@ namespace ChinaClock
             // 一起定档：日期行随主时间放大（不低于时间字号的八成），放不下就少放大一档时间。
             // 「自动」字号不放大时间，各行沿用基准字号。
             bool hasDate = _dateText.Length > 0 && !_hideDate;
-            bool enlargeDate = Settings.ClockFontSize > 0 && (hasDate || weekSize.Height > 0);
+            if (timeSize.Width + padding > maxW)
+            {
+                _shortTime = MainClock.Now.ToString("HH:mm");
+                timeRow = _shortTime;
+                timeSize = TextRenderer.MeasureText(timeRow, _f1);
+            }
+            if (timeSize.Width + padding > maxW || timeSize.Height + extraRowsHeight > maxHeight)
+            {
+                SetClockSize(ref _f1, LargerLineFontSize(timeRow, 7, (int)_f1.Size,
+                    new Size(maxW - padding, maxHeight - extraRowsHeight)));
+                timeSize = TextRenderer.MeasureText(timeRow, _f1);
+                if (timeSize.Height + extraRowsHeight > maxHeight && s4.Height > 0 && !_hideTz)
+                {
+                    _hideTz = true;
+                    extraRowsHeight -= s4.Height + 1;
+                }
+                if (timeSize.Height + extraRowsHeight > maxHeight && hasDate)
+                {
+                    _hideDate = true;
+                    hasDate = false;
+                    extraRowsHeight -= s2.Height + 1;
+                }
+            }
+            bool enlargeDate = Settings.ClockFontSize > 0 && Settings.ClockTimePixels == 0 &&
+                Settings.ClockDatePixels == 0 && (hasDate || weekSize.Height > 0);
             int reservedDate = (int)_f2.Size;
             if (enlargeDate && hasDate)
             {
@@ -979,7 +1022,7 @@ namespace ChinaClock
             {
                 for (int size = MaximumDateFontSize((int)_f1.Size, reservedDate); size > (int)_f2.Size; size--)
                 {
-                    Font candidate = new Font("Segoe UI", size, FontStyle.Regular, GraphicsUnit.Pixel);
+                    Font candidate = ClockTemplate.CreateFont(size);
                     Size date = hasDate ? TextRenderer.MeasureText(_dateText, candidate) : Size.Empty;
                     Size week = weekRow.Length > 0 ? TextRenderer.MeasureText(weekRow, candidate) : Size.Empty;
                     int used = timeSize.Height + (week.Height > 0 ? week.Height + 1 : 0) + (date.Height > 0 ? date.Height + 1 : 0)
@@ -1001,9 +1044,9 @@ namespace ChinaClock
 
             ClockTextWidth = Math.Max(Math.Max(timeSize.Width, weekSize.Width),
                 Math.Max(dateExtent.Width, _hideTz ? 0 : s4.Width));
-            FitNote = (_hideDate || _hideTz || (mode == ClockLineMode.NoWeek && _weekText.Length > 0))
-                ? "已隐藏次要信息" : "";
-            int w = Math.Max(r.Width + 10, ClockTextWidth + padding);
+            FitNote = ((_shortTime.Length > 0 ? "已简化时间 " : "") + (_hideDate ? "已隐藏日期 " : "")
+                + (_hideTz ? "已隐藏第二时区 " : "") + (mode == ClockLineMode.NoWeek && _weekText.Length > 0 ? "已隐藏星期" : "")).Trim();
+            int w = Settings.ClockWidth > 0 ? maxW : Math.Min(maxW, Math.Max(_coverWidth, ClockTextWidth + padding));
             if (vertical)
             {
                 // 侧边栏可按多行内容加高。
@@ -1014,6 +1057,10 @@ namespace ChinaClock
             PlaceClock(r, vertical, w, h, sig);
         }
 
+        private int _coverWidth, _clockOffset;
+        private string _shortTime = "";
+        internal int ClockContentWidth { get; private set; }
+
         private void PlaceClock(Rectangle r, bool vertical, int w, int h, string sig)
         {
             // 右锚（Win11 水平停靠）：覆盖窗右缘改用托盘通知区（TrayNotifyWnd）右缘锚定，
@@ -1021,7 +1068,16 @@ namespace ChinaClock
             // 操作中心按钮）、取不到通知区时一律走旧逻辑（rightAnchor=0）。
             int rightAnchor = (!vertical && !TaskbarLayout.Win10StyleTaskbar && !_notifyRect.IsEmpty)
                 ? _notifyRect.Right : 0;
-            var target = TaskbarLayout.FitTarget(r, _trayRect, _dock, w, h, TaskbarLayout.Win10StyleTaskbar, rightAnchor);
+            ClockContentWidth = Math.Max(1, w);
+            var target = TaskbarLayout.FitTarget(r, _trayRect, _dock, Math.Max(w, _coverWidth), h,
+                TaskbarLayout.Win10StyleTaskbar, rightAnchor);
+            int room = Math.Max(0, (target.Width - ClockTextWidth) / 2 - 1);
+            _clockOffset = Math.Max(-room, Math.Min(room, Settings.ClockOffset));
+            if (Settings.ClockWidth > ClockContentWidth) FitNote += " 宽度已限制";
+            if (_clockOffset != Settings.ClockOffset) FitNote += " 偏移已限制";
+            if (Settings.ClockTimePixels > _f1.Size || (_dateText.Length > 0 && !_hideDate && Settings.ClockDatePixels > _f2.Size))
+                FitNote += " 字号已缩小";
+            FitNote = FitNote.Trim();
             _anchorClock = target;
             _anchorTray = _trayRect;
             if (Bounds != target) Bounds = target;
@@ -1041,6 +1097,8 @@ namespace ChinaClock
             RECT tr;
             if (!GetWindowRect(tray, out tr)) return;
             Rectangle current = Rectangle.FromLTRB(tr.Left, tr.Top, tr.Right, tr.Bottom);
+            Rectangle previousNotify = _notifyRect;
+            if (_trayRect.Size != current.Size) _lastProbeAt = DateTime.MinValue;
             if (!_nativeRect.IsEmpty && !_trayRect.IsEmpty && _trayRect.Size == current.Size)
                 _nativeRect = Follow(_nativeRect, _trayRect, current);
             else if (_trayRect.Size != current.Size) _nativeRect = Rectangle.Empty;
@@ -1061,6 +1119,7 @@ namespace ChinaClock
                     if (n.Width > 0 && n.Height > 0) _notifyRect = n;
                 }
             }
+            if (previousNotify.Size != _notifyRect.Size) _lastProbeAt = DateTime.MinValue;
         }
 
         // 仅在 UI 线程调用：后台线程实测系统时钟矩形（Win32 类名路径优先，UIA 兜底）。
@@ -1079,6 +1138,8 @@ namespace ChinaClock
         }
 
         private DateTime _lastProbeAt = DateTime.MinValue;
+        internal int CalibrationRevision { get; private set; }
+        private Rectangle _pendingNative, _pendingTray;
         private int _probeInFlight;
         private int _probeRetries;                            // 连续被拒次数（达 3 次后不再快探，等正常节奏）
         private DateTime _probeRetryAt = DateTime.MinValue;   // 下次允许快探的时间（拒收后 800ms）
@@ -1128,9 +1189,14 @@ namespace ChinaClock
         {
             if (pr.Rect.IsEmpty) return;
             Rectangle tray = pr.Tray.IsEmpty ? _trayRect : pr.Tray;
+            // 系统格式、缩放改变后，真实位置也可能跨过稳定带。两个相同的独立读数
+            // 才能替代历史位置，几何边界仍须通过，单次动画位移不改变覆盖窗。
+            bool confirmed = _pendingNative == pr.Rect && _pendingTray == tray && _probeRetries > 0;
             if (!TaskbarLayout.ProbeRectPlausible(pr.Rect, tray, _dock, TaskbarLayout.Win10StyleTaskbar,
-                pr.FromWin32, _nativeRect, _trayRect))
+                pr.FromWin32, confirmed ? Rectangle.Empty : _nativeRect, _trayRect))
             {
+                _pendingNative = pr.Rect;
+                _pendingTray = tray;
                 _probeRetryAt = DateTime.UtcNow.AddMilliseconds(800);
                 _probeRetries++;
                 return;
@@ -1138,8 +1204,14 @@ namespace ChinaClock
             _probeRetries = 0;
             _probeRetryAt = DateTime.MinValue;
             var current = TryTrayRect();
-            if (!current.IsEmpty && current.Size == tray.Size) pr.Rect = Follow(pr.Rect, tray, current);
+            if (!current.IsEmpty && current.Size != tray.Size)
+            {
+                _lastProbeAt = DateTime.MinValue;
+                return;
+            }
+            if (!current.IsEmpty) pr.Rect = Follow(pr.Rect, tray, current);
             FitToNativeClock(pr.Rect);
+            if (!_nativeClockHidden && _nativeRect == pr.Rect) CalibrationRevision++;
         }
 
         // 仅在后台线程调用：取任务栏矩形（与探测同一时刻测量，便于比对“任务栏是否动过”）
@@ -1252,10 +1324,19 @@ namespace ChinaClock
         // ---- 外观 ----
 
         private bool _compactFonts;
+        private string _fontFamily;
+        private bool _boldFonts;
+        private int _timePixels, _datePixels;
         private void RecalcFonts(int h, float scale)
         {
-            if (h == _fontH && scale == _fontScaleCache && _compactFonts == Settings.CompactClock && _f1 != null) return;
+            if (h == _fontH && scale == _fontScaleCache && _compactFonts == Settings.CompactClock && _f1 != null &&
+                _fontFamily == Settings.ClockFont && _boldFonts == Settings.ClockBold &&
+                _timePixels == Settings.ClockTimePixels && _datePixels == Settings.ClockDatePixels) return;
             _compactFonts = Settings.CompactClock;
+            _fontFamily = Settings.ClockFont;
+            _boldFonts = Settings.ClockBold;
+            _timePixels = Settings.ClockTimePixels;
+            _datePixels = Settings.ClockDatePixels;
             _fontH = h;
             _fontScaleCache = scale;
             if (_f1 != null) _f1.Dispose();
@@ -1263,20 +1344,22 @@ namespace ChinaClock
             if (_f3 != null) _f3.Dispose();
             // 窄栏缩字号（F1）：scale<1 时下限放宽到 7px，否则维持原下限
             int min1 = scale < 1f ? 7 : 10, min2 = scale < 1f ? 6 : 8, min3 = scale < 1f ? 5 : 7;
-            _f1 = new Font("Segoe UI", Math.Max(min1, (int)Math.Round(h * 0.30f * scale)), FontStyle.Regular, GraphicsUnit.Pixel);
-            _f2 = new Font("Segoe UI", Math.Max(min2, (int)Math.Round(h * (_compactFonts ? 0.26f : 0.22f) * scale)), FontStyle.Regular, GraphicsUnit.Pixel);
-            _f3 = new Font("Segoe UI", Math.Max(min3, (int)Math.Round(h * 0.17f * scale)), FontStyle.Regular, GraphicsUnit.Pixel);
+            float time = _timePixels > 0 ? _timePixels : h * 0.30f;
+            float date = _datePixels > 0 ? _datePixels : h * (_compactFonts ? 0.26f : 0.22f);
+            _f1 = ClockTemplate.CreateFont(Math.Max(_timePixels > 0 ? 7 : min1, (int)Math.Round(time * scale)));
+            _f2 = ClockTemplate.CreateFont(Math.Max(min2, (int)Math.Round(date * scale)));
+            _f3 = ClockTemplate.CreateFont(Math.Max(min3, (int)Math.Round(h * 0.17f * scale)));
         }
 
         internal static Font FitLargerTimeFont(string text, int baseSize, int fontSize, bool timeOnly,
             Size available, out Size measured)
         {
             measured = Size.Empty;
-            if (text.Length == 0 || available.Width <= 0) return null;
+            if (text.Length == 0 || available.Width <= 0 || Settings.ClockTimePixels > 0) return null;
             int targetSize = Math.Min(available.Height, PreferredTimeFontSize(baseSize, fontSize, timeOnly));
             for (int size = targetSize; size > baseSize; size--)
             {
-                Font candidate = new Font("Segoe UI", size, FontStyle.Regular, GraphicsUnit.Pixel);
+                Font candidate = ClockTemplate.CreateFont(size);
                 Size extent = TextRenderer.MeasureText(text, candidate);
                 if (extent.Width <= available.Width && extent.Height <= available.Height)
                 {
@@ -1317,7 +1400,7 @@ namespace ChinaClock
         {
             for (int size = preferred; size > timeSize; size--)
             {
-                Font candidate = new Font("Segoe UI", size, FontStyle.Regular, GraphicsUnit.Pixel);
+                Font candidate = ClockTemplate.CreateFont(size);
                 int need = MinimumDateFontSize(size, dateSize);
                 if (FitsWithDate(timeText, candidate, dateText, need, width, height))
                 {
@@ -1328,7 +1411,7 @@ namespace ChinaClock
             }
             for (int size = preferred; size > timeSize; size--)
             {
-                Font candidate = new Font("Segoe UI", size, FontStyle.Regular, GraphicsUnit.Pixel);
+                Font candidate = ClockTemplate.CreateFont(size);
                 if (FitsWithDate(timeText, candidate, dateText, dateSize, width, height))
                 {
                     reservedDateSize = dateSize;
@@ -1337,7 +1420,7 @@ namespace ChinaClock
                 candidate.Dispose();
             }
             reservedDateSize = dateSize;
-            return new Font("Segoe UI", timeSize, FontStyle.Regular, GraphicsUnit.Pixel);
+            return ClockTemplate.CreateFont(timeSize);
         }
 
         private static bool FitsWithDate(string timeText, Font candidate, string dateText, int dateSize, int width, int height)
@@ -1351,7 +1434,7 @@ namespace ChinaClock
         {
             for (int size = ceiling; size > from; size--)
             {
-                using (Font font = new Font("Segoe UI", size, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (Font font = ClockTemplate.CreateFont(size))
                 {
                     Size extent = TextRenderer.MeasureText(text, font);
                     if (extent.Width <= room.Width && extent.Height <= room.Height) return size;
@@ -1362,7 +1445,7 @@ namespace ChinaClock
 
         private static int LineHeight(string text, int size)
         {
-            using (Font font = new Font("Segoe UI", size, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font font = ClockTemplate.CreateFont(size))
                 return TextRenderer.MeasureText(text, font).Height;
         }
 
@@ -1560,6 +1643,8 @@ namespace ChinaClock
         private void UpdateTime(DateTime utc)
         {
             DateTime now = TimeZoneInfo.ConvertTimeFromUtc(utc, MainClock.Zone);
+            if (_lastStamp > 0 && _lastStamp / 86400 != now.Ticks / TimeSpan.TicksPerDay)
+                _lastProbeAt = DateTime.MinValue;
             long stamp = now.Ticks / TimeSpan.TicksPerSecond;
             if (stamp == _lastStamp) return;
             _lastStamp = stamp;
@@ -1693,7 +1778,7 @@ namespace ChinaClock
             }
             else if (_lineMode == ClockLineMode.Stacked)
             {
-                if (_timeCore.Length > 0) ls.Add(new Line(_timeCore, _f1, c1));
+                if (_timeCore.Length > 0) ls.Add(new Line(_shortTime.Length > 0 ? _shortTime : _timeCore, _f1, c1));
                 string wk = _weekText.Trim();
                 if (wk.Length > 0) ls.Add(new Line(wk, _f2, c2));
                 if (_dateText.Length > 0 && !_hideDate) ls.Add(new Line(_dateText, _f2, c2));
@@ -1701,13 +1786,13 @@ namespace ChinaClock
             }
             else if (_lineMode == ClockLineMode.NoWeek)
             {
-                if (_timeCore.Length > 0) ls.Add(new Line(_timeCore, _f1, c1));
+                if (_timeCore.Length > 0) ls.Add(new Line(_shortTime.Length > 0 ? _shortTime : _timeCore, _f1, c1));
                 if (_dateText.Length > 0 && !_hideDate) ls.Add(new Line(_dateText, _f2, c2));
                 if (_tzText.Length > 0 && !_hideTz) ls.Add(new Line(_tzText, _f3, c2));
             }
             else
             {
-                if (_timeText.Length > 0) ls.Add(new Line(_timeText, _f1, c1));
+                if (_timeText.Length > 0) ls.Add(new Line(_shortTime.Length > 0 ? _shortTime : _timeText, _f1, c1));
                 if (_dateText.Length > 0 && !_hideDate) ls.Add(new Line(_dateText, _f2, c2));
                 if (_tzText.Length > 0 && !_hideTz) ls.Add(new Line(_tzText, _f3, c2));
             }
@@ -1716,6 +1801,9 @@ namespace ChinaClock
             foreach (Line ln in ls) total += TextRenderer.MeasureText(ln.Text, ln.Font).Height + 1;
             if (ls.Count > 0) total -= 1;
             int y = bounds.Top + Math.Max(1, (bounds.Height - total) / 2);
+            int shift = Math.Min(Math.Abs(_clockOffset), Math.Max(0, (bounds.Width - ClockTextWidth) / 2));
+            if (_clockOffset > 0) bounds.X += shift * 2;
+            bounds.Width -= shift * 2;
             foreach (Line ln in ls)
             {
                 Size sz = TextRenderer.MeasureText(ln.Text, ln.Font);
@@ -1724,7 +1812,7 @@ namespace ChinaClock
                 // 很远而左边贴着托盘图标，观感左紧右松；居中后两侧对称紧凑。
                 TextRenderer.DrawText(g, ln.Text, ln.Font,
                     new Rectangle(bounds.Left, y, bounds.Width, sz.Height), ln.Color,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.SingleLine);
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
                 y += sz.Height + 1;
             }
         }

@@ -18,6 +18,9 @@ namespace ChinaClock
         public static bool ShowWeekday = true;
         public static bool ShowDateLine = true;
         public static int ClockFontSize = 0;        // 0=自动 1=大 2=更大
+        internal static string ClockFont = "";
+        internal static bool ClockBold;
+        internal static int ClockTimePixels, ClockDatePixels, ClockWidth, ClockOffset;
         public static string CustomTimeFormat = "";  // 非空时优先生效（DateTime 格式串）
         public static string MainTzId = "China Standard Time"; // 主时区（F3）：时钟/日历/提醒跟随；特殊值 "Local"=跟随本机（Z2 兼容别名）
         public static bool MainTzFollowSystem = false; // 选择「跟随系统」时仍保留上次选定的固定时区。
@@ -62,6 +65,7 @@ namespace ChinaClock
         internal static string ToolbarOrder = CalendarToolbar.Default;
         internal static bool CompactClock;
         internal static string CompactTime = "HH:mm:ss", CompactDate = "M/d {周}";
+        internal static string CustomClockTop = "", CustomClockBottom = "";
         internal static WidgetSettings Widgets = new WidgetSettings();
         public static bool CompanionEnabled = false;
         public static int CompanionActivity = 1; // 0=安静 1=标准 2=活泼
@@ -255,6 +259,9 @@ namespace ChinaClock
             CompactClock = false;
             CompactTime = "HH:mm:ss";
             CompactDate = "M/d {周}";
+            CustomClockTop = CustomClockBottom = ClockFont = "";
+            ClockBold = false;
+            ClockTimePixels = ClockDatePixels = ClockWidth = ClockOffset = 0;
             Widgets = new WidgetSettings();
             CompanionEnabled = false;
             CompanionActivity = 1;
@@ -295,7 +302,15 @@ namespace ChinaClock
                 case "ToolbarOrder": ToolbarOrder = CalendarToolbar.Normalize(v); break;
                 case "CompactClock": CompactClock = GetBool(v, false); break;
                 case "CompactTime": if (ClockTemplate.IsValid(v)) CompactTime = v; break;
-                case "CompactDate": if (ClockTemplate.IsValid(v)) CompactDate = v; break;
+                case "CompactDate": if (v.Length == 0 || ClockTemplate.IsValid(v)) CompactDate = v; break;
+                case "CustomClockTop": if (ClockTemplate.IsValid(v)) CustomClockTop = v; break;
+                case "CustomClockBottom": if (v.Length == 0 || ClockTemplate.IsValid(v)) CustomClockBottom = v; break;
+                case "ClockFont": ClockFont = v.Length <= 64 && v.IndexOf('\0') < 0 ? v : ""; break;
+                case "ClockBold": ClockBold = GetBool(v, false); break;
+                case "ClockTimePixels": ClockTimePixels = ClockValue(v, 8, 48); break;
+                case "ClockDatePixels": ClockDatePixels = ClockValue(v, 8, 48); break;
+                case "ClockWidth": ClockWidth = ClockValue(v, 60, 320); break;
+                case "ClockOffset": ClockOffset = ClockValue(v, -24, 24); break;
                 case "CustomTimeFormat": CustomTimeFormat = v; break;
                 case "MainTzId": if (v.Length > 0) MainTzId = v; break;
                 case "MainTzFollowSystem": MainTzFollowSystem = v == "1" || GetBool(v, false); break;
@@ -417,6 +432,14 @@ namespace ChinaClock
                 lines.Add("CompactClock=" + CompactClock);
                 lines.Add("CompactTime=" + CompactTime);
                 lines.Add("CompactDate=" + CompactDate);
+                lines.Add("CustomClockTop=" + CustomClockTop);
+                lines.Add("CustomClockBottom=" + CustomClockBottom);
+                lines.Add("ClockFont=" + ClockFont);
+                lines.Add("ClockBold=" + ClockBold);
+                lines.Add("ClockTimePixels=" + ClockTimePixels);
+                lines.Add("ClockDatePixels=" + ClockDatePixels);
+                lines.Add("ClockWidth=" + ClockWidth);
+                lines.Add("ClockOffset=" + ClockOffset);
                 lines.Add("CustomTimeFormat=" + CustomTimeFormat);
                 lines.Add("MainTzId=" + MainTzId);
                 lines.Add("MainTzFollowSystem=" + MainTzFollowSystem); // Z1
@@ -488,6 +511,12 @@ namespace ChinaClock
         private static readonly char[] LineBreaks = { '\r', '\n', '\0' };
 
         private static bool GetBool(string v, bool fallback) { bool b; return bool.TryParse(v, out b) ? b : fallback; }
+        private static int ClockValue(string value, int min, int max)
+        {
+            int pixels = GetInt(value, 0);
+            return pixels >= min && pixels <= max ? pixels : 0;
+        }
+
         private static int GetInt(string v, int fallback) { int i; return int.TryParse(v, out i) ? i : fallback; }
 
         // 恢复界面偏好，不改日程、假日文件和同步配置。

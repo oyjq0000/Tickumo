@@ -138,8 +138,7 @@ namespace ChinaClock
         // -26px、宽度不变），按 r.Right 定位会把覆盖窗右缘切进原生钟文字中间、原生钟
         // 露出右半截（"18:08"剩"8:08"）。锚点与实测矩形无关 ⇒ 平移不再影响右缘。
         // 仅水平停靠且非 Win10 式任务栏生效（Win10 时钟右侧是操作中心按钮，垂直停靠
-        // 时钟贴底端，两者都维持原逻辑）；左缘计算（含"左缘最多越过原生钟左缘 4px"
-        // 的左移分支）一律不变。
+        // 时钟贴底端，两者都维持原逻辑）。
         public static Rectangle FitTarget(Rectangle r, Rectangle tray, DockEdge dock, int w, int h, bool win10Style, int rightAnchor)
         {
             if (dock == DockEdge.Left || dock == DockEdge.Right)
@@ -155,6 +154,14 @@ namespace ChinaClock
             int y = r.Top + r.Height / 2 - h / 2;
             y = Math.Max(tray.Top + 1, Math.Min(y, tray.Bottom - h - 1));
             int left = right - w;
+            // 通知区可能比原生时钟多出一段右侧空隙。短模板仅按字宽右对齐会
+            // 露出日期左端。只补足通过 UIA 几何检查的范围，不追随桌面动画的离群值。
+            if (!win10Style && rightAnchor > 0 && tray.Right - r.Right <= MaxClockGap &&
+                left > r.Left - 4 && r.Left >= tray.Left + 4)
+            {
+                left = r.Left - 4;
+                w = right - left;
+            }
             if (!win10Style && w > r.Width + 10 && left < r.Left - 4)
             {
                 int shifted = r.Left - 4;
@@ -162,6 +169,8 @@ namespace ChinaClock
             }
             return new Rectangle(left, y, w, h);
         }
+
+        private const int MaxClockGap = 24;
 
         // 纯函数：探测到的时钟矩形是否可信（准入校验）。
         // 背景：Win11 时钟是 XAML 元素，切虚拟桌面动画期间 UIA 报回的 BoundingRectangle
@@ -195,7 +204,7 @@ namespace ChinaClock
                     int gap = tray.Right - r.Right;
                     if (!win10Style)
                     {
-                        if (gap < 0 || gap > 24) return false;
+                        if (gap < 0 || gap > MaxClockGap) return false;
                     }
                     else
                     {

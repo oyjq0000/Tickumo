@@ -27,6 +27,23 @@ namespace ChinaClock
             check("秒字段去重并跳过时间格式中的文字",
                 ClockTemplate.SystemTimePattern("H:mm:ss", true) == "H:mm:ss" &&
                 ClockTemplate.SystemTimePattern("HH:mm 'ms'", true) == "HH:mm:ss 'ms'", "");
+            DateTime spring = new DateTime(2026, 2, 17);
+            check("任务栏农历按春节切换干支年",
+                ClockTemplate.Format(spring.AddDays(-1), "{干支年}") == "乙巳年" &&
+                ClockTemplate.Format(spring, "{干支年} {农历}") == "丙午年 正月初一", "");
+            check("任务栏支持闰月、月初和中英文日期混排",
+                ClockTemplate.Format(new DateTime(2025, 7, 25), "yyyy-MM-dd {周} {农历}") == "2025-07-25 周五 闰六月初一" &&
+                ClockTemplate.Format(spring, "{星期}") == "星期二", "");
+            check("任务栏长农历只省略干支年，不替换为公历",
+                ClockTemplate.ShortenDate("丙午年 正月初一", "{干支年} {农历}", spring, s => s.Length <= 4) == "正月初一" &&
+                ClockTemplate.ShortenDate("正月初一", "{农历}", spring, s => s.Length < 4) == "", "");
+            check("时钟模板允许空第二行，拒绝未知占位符",
+                ClockTemplate.Format(spring, "") == "" && !ClockTemplate.IsValid("") &&
+                !ClockTemplate.IsValid("{干支月}") && !ClockTemplate.IsValid("HH:mm\nss") &&
+                ClockTemplate.Format(DateTime.MinValue, "{农历}") == "", "");
+            foreach (var preset in ClockTemplate.Presets)
+                if (preset.Top != "") check("时钟模板可用 " + preset.Name, ClockTemplate.IsValid(preset.Top)
+                    && (preset.Bottom == "" || ClockTemplate.IsValid(preset.Bottom)), "");
 
             string nested = new string('[', 64) + "0" + new string(']', 64);
             check("JSON 接受 64 层，拒绝更深嵌套", Json.Parse(nested) != null && Json.Parse("[" + nested + "]") == null, "");

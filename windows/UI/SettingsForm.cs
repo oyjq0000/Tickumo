@@ -605,7 +605,8 @@ namespace ChinaClock
         private static string TaskbarTimeSummary()
         {
             string size = Settings.ClockFontSize == 1 ? "大字号" : Settings.ClockFontSize == 2 ? "更大字号" : "自动字号";
-            if (Settings.CompactClock) return size + " · 紧凑双行";
+            if (Settings.ClockTimePixels > 0 || Settings.ClockDatePixels > 0) size = "自定义字号";
+            if (Settings.CompactClock) return size + " · " + ClockTemplate.Presets[ClockTemplate.CurrentIndex].Name;
             if (!string.IsNullOrEmpty(Settings.CustomTimeFormat)) return size + " · 自定义格式";
             List<string> parts = new List<string>();
             if (Settings.ShowSeconds) parts.Add("秒");

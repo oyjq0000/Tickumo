@@ -325,6 +325,7 @@ namespace ChinaClock
 
             // ---- 时钟元素名匹配（Win10 22H2 zh-CN 覆盖右偏的回归用例）----
             Check(lines, ref fails, "时钟名 时间开头(Win11)", ClockForm.TimeNameRx.IsMatch("17:22"), "");
+            Check(lines, ref fails, "时钟名前置中文时段和全角逗号", ClockForm.TimeNameRx.IsMatch("系统时钟，下午 5:22"), "");
             Check(lines, ref fails, "时钟名 时间+星期", ClockForm.TimeNameRx.IsMatch("19:06:13 星期一"), "");
             Check(lines, ref fails, "时钟名 zh-CN Win10（系统时钟前缀）", ClockForm.TimeNameRx.IsMatch("系统时钟, 17:22, ?2026/?11/?6"), "");
             Check(lines, ref fails, "时钟名 en-US Win10（System clock 前缀）", ClockForm.TimeNameRx.IsMatch("System clock, 17:22, 11/6/2026"), "");
@@ -397,6 +398,26 @@ namespace ChinaClock
             Rectangle trayRB = Rectangle.FromLTRB(0, 1032, 1920, 1080);
             Rectangle clkRB = Rectangle.FromLTRB(1844, 1042, 1908, 1078);          // 正常
             Rectangle clkRBShift = Rectangle.FromLTRB(1818, 1042, 1882, 1078);    // 切桌面失真：整体左移 26px、宽度不变
+            foreach (int dpi in new[] { 96, 120, 144 })
+            {
+                int barHeight = 48 * dpi / 96;
+                Rectangle bar = new Rectangle(0, 1080 - barHeight, 1920, barHeight);
+                bool covered = true;
+                for (int gap = 8; gap <= 24; gap++)
+                {
+                    int width = 84 * dpi / 96;
+                    var area = new Rectangle(bar.Right - gap - width, bar.Top, width, barHeight);
+                    var cover = TaskbarLayout.FitTarget(area, bar, DockEdge.Bottom, width + 10, barHeight - 2, false, bar.Right);
+                    covered &= cover.Left == area.Left - 4 && cover.Right == bar.Right - 1 && bar.Contains(cover);
+                }
+                Check(lines, ref fails, "任务栏短模板补齐原生日期左缘，不越过相邻图标 " + dpi + " DPI", covered, "");
+            }
+            Rectangle stale = TaskbarLayout.FitTarget(clkRBShift, trayRB, DockEdge.Bottom, clkRBShift.Width + 10, 40, false, trayRB.Right);
+            Check(lines, ref fails, "虚拟桌面平移期间不扩大覆盖范围", stale.Width == clkRBShift.Width + 10, stale.ToString());
+            Rectangle measured = TaskbarLayout.FitTarget(new Rectangle(3277, 1392, 147, 48),
+                new Rectangle(0, 1392, 3440, 48), DockEdge.Bottom, 157, 46, false, 3440);
+            Check(lines, ref fails, "实测 3440 宽屏覆盖原生钟左端且不压左邻状态按钮",
+                measured.Left > 3269 && measured.Left <= 3277 && measured.Right == 3439, measured.ToString());
             Check(lines, ref fails, "探测准入 Win11水平正常矩形通过",
                 TaskbarLayout.ProbeRectPlausible(clkRB, trayRB, DockEdge.Bottom, false, false, Rectangle.Empty, trayRB), "");
             Check(lines, ref fails, "探测准入 切桌面左移26px失真矩形拒绝",

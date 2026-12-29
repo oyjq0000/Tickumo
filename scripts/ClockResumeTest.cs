@@ -983,6 +983,7 @@ internal static class ClockResumeTest
                 string bottom = (string)type.GetField("_compactBottom", fields).GetValue(clock);
                 if (clock.Width > 60 || top.Length != 5 || bottom.Length >= 11) throw new Exception("Narrow clock failed to shorten.");
                 Snapshot(form, "clock-narrow");
+                CheckClockTemplates(form, clock, path);
                 template.SelectedIndex = 0;
                 if (time.Text != "" || !File.ReadAllText(path).Contains("CompactClock=False"))
                     throw new Exception("Switching back changed the standard template.");
@@ -1708,6 +1709,123 @@ internal static class ClockResumeTest
             using (var area = image.Clone(panel.RectangleToClient(bounds), image.PixelFormat))
                 area.Save(Path.Combine(path, name + ".png"), System.Drawing.Imaging.ImageFormat.Png);
         }
+    }
+
+    private static void CheckClockTemplates(Form form, Form clock, string path)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = clock.GetType();
+        Func<string, Control> control = name => (Control)form.GetType().GetField(name, fields).GetValue(form);
+        Func<string, object> value = name => type.GetField(name, fields).GetValue(clock);
+        Action<string> click = name => typeof(Control).GetMethod("OnClick", fields).Invoke(control(name), new object[] { EventArgs.Empty });
+        var template = (ComboBox)control("_template");
+        var date = (TextBox)control("_tbDate");
+        var time = (TextBox)control("_tbFormat");
+        Action<int> fit = width => type.GetMethod("FitToNativeClock", fields)
+            .Invoke(clock, new object[] { new Rectangle(1902 - width, 1000, width, 48) });
+
+        template.SelectedIndex = 2;
+        fit(147);
+        if (!((string)value("_compactTop")).Contains("星期") || ((string)value("_compactBottom")).Length != 10)
+            throw new Exception("The standard two-line preset lost the weekday or year.");
+        Snapshot(form, "clock-weekday");
+        template.SelectedIndex = 3;
+        fit(92);
+        if (((string)value("_compactTop")).Length != 5 || !((string)value("_compactBottom")).Contains("周"))
+            throw new Exception("Short time preset lost the weekday.");
+        template.SelectedIndex = 4;
+        fit(92);
+        if (((string)value("_compactBottom")).Length > 0 || ((Font)value("_f1")).Size <= 14 ||
+            !File.ReadAllText(path).Contains("CompactDate=" + Environment.NewLine)) throw new Exception("Single-line preset failed.");
+        Snapshot(form, "clock-large");
+        template.SelectedIndex = 5;
+        fit(92);
+        string lunar = (string)value("_compactBottom");
+        if (!lunar.Contains("月")) throw new Exception("Lunar preset lost its month.");
+        template.SelectedIndex = 6;
+        fit(147);
+        if (!((string)value("_compactBottom")).EndsWith(lunar) || !((string)value("_compactBottom")).Contains("年"))
+            throw new Exception("Chinese date missing its year.");
+        Snapshot(form, "clock-chinese");
+        fit(54);
+        Snapshot(form, "clock-lunar-narrow");
+        if ((string)value("_compactBottom") != lunar) throw new Exception("Narrow Chinese date mismatch: " + value("_compactBottom") + "/" + lunar);
+        template.SelectedIndex = 7;
+        if (time.Text != "HH:mm:ss.fffffff" || date.Text != "yyyy年MM月dd日 {星期}") throw new Exception("Custom formats were overwritten.");
+
+        time.Text = "HH:mm";
+        date.SelectAll();
+        Control insert = null;
+        foreach (Control c in form.Controls) if (c.AccessibleName == "向第二行插入字段") insert = c;
+        if (insert == null || !insert.Visible) throw new Exception("Missing date field insertion button.");
+        typeof(Control).GetMethod("OnClick", fields).Invoke(insert, new object[] { EventArgs.Empty });
+        Application.DoEvents();
+        var menu = (ContextMenuStrip)control("_insertMenu");
+        Snapshot(menu, "clock-insert");
+        foreach (ToolStripItem item in menu.Items) if (item.Text == "农历月日") item.PerformClick();
+        menu.Close();
+        Application.DoEvents();
+        if (date.Text != "{农历}") throw new Exception("Lunar field insertion did not replace the selection.");
+        fit(147);
+        click("_styleTab");
+        var font = (ComboBox)control("_fontFamily");
+        font.SelectedItem = "Arial";
+        ((CheckBox)control("_bold")).Checked = true;
+        ((ComboBox)control("_timeSize")).SelectedItem = "16 px";
+        ((ComboBox)control("_dateSize")).SelectedItem = "12 px";
+        ((ComboBox)control("_contentWidth")).SelectedItem = "112 px";
+        ((ComboBox)control("_offset")).SelectedItem = "+4 px";
+        var first = (Font)value("_f1");
+        var second = (Font)value("_f2");
+        if (!first.Bold || first.Size != 16 || second.Size != 12 || (int)value("_clockOffset") != 4 ||
+            clock.Width < 147 || (font.SelectedIndex > 0 && first.Name != "Arial"))
+            throw new Exception("Custom clock styling failed, or the native overlay shrank.");
+        Snapshot(form, "clock-style");
+        var settings = type.Assembly.GetType("ChinaClock.Settings");
+        const BindingFlags shared = BindingFlags.Static | BindingFlags.NonPublic;
+        var load = settings.GetMethod("LoadLines", shared);
+        load.Invoke(null, new object[] { File.ReadAllLines(path) });
+        if ((int)settings.GetField("ClockWidth", shared).GetValue(null) != 112 ||
+            (int)settings.GetField("ClockTimePixels", shared).GetValue(null) != 16 ||
+            !(bool)settings.GetField("ClockBold", shared).GetValue(null) ||
+            (string)settings.GetField("CustomClockBottom", shared).GetValue(null) != "{农历}")
+            throw new Exception("Custom settings did not survive reload.");
+        ((ComboBox)control("_timeSize")).SelectedItem = "48 px";
+        ((ComboBox)control("_dateSize")).SelectedItem = "48 px";
+        ((ComboBox)control("_contentWidth")).SelectedItem = "60 px";
+        ((ComboBox)control("_offset")).SelectedItem = "-24 px";
+        fit(54);
+        control("_preview").Refresh();
+        Snapshot(form, "clock-style-limits");
+        int used = TextRenderer.MeasureText((string)value("_compactTop"), (Font)value("_f1")).Height
+            + 1 + TextRenderer.MeasureText((string)value("_compactBottom"), (Font)value("_f2")).Height;
+        if (used > clock.Height || Math.Abs((int)value("_clockOffset")) >= 24 ||
+            !control("_status").Text.Contains("限制")) throw new Exception("Oversized clock must fit with a warning: " +
+                used + "/" + clock.Height + ", offset " + value("_clockOffset") + ", " + control("_status").Text);
+        click("_reset");
+        if (date.Text != "{农历}" || ((Font)value("_f1")).Bold || (int)value("_clockOffset") != 0 ||
+            ((ComboBox)control("_timeSize")).SelectedIndex != 0) throw new Exception("Layout reset affected the format.");
+        click("_formatTab");
+        if (control("_cboClockFontSize").Text != "自动") throw new Exception("Layout reset did not restore automatic sizing.");
+        click("_calibrate");
+        if (control("_calibrate").Enabled) throw new Exception("Calibration did not show a pending state.");
+        var probeType = type.GetNestedType("ProbeResult", BindingFlags.NonPublic);
+        object probe = Activator.CreateInstance(probeType);
+        Rectangle tray = new Rectangle(0, 1000, 1920, 48);
+        Rectangle moved = new Rectangle(1770, 1000, 144, 48);
+        probeType.GetField("Rect").SetValue(probe, moved);
+        probeType.GetField("Tray").SetValue(probe, tray);
+        probeType.GetField("FromWin32").SetValue(probe, true);
+        type.GetField("_trayRect", fields).SetValue(clock, tray);
+        type.GetField("_nativeRect", fields).SetValue(clock, new Rectangle(1752, 1000, 144, 48));
+        var applyProbe = type.GetMethod("ApplyProbeResult", fields);
+        applyProbe.Invoke(clock, new[] { probe });
+        if ((Rectangle)value("_nativeRect") == moved) throw new Exception("Single unstable measurement moved the clock.");
+        applyProbe.Invoke(clock, new[] { probe });
+        form.GetType().GetMethod("UpdateCalibration", fields).Invoke(form, null);
+        if ((Rectangle)value("_nativeRect") != moved || control("_calibrate").Text != "已校准")
+            throw new Exception("Repeated stable measurement did not restore clock calibration.");
+        Console.WriteLine("PASS Clock templates, lunar fallback, font sizing, offset limits, native coverage, persistence and layout reset.");
     }
 
     private static void Snapshot(Control form, string name)
