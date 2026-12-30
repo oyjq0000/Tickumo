@@ -1044,8 +1044,11 @@ namespace ChinaClock
 
             ClockTextWidth = Math.Max(Math.Max(timeSize.Width, weekSize.Width),
                 Math.Max(dateExtent.Width, _hideTz ? 0 : s4.Width));
-            FitNote = ((_shortTime.Length > 0 ? "已简化时间 " : "") + (_hideDate ? "已隐藏日期 " : "")
-                + (_hideTz ? "已隐藏第二时区 " : "") + (mode == ClockLineMode.NoWeek && _weekText.Length > 0 ? "已隐藏星期" : "")).Trim();
+            FitNote = "";
+            if (_shortTime.Length > 0) FitNote = AppendFitNote(FitNote, "已简化时间");
+            if (_hideDate) FitNote = AppendFitNote(FitNote, "已隐藏日期");
+            if (_hideTz) FitNote = AppendFitNote(FitNote, "已隐藏第二时区");
+            if (mode == ClockLineMode.NoWeek && _weekText.Length > 0) FitNote = AppendFitNote(FitNote, "已隐藏星期");
             int w = Settings.ClockWidth > 0 ? maxW : Math.Min(maxW, Math.Max(_coverWidth, ClockTextWidth + padding));
             if (vertical)
             {
@@ -1063,6 +1066,12 @@ namespace ChinaClock
         internal int DisplayedTimePixels { get { return _f1 == null ? 0 : (int)_f1.Size; } }
         internal int DisplayedDatePixels { get { return _f2 == null ? 0 : (int)_f2.Size; } }
 
+        // 预览下方的提示由若干条原因拼成，条目之间用「·」分隔。
+        private static string AppendFitNote(string note, string part)
+        {
+            return part.Length == 0 ? note : note.Length == 0 ? part : note + " · " + part;
+        }
+
         private void PlaceClock(Rectangle r, bool vertical, int w, int h, string sig)
         {
             // 右锚（Win11 水平停靠）：覆盖窗右缘改用托盘通知区（TrayNotifyWnd）右缘锚定，
@@ -1075,11 +1084,10 @@ namespace ChinaClock
                 TaskbarLayout.Win10StyleTaskbar, rightAnchor);
             int room = Math.Max(0, (target.Width - ClockTextWidth) / 2 - 1);
             _clockOffset = Math.Max(-room, Math.Min(room, Settings.ClockOffset));
-            if (Settings.ClockWidth > ClockContentWidth) FitNote += " 宽度已限制";
-            if (_clockOffset != Settings.ClockOffset) FitNote += " 偏移已限制";
+            if (Settings.ClockWidth > ClockContentWidth) FitNote = AppendFitNote(FitNote, "宽度已限制");
+            if (_clockOffset != Settings.ClockOffset) FitNote = AppendFitNote(FitNote, "偏移已限制");
             if (Settings.ClockTimePixels > _f1.Size || (_dateText.Length > 0 && !_hideDate && Settings.ClockDatePixels > _f2.Size))
-                FitNote += " 字号已缩小";
-            FitNote = FitNote.Trim();
+                FitNote = AppendFitNote(FitNote, "字号已缩小");
             _anchorClock = target;
             _anchorTray = _trayRect;
             if (Bounds != target) Bounds = target;

@@ -230,10 +230,10 @@ namespace ChinaClock
             {
                 string note = _timeCore.Contains("星期") || _timeCore.Contains("周")
                     ? (!_compactTop.Contains("周") ? "已隐藏星期" : "星期已简写") : "";
-                if (_timeCore.Split(':').Length > _compactTop.Split(':').Length) note += " 已隐藏秒";
-                FitNote = ((note.Length == 0 ? "已简化时间" : note) + " " + FitNote).Trim();
+                if (_timeCore.Split(':').Length > _compactTop.Split(':').Length) note = AppendFitNote(note, "已隐藏秒");
+                FitNote = AppendFitNote(note.Length == 0 ? "已简化时间" : note, FitNote);
             }
-            if (_hideTz) FitNote = (FitNote + " 已隐藏第二时区").Trim();
+            if (_hideTz) FitNote = AppendFitNote(FitNote, "已隐藏第二时区");
         }
 
         private void SetClockSize(ref Font font, int pixels)

@@ -1907,6 +1907,29 @@ internal static class ClockResumeTest
             box.Text = text;
             press(box, Keys.Enter);
         };
+        // 鼠标单击聚焦数值框后应全选，直接输入才会替换整个数值；再次单击只移动插入点，拖选不被覆盖。
+        // 走真实的消息路径：原生按下消息先聚焦并放置插入点，然后才是 MouseDown / MouseUp。
+        var clickBox = input("_timeSize");
+        Action<int, int> mouse = delegate(int msg, int x)
+        {
+            Message m = Message.Create(clickBox.Handle, msg, (IntPtr)1, (IntPtr)((5 << 16) | x));
+            typeof(Control).GetMethod("WndProc", fields).Invoke(clickBox, new object[] { m });
+        };
+        Action<int, int> tap = delegate(int from, int to) { mouse(0x0201, from); mouse(0x0202, to); };
+        input("_dateSize").Focus();
+        tap(20, 20);
+        if (clickBox.SelectionLength != clickBox.TextLength) throw new Exception("Clicking the pixel field must select the whole number.");
+        tap(20, 20);
+        if (clickBox.SelectionLength != 0) throw new Exception("A second click must place the caret instead of selecting all.");
+        input("_dateSize").Focus();
+        clickBox.Focus();
+        clickBox.Select(1, 0);
+        tap(20, 20);
+        if (clickBox.SelectionLength != 0) throw new Exception("A click after keyboard focus must place the caret.");
+        input("_dateSize").Focus();
+        tap(5, 60);
+        if (clickBox.SelectionLength != 0) throw new Exception("Dragging in the pixel field must not select all.");
+        input("_dateSize").Focus();
         int autoSize = (int)((Font)value("_f1")).Size;
         step("_timeSize", "_plus");
         if (pixels("_timeSize") != autoSize + 1) throw new Exception("Increment must start at the displayed automatic size.");

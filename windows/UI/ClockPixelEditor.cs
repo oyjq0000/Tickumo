@@ -12,10 +12,11 @@ namespace ChinaClock
         private readonly PanelPalette _palette;
         private readonly Func<int, int> _scale;
         private readonly int _min, _max, _step;
-        private readonly TextBox _input;
+        private readonly PixelTextBox _input;
         private readonly RoundButton _minus, _plus, _reset;
         private int _value, _automatic;
-        private bool _editing, _modified, _writing;
+        private bool _editing, _modified, _writing, _selectOnRelease;
+        private Point _press;
         internal event Action ValueChanged;
 
         internal ClockPixelEditor(PanelPalette palette, Func<int, int> scale, Font font, Font symbols, string title,
@@ -34,7 +35,7 @@ namespace ChinaClock
             Size = new Size(scale(340), scale(30));
 
             _minus = Button("−", "减小" + title, 2, 34, delegate { Adjust(-1); });
-            _input = new TextBox {
+            _input = new PixelTextBox {
                 Font = font, BorderStyle = BorderStyle.None, BackColor = palette.FieldBg,
                 TextAlign = HorizontalAlignment.Center, AccessibleName = title + "（像素）",
                 AccessibleDescription = min + " 至 " + max + "，方向键微调，回车确认，Esc 撤销输入。",
@@ -43,6 +44,22 @@ namespace ChinaClock
             Controls.Add(_input);
             _input.Top = (Height - _input.Height) / 2;
             _input.Enter += delegate { _editing = true; RefreshText(); _input.SelectAll(); Invalidate(); };
+            // 鼠标单击聚焦时，文本框在 Enter 之后才把插入点放到点击处，上面的全选会被盖掉。
+            // 抬起时（没有拖选）再全选一次，直接输入才会替换整个数值。键盘切入后再点一下只移动插入点。
+            _input.MouseDown += delegate(object s, MouseEventArgs e)
+            {
+                _selectOnRelease = _input.PressBringsFocus;
+                _input.PressBringsFocus = false;
+                _press = e.Location;
+            };
+            _input.MouseUp += delegate(object s, MouseEventArgs e)
+            {
+                var drag = SystemInformation.DragSize;
+                bool click = _selectOnRelease && Math.Abs(e.X - _press.X) <= drag.Width && Math.Abs(e.Y - _press.Y) <= drag.Height;
+                _selectOnRelease = false;
+                if (click) _input.SelectAll();
+            };
+            _input.KeyPress += delegate { _selectOnRelease = false; };
             _input.TextChanged += delegate { if (!_writing) _modified = true; };
             _input.Leave += delegate { _editing = false; Commit(); Invalidate(); };
             _plus = Button("+", "增大" + title, 208, 34, delegate { Adjust(1); });
@@ -119,6 +136,18 @@ namespace ChinaClock
         {
             if (_modified) Commit();
             Value = Math.Max(_min, Math.Min(_max, Displayed + direction * _step));
+        }
+
+        // WinForms 处理完原生的按下消息（文本框已聚焦、插入点已落位）之后才触发 MouseDown，
+        // 所以在消息到达时记下「按下来时还没有焦点」，抬起后才能判断这次点击是否带来了焦点。
+        private sealed class PixelTextBox : TextBox
+        {
+            internal bool PressBringsFocus;
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == 0x0201 && !Focused) PressBringsFocus = true;
+                base.WndProc(ref m);
+            }
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
