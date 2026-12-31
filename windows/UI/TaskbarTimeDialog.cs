@@ -159,6 +159,14 @@ namespace ChinaClock
             _calibrate = ButtonAt("重新校准", 20, 466, 94, delegate
             {
                 if (_clock == null || _clock.IsDisposed) return;
+                // Windows 已关闭系统时钟时没有可覆盖的原生钟，重探也不会进行，
+                // 直接说明情况，并沿用两秒后恢复标签的做法，而不是落到「点击重试」。
+                if (_clock.NativeClockHidden)
+                {
+                    _calibrate.Text = "无需校准";
+                    _calibrationDeadline = DateTime.UtcNow.AddSeconds(2);
+                    return;
+                }
                 _calibrationRevision = _clock.CalibrationRevision;
                 _calibrationDeadline = DateTime.UtcNow.AddSeconds(6);
                 _calibrate.Text = "校准中…";
@@ -340,6 +348,9 @@ namespace ChinaClock
                 _tbFormat.Text = compact ? preset.Top : Settings.CustomTimeFormat;
                 _tbDate.Text = compact ? preset.Bottom : Settings.CompactDate;
             }
+            // 模板换掉了两行文字，原来的插入点不再有意义，之后插入的字段接到行尾。
+            _focusedFields.Remove(_tbFormat);
+            _focusedFields.Remove(_tbDate);
             ShowPage(_style);
             _building = wasBuilding;
             if (!_building)
@@ -480,6 +491,7 @@ namespace ChinaClock
             _compactOptions.Add(insert);
             text.Enter += delegate { if (!_invalid) CaptureFormatBaseline(); };
             text.Leave += delegate { if (!_invalid) CaptureFormatBaseline(); };
+            text.GotFocus += delegate { _focusedFields.Add(text); };
             text.TextChanged += delegate
             {
                 if (_building) return;
@@ -493,6 +505,8 @@ namespace ChinaClock
             };
         }
 
+        private readonly HashSet<TextBox> _focusedFields = new HashSet<TextBox>();
+
         private void ShowInsertMenu(Control anchor, TextBox field)
         {
             if (_insertMenu == null) _insertMenu = new ThemedMenu(this);
@@ -503,17 +517,25 @@ namespace ChinaClock
             {
                 string token = tokens[i];
                 if (i == 2 || i == 7) _insertMenu.Divider();
-                _insertMenu.ActionItem(names[i], "", delegate
-                {
-                    field.Focus();
-                    if (field.TextLength - field.SelectionLength + token.Length <= field.MaxLength)
-                    {
-                        field.SelectedText = token;
-                        if (!_invalid) CaptureFormatBaseline();
-                    }
-                }, token);
+                _insertMenu.ActionItem(names[i], "", delegate { InsertToken(field, token); }, token);
             }
             _insertMenu.Show(anchor, new Point(0, anchor.Height));
+        }
+
+        // 直接点「插入」时字段多半没有焦点，而 Focus() 会选中全部文字，紧接着写入就会
+        // 把整行替换掉。先记下选区和插入点：有选区就替换选区，有插入点就在插入点写入，
+        // 从未聚焦过的字段没有插入点，字段接到行尾。
+        private void InsertToken(TextBox field, string token)
+        {
+            int start = field.SelectionStart, length = field.SelectionLength;
+            if (length == 0 && !_focusedFields.Contains(field)) start = field.TextLength;
+            field.Focus();
+            field.Select(start, length);
+            if (field.TextLength - field.SelectionLength + token.Length <= field.MaxLength)
+            {
+                field.SelectedText = token;
+                if (!_invalid) CaptureFormatBaseline();
+            }
         }
 
         private void UpdateFormatButtons()

@@ -1176,6 +1176,7 @@ namespace ChinaClock
 
         private DateTime _lastProbeAt = DateTime.MinValue;
         internal int CalibrationRevision { get; private set; }
+        internal bool NativeClockHidden { get { return _nativeClockHidden; } }
         private Rectangle _pendingNative, _pendingTray;
         private int _probeInFlight;
         private int _probeRetries;                            // 连续被拒次数（达 3 次后不再快探，等正常节奏）

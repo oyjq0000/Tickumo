@@ -38,7 +38,7 @@ namespace ChinaClock
             _input = new PixelTextBox {
                 Font = font, BorderStyle = BorderStyle.None, BackColor = palette.FieldBg,
                 TextAlign = HorizontalAlignment.Center, AccessibleName = title + "（像素）",
-                AccessibleDescription = min + " 至 " + max + "，方向键微调，回车确认，Esc 撤销输入。",
+                AccessibleDescription = min + " 至 " + max + "，方向键微调，回车确认，Esc 撤销输入，输入 0 " + (min < 0 ? "居中。" : "恢复自动。"),
                 Left = scale(42), Width = scale(160), MaxLength = 12
             };
             Controls.Add(_input);
@@ -129,7 +129,9 @@ namespace ChinaClock
             int parsed;
             string input = _input.Text.Trim();
             if (input.EndsWith("px", StringComparison.OrdinalIgnoreCase)) input = input.Substring(0, input.Length - 2);
-            Value = _modified && int.TryParse(input, out parsed) ? Math.Max(_min, Math.Min(_max, parsed)) : _value;
+            // 显式输入 0 与读取配置一致：回到自动字号、自动宽度或居中，而不是钳到最小值。
+            if (!_modified || !int.TryParse(input, out parsed)) { Value = _value; return; }
+            Value = parsed == 0 ? 0 : Math.Max(_min, Math.Min(_max, parsed));
         }
 
         private void Adjust(int direction)

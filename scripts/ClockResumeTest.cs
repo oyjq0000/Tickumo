@@ -1,6 +1,7 @@
 // Run the built clock on a separate Windows desktop. A visible overlay alone
 // does not prove that its WinForms timer restarted after leaving fullscreen.
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -1984,6 +1985,30 @@ internal static class ClockResumeTest
         menu.Close();
         Application.DoEvents();
         if (date.Text != "{农历}") throw new Exception("Lunar field insertion did not replace the selection.");
+        // 直接点「插入」时字段通常没有焦点：Focus() 会全选，必须保住原来的插入点，不能把整行替换掉。
+        date.Text = "{干支年} {农历}";
+        date.Select(date.TextLength, 0);
+        control("_styleTab").Focus();
+        typeof(Control).GetMethod("OnClick", fields).Invoke(insert, new object[] { EventArgs.Empty });
+        Application.DoEvents();
+        foreach (ToolStripItem item in menu.Items) if (item.Text == "农历月日") item.PerformClick();
+        menu.Close();
+        Application.DoEvents();
+        if (date.Text != "{干支年} {农历}{农历}") throw new Exception("Inserting into an unfocused field replaced its line: " + date.Text);
+        // 从未聚焦过的字段没有插入点，字段接到行尾。
+        time.Text = "HH:mm";
+        Control insertTime = null;
+        foreach (Control c in form.Controls) if (c.AccessibleName == "向第一行插入字段") insertTime = c;
+        var focusedFields = (HashSet<TextBox>)form.GetType().GetField("_focusedFields", fields).GetValue(form);
+        if (insertTime == null || focusedFields.Contains(time)) throw new Exception("Time insertion precondition failed.");
+        typeof(Control).GetMethod("OnClick", fields).Invoke(insertTime, new object[] { EventArgs.Empty });
+        Application.DoEvents();
+        foreach (ToolStripItem item in menu.Items) if (item.Text == "星期") item.PerformClick();
+        menu.Close();
+        Application.DoEvents();
+        if (time.Text != "HH:mm{星期}") throw new Exception("Inserting into a never-focused field lost its line: " + time.Text);
+        time.Text = "HH:mm";
+        date.Text = "{农历}";
         fit(147);
         click("_styleTab");
         Func<string, TextBox> input = name => (TextBox)control(name).GetType().GetField("_input", fields).GetValue(control(name));
@@ -2048,6 +2073,14 @@ internal static class ClockResumeTest
         if (pixels("_offset") != 0) throw new Exception("Clock offset could not be centered.");
         enter("_dateSize", "bad");
         if (pixels("_dateSize") != 0) throw new Exception("Invalid size replaced the automatic value.");
+        // 显式输入 0 回到自动，与读取配置时越界值归 0 的做法一致；其余越界值仍钳到边界。
+        enter("_dateSize", "12");
+        enter("_dateSize", "0");
+        if (pixels("_dateSize") != 0) throw new Exception("Typing 0 must return to the automatic size.");
+        enter("_dateSize", "3");
+        if (pixels("_dateSize") != 8) throw new Exception("A size below the minimum must clamp to 8.");
+        step("_dateSize", "_reset");
+        if (pixels("_dateSize") != 0) throw new Exception("Automatic size was not restored after typing.");
         var font = (ComboBox)control("_fontFamily");
         font.SelectedItem = "Arial";
         ((CheckBox)control("_bold")).Checked = true;
