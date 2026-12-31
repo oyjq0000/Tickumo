@@ -6,6 +6,8 @@ Windows 版使用 C#、WinForms 和 .NET Framework 4.8。主程序和 MCP Bridge
 
 ## 编译与验证
 
+构建前请安装 Visual Studio Build Tools（MSVC x64 和 Windows SDK）。构建脚本将原生任务栏恢复程序嵌入主程序。用户无需单独安装它。Windows 11 宽时钟预留空间前会启动一个 TickumoClockRestore.exe，释放占位后它会退出。
+
 在 Windows 上打开 PowerShell，进入仓库根目录。完整验证包括生成图标、编译、主程序与 Bridge 自测、MCP 协议回环、日历服务本机 HTTP 测试、主时区测试和全屏恢复测试。
 
 ```powershell

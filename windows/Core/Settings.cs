@@ -63,7 +63,7 @@ namespace ChinaClock
         }
         // 桌面伙伴与订阅额度独立启停；--quota-demo 临时同时预览，不修改这些设置。
         internal static string ToolbarOrder = CalendarToolbar.Default;
-        internal static bool CompactClock;
+        internal static bool CompactClock, WideClock;
         internal static string CompactTime = "HH:mm:ss", CompactDate = "M/d {周}";
         internal static string CustomClockTop = "", CustomClockBottom = "";
         internal static WidgetSettings Widgets = new WidgetSettings();
@@ -256,7 +256,7 @@ namespace ChinaClock
         private static void ResetDesktopModules()
         {
             ToolbarOrder = CalendarToolbar.Default;
-            CompactClock = false;
+            CompactClock = WideClock = false;
             CompactTime = "HH:mm:ss";
             CompactDate = "M/d {周}";
             CustomClockTop = CustomClockBottom = ClockFont = "";
@@ -309,6 +309,7 @@ namespace ChinaClock
                 case "ClockBold": ClockBold = GetBool(v, false); break;
                 case "ClockTimePixels": ClockTimePixels = ClockValue(v, 8, 48); break;
                 case "ClockDatePixels": ClockDatePixels = ClockValue(v, 8, 48); break;
+                case "WideClock": WideClock = GetBool(v, false); break;
                 case "ClockWidth": ClockWidth = ClockValue(v, 60, 320); break;
                 case "ClockOffset": ClockOffset = ClockValue(v, -24, 24); break;
                 case "CustomTimeFormat": CustomTimeFormat = v; break;
@@ -438,6 +439,7 @@ namespace ChinaClock
                 lines.Add("ClockBold=" + ClockBold);
                 lines.Add("ClockTimePixels=" + ClockTimePixels);
                 lines.Add("ClockDatePixels=" + ClockDatePixels);
+                lines.Add("WideClock=" + WideClock);
                 lines.Add("ClockWidth=" + ClockWidth);
                 lines.Add("ClockOffset=" + ClockOffset);
                 lines.Add("CustomTimeFormat=" + CustomTimeFormat);

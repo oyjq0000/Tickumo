@@ -51,6 +51,8 @@ namespace ChinaClock
             public bool WeekendOnly;       // 自然周末，不含法定假日、调休或手动指定的休息日
             public bool StatutoryRest;    // 法定假日
             public string Badge;          // "休"/"班"/null（含 holidays.txt 覆盖）
+            // 仅改变日历角标，保留休班配置、日期计算及同步使用的原值。
+            public string DisplayBadge { get { return Badge == "休" && !WeekendOnly ? "假" : Badge; } }
             public string GanZhiYear, GanZhiMonth, GanZhiDay, Animal;
             public string LunarYearText { get { return string.IsNullOrEmpty(Animal) ? "" : GanZhiYear + Animal + "年"; } }
             public string LunarDateText { get { return string.IsNullOrEmpty(Animal) ? "" : LunarYearText + " " + LunarFullText; } }

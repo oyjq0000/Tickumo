@@ -12,7 +12,7 @@ namespace ChinaClock
         internal static void DrawCheck(Graphics g, Rectangle rect, PanelPalette p, bool selected, bool enabled)
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            Color fill = !enabled ? p.Hover : selected ? p.Accent : p.Back;
+            Color fill = !enabled ? p.Hover : selected ? p.ActionFill : p.Back;
             Color edge = !enabled ? p.FieldBorder : selected && PanelPalette.Contrast(fill, p.Back) >= 2 ? fill : p.Sub;
             using (var path = UiDraw.RoundedPath(rect, Math.Max(2, rect.Height / 4)))
             using (var brush = new SolidBrush(fill))
@@ -86,7 +86,7 @@ namespace ChinaClock
         {
             int h = _scale(20), margin = _scale(3);
             int y = (Height - h) / 2;
-            Color track = Checked ? _p.Accent : _p.BtnBg;
+            Color track = Checked ? _p.ActionFill : _p.BtnBg;
             Color edge = Checked && PanelPalette.Contrast(track, BackColor) >= 2 ? track : _p.Sub;
             Color dot = Checked ? PanelPalette.ButtonInk(track) : _p.Sub;
             if (!Enabled)

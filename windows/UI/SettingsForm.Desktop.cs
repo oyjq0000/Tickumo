@@ -157,6 +157,7 @@ namespace ChinaClock
             _page = page;
             BuildPage();
             _nav.Invalidate();
+            RestoreCalendarPreview();
         }
 
         internal void RefreshWidgetSettings()

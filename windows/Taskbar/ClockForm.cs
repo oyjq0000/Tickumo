@@ -70,8 +70,8 @@ namespace ChinaClock
         private TimeZoneInfo _tz2;       // A3：第二时区
         private string _tz2Id = "";
         private int _fontH = -1;
-        private DateTime _lastToggle = DateTime.MinValue;
-        private DateTime _panelClosedAt = DateTime.MinValue;
+        private CalendarPanel _pressedPanel;
+        private MouseButtons _pressedButton;
         private CalendarPanel _panel;
         internal readonly AppUpdates Updates;
         internal bool CheckForUpdates;
@@ -203,6 +203,7 @@ namespace ChinaClock
 
         protected override void OnHandleDestroyed(EventArgs e)
         {
+            RestoreWideClock();
             Interlocked.Exchange(ref _keepTopHwnd, IntPtr.Zero);
             Interlocked.Exchange(ref _topmostRepairPending, 0);
             base.OnHandleDestroyed(e);
@@ -259,6 +260,7 @@ namespace ChinaClock
             }
             if (_msgTaskbarCreated != 0 && m.Msg == (int)_msgTaskbarCreated)
             {
+                RestoreWideClock();
                 RecreateTrayIcon();
                 _nativeRect = Rectangle.Empty;
                 _lastFitSig = "";
@@ -321,8 +323,9 @@ namespace ChinaClock
             // 先拉回、否则按用户映射动作）。Win11 explorer 会对任务栏时钟区域的
             // 左键做系统级抢占（打开通知中心），覆盖窗经常收不到——托盘图标由
             // explorer 转发 Click 事件、不经任务栏时钟区域路由，100% 可达
+            _icon.MouseDown += delegate(object sender, MouseEventArgs e) { RememberPanel(e.Button); };
             _icon.MouseClick += delegate(object sender, MouseEventArgs e) {
-                if (e.Button == MouseButtons.Left) DispatchClick(Settings.ClickActionLeft);
+                if (e.Button == MouseButtons.Left) DispatchRelease(e.Button, Settings.ClickActionLeft);
             };
             _icon.ContextMenuStrip = ContextMenuStrip;
             _icon.BalloonTipClicked += delegate
@@ -438,6 +441,12 @@ namespace ChinaClock
         private void WinEventProc(IntPtr hHook, int evt, IntPtr hwnd, int idObject, int idChild, int dwEventThread, int dwmsEventTime)
         {
             // 前台切换（点任务栏、开关托盘浮层都会触发）或任务栏自身 Z 序变化
+            if (evt == LocationChange && hwnd == _wideBridge && hwnd != IntPtr.Zero && idObject == 0 &&
+                _keepTopRunning && !BridgeMatches(hwnd, TryTrayRect(), _wideShift))
+            {
+                FitToNativeClock(Rectangle.Empty);
+                return;
+            }
             if (evt != EVENT_SYSTEM_FOREGROUND && hwnd != _trayHwnd) return;
             if (evt == LocationChange && (idObject != 0 || idChild != 0)) return;
             UpdateClockVisibility(GetForegroundWindow());
@@ -449,6 +458,8 @@ namespace ChinaClock
             IntPtr hwnd = Handle;
             if (_nativeClockHidden || !SyncTray(hwnd) || IsFullscreenOnWindowScreen(hwnd, foreground))
             {
+                _wideSuspended = true;
+                RestoreWideClock();
                 if (!IsWindowVisible(hwnd)) return;
                 HideTip();
                 _uiTimer.Stop();
@@ -457,6 +468,16 @@ namespace ChinaClock
                 return;
             }
 
+            if (_wideSuspended)
+            {
+                _wideSuspended = false;
+                if (Settings.WideClock && !_nativeRect.IsEmpty)
+                {
+                    // 在重新显示前按当前任务栏位置布局，避免旧覆盖窗压住已归位的图标。
+                    FitToNativeClock(Rectangle.Empty);
+                    return;
+                }
+            }
             if (!Visible) Show();
             // G1：与 WndProc 的 C6 自愈同步暂停，否则本窗自己的模态框一激活
             // （前台切换 WinEvent）就会被这里重新启用，模态性仍旧失效。
@@ -779,6 +800,7 @@ namespace ChinaClock
         // 供设置窗「时钟」页调用：重新对位覆盖窗并重探任务栏（原右键菜单「重新校准位置」）
         internal void Recalibrate()
         {
+            _wideFailed = false;
             _lastFitSig = "";
             _probeRetries = 0;
             _lastProbeAt = DateTime.MinValue;
@@ -805,6 +827,7 @@ namespace ChinaClock
             }
             if (hidden)
             {
+                RestoreWideClock();
                 // 任务栏仍在，保留托盘菜单、热键和提醒。启动时避免先闪出覆盖窗。
                 if (!_keepTopRunning) Bounds = new Rectangle(-32000, -32000, 1, 1);
                 UpdateClockVisibility(GetForegroundWindow());
@@ -813,6 +836,7 @@ namespace ChinaClock
             if (TaskbarLayout.PretendDock.HasValue) r = GeometricGuess(); // 调试模式：纯几何定位，不用 UIA 实测
             else if (r.IsEmpty) r = _nativeRect.IsEmpty ? GeometricGuess() : _nativeRect;
             else _nativeRect = r;
+            r = WideClockRect(r);
             if (r.IsEmpty || _trayRect.IsEmpty) return;
 
             // 差值检测：输入没变就不重算。fitTimer 每 4s 调一次，绝大多数时候输入完全相同
@@ -849,7 +873,8 @@ namespace ChinaClock
                 maxW = Math.Max(60, r.Width + 10);
             }
 
-            _coverWidth = Math.Max(1, Math.Min(maxW, r.Width + 10));
+            if (_wideShift > 0) maxW = _trayRect.Right - r.Left + 4;
+            _coverWidth = _wideShift > 0 ? maxW : Math.Max(1, Math.Min(maxW, r.Width + 10));
             if (Settings.ClockWidth > 0) maxW = Math.Min(maxW, Settings.ClockWidth);
             // F1：窄栏宽度自适应——放不下的行隐藏（时间行必须保留），仍超宽则缩字号。
             // 缩字号/藏行的宽度阈值留白必须与下方 w 的 padding 完全一致：FitTarget 左移钳制的
@@ -1082,6 +1107,8 @@ namespace ChinaClock
             ClockContentWidth = Math.Max(1, w);
             var target = TaskbarLayout.FitTarget(r, _trayRect, _dock, Math.Max(w, _coverWidth), h,
                 TaskbarLayout.Win10StyleTaskbar, rightAnchor);
+            // 扩展部分没有原任务栏的背景，覆盖到上下边缘，避免露出桌面。
+            if (_wideShift > 0) target = Rectangle.FromLTRB(r.Left - 4, _trayRect.Top, _trayRect.Right, _trayRect.Bottom);
             int room = Math.Max(0, (target.Width - ClockTextWidth) / 2 - 1);
             _clockOffset = Math.Max(-room, Math.Min(room, Settings.ClockOffset));
             if (Settings.ClockWidth > ClockContentWidth) FitNote = AppendFitNote(FitNote, "宽度已限制");
@@ -1101,7 +1128,7 @@ namespace ChinaClock
         private void EnsureTrayRect()
         {
             IntPtr tray = FindWindow("Shell_TrayWnd", null);
-            if (tray == IntPtr.Zero) return;
+            if (tray == IntPtr.Zero) { RestoreWideClock(); _trayHwnd = IntPtr.Zero; return; }
             _trayHwnd = tray;
             if (_keepTopRunning && _watchedTray != tray) WatchTray();
             RECT tr;
@@ -1166,6 +1193,7 @@ namespace ChinaClock
             if (!force && !retry && (now - _lastProbeAt).TotalSeconds < (_nativeRect.IsEmpty ? 4 : 300)) return;
             if (System.Threading.Interlocked.CompareExchange(ref _probeInFlight, 1, 0) != 0) return;
             _lastProbeAt = now;
+            int generation = _wideGeneration;
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
                 try
@@ -1182,7 +1210,7 @@ namespace ChinaClock
                         {
                             BeginInvoke((MethodInvoker)delegate
                             {
-                                if (!Disposing && !IsDisposed) ApplyProbeResult(captured);
+                                if (!Disposing && !IsDisposed) AcceptWideProbe(captured, generation);
                             });
                         }
                         catch (InvalidOperationException) { } // 窗口已关闭或正在重建句柄
@@ -1765,6 +1793,12 @@ namespace ChinaClock
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (_wideShift > 0)
+            {
+                int edge = _dock == DockEdge.Bottom ? 0 : ClientSize.Height - 1;
+                using (var pen = new Pen(Color.FromArgb(46, _lightTaskbar ? Color.Black : Color.White)))
+                    e.Graphics.DrawLine(pen, 0, edge, ClientSize.Width, edge);
+            }
             DrawClockFace(e.Graphics, ClientRectangle);
             base.OnPaint(e);
         }
@@ -2090,22 +2124,34 @@ namespace ChinaClock
 
         // ---- 交互 ----
 
-        // 点击行为分派（A6）：左键/中键可映射到面板、设置、新建日程、无操作或通知中心
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            RememberPanel(e.Button);
+            base.OnMouseDown(e);
+        }
+
+        private void RememberPanel(MouseButtons button)
+        {
+            _pressedButton = button;
+            _pressedPanel = _panel != null && !_panel.IsDisposed && _panel.Visible ? _panel : null;
+        }
+
+        // 若按下时的面板已因失焦关闭，抬起时不再重开。下一次点击和热键立即可用。
+        private void DispatchRelease(MouseButtons button, int action)
+        {
+            CalendarPanel pressed = _pressedButton == button ? _pressedPanel : null;
+            _pressedPanel = null;
+            _pressedButton = MouseButtons.None;
+            if (action == 0 && pressed != null &&
+                (pressed != _panel || pressed.IsDisposed || !pressed.Visible)) return;
+            DispatchClick(action);
+        }
+
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            if (e.Button == MouseButtons.Left)
-            {
-                if ((DateTime.Now - _lastToggle).TotalMilliseconds > 600)
-                {
-                    _lastToggle = DateTime.Now;
-                    DispatchClick(Settings.ClickActionLeft);
-                }
-            }
-            else if (e.Button == MouseButtons.Middle)
-            {
-                DispatchClick(Settings.ClickActionMiddle);
-            }
+            if (e.Button == MouseButtons.Left) DispatchRelease(e.Button, Settings.ClickActionLeft);
+            else if (e.Button == MouseButtons.Middle) DispatchRelease(e.Button, Settings.ClickActionMiddle);
         }
 
         private void DispatchClick(int action)
@@ -2130,7 +2176,6 @@ namespace ChinaClock
 
         private void QuickNewAgenda()
         {
-            _lastToggle = DateTime.Now;
             OpenPanel();
             _panel.OpenNewAgenda();
         }
@@ -2142,12 +2187,10 @@ namespace ChinaClock
                 _panel.Close();
                 return;
             }
-            // 单击时钟可能先触发面板失焦关闭，避免同一次点击立即重开。
-            if ((DateTime.Now - _panelClosedAt).TotalMilliseconds < 600) return;
             OpenPanel();
         }
 
-        // 右键菜单明确要求打开时，不受左键开关和 600ms 防抖影响。
+        // 右键菜单明确要求打开时，不切换已显示的面板。
         private void OpenPanel()
         {
             HideTip();
@@ -2155,7 +2198,6 @@ namespace ChinaClock
             {
                 Settings.Load();
                 _panel = new CalendarPanel { HostClock = this };
-                _panel.FormClosed += delegate { _panelClosedAt = DateTime.Now; };
             }
             var panel = _panel;
             if (!panel.Visible) panel.Show();
@@ -2205,6 +2247,7 @@ namespace ChinaClock
             CalDavSync.ApplyUi = null;
             IcsSubscriptions.Changed -= RefreshSubscriptions;
             _keepTopRunning = false;
+            RestoreWideClock();
             if (_motionHook != IntPtr.Zero) UnhookWinEvent(_motionHook);
             DisposeWidgets();
             _uiTimer.Dispose();

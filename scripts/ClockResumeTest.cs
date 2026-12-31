@@ -33,6 +33,8 @@ internal static class ClockResumeTest
     private static extern IntPtr FindWindow(string className, string windowName);
     [DllImport("user32.dll")]
     private static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool SetProp(IntPtr hwnd, string name, IntPtr value);
 
     private const int GW_OWNER = 4;
     private const int WM_CLOSE = 0x0010;
@@ -53,6 +55,7 @@ internal static class ClockResumeTest
             // (windows/Core/Program.cs) or Windows virtualizes this process to 96 DPI.
             SetProcessDPIAware();
             Assembly app = Assembly.LoadFrom(args[0]);
+            if (args.Length > 1 && args[1] == "--wide-recovery") { CheckWideRecovery(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--panel-startup") { CheckPanelStartup(app, data, true); return 0; }
             if (args.Length > 1 && args[1] == "--agenda-actions") { CheckAgendaActions(app, data); return 0; }
             if (args.Length > 1 && args[1] == "--widgets") { CheckWidgetActions(app, data); return 0; }
@@ -67,6 +70,7 @@ internal static class ClockResumeTest
             // 窗口过程里抛出的异常要直接冒到测试里，否则私有桌面上会弹出一个没人能点的异常对话框。
             if (args.Length > 1 && args[1] == "--dropdown") { Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException); CheckDropdownList(app); CheckCalDavDialog(app); return 0; }
             Check(app);
+            CheckWideRecovery(app, data);
             CheckOwnedModal(app, data);
             CheckSettingsModals(app);
             CheckAgendaFocus(app);
@@ -94,6 +98,66 @@ internal static class ClockResumeTest
         finally { Directory.Delete(data, true); }
     }
 
+    // 在隔离桌面上用无边框窗模拟任务栏子窗，不改动实际 Explorer。
+    private static void CheckWideRecovery(Assembly app, string data)
+    {
+        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+        Type type = app.GetType("ChinaClock.ClockForm", true);
+        var mark = type.GetMethod("MarkReservation", flags);
+        var restore = type.GetMethod("RestoreMarkedWidth", flags);
+        var owner = (IntPtr)type.GetField("WideOwner", flags).GetValue(null);
+        using (var bridge = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual })
+        {
+            bridge.Bounds = new Rectangle(20, 20, 640, 48);
+            bridge.Show();
+            Rectangle original = bridge.Bounds;
+            Action reserve = delegate {
+                if (!(bool)mark.Invoke(null, new object[] { bridge.Handle, original.Width, 79 }))
+                    throw new Exception("Could not mark the simulated taskbar.");
+                bridge.Width = original.Width - 79;
+            };
+            Action<IntPtr> release = pid => restore.Invoke(null, new object[] { bridge.Handle, pid, original });
+            reserve();
+            release(new IntPtr(-1));
+            if (bridge.Width != original.Width - 79) throw new Exception("Another owner released the slot.");
+            release(owner);
+            if (bridge.Bounds != original) throw new Exception("The wide slot did not return to full width.");
+            bridge.Width -= 79;
+            release(owner);
+            if (bridge.Width != original.Width - 79) throw new Exception("An unmarked slot changed.");
+            reserve();
+            if (!SetProp(bridge.Handle, "Tickumo.WideClock.Previous", new IntPtr(79)) ||
+                !(bool)mark.Invoke(null, new object[] { bridge.Handle, original.Width, 95 }))
+                throw new Exception("Could not simulate an interrupted resize.");
+            release(owner);
+            if (bridge.Bounds != original) throw new Exception("Interrupted resize lost the previous width.");
+            reserve();
+            bridge.Width -= 10;
+            release(owner);
+            if (bridge.Width != original.Width - 89) throw new Exception("Recovery overwrote a newer layout.");
+        }
+        // Exercise the exact native image bundled into the application, without touching Explorer.
+        string helper = Path.Combine(data, "TickumoClockRestore.exe");
+        using (var resource = app.GetManifestResourceStream("ChinaClock.TickumoClockRestore.exe"))
+        using (var file = File.Create(helper)) resource.CopyTo(file);
+        string id = Guid.NewGuid().ToString("N");
+        using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\Tickumo.Ready." + id))
+        using (var stop = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\Tickumo.Stop." + id))
+        using (var guard = Process.Start(new ProcessStartInfo(helper, owner.ToInt32() + " " + id) { UseShellExecute = false }))
+        {
+            try
+            {
+                if (!ready.WaitOne(3000) || guard.HasExited) throw new Exception("Native helper did not arm.");
+            }
+            finally
+            {
+                stop.Set();
+                if (!guard.WaitForExit(3000) || guard.ExitCode != 0) throw new Exception("Native helper did not stop cleanly.");
+            }
+        }
+        Console.WriteLine("PASS native recovery handshake, ownership, interrupted resize, repeat cleanup and external layout changes.");
+    }
+
     // Do not initialize WinForms until the thread has switched desktops.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Check(Assembly app)
@@ -113,8 +177,9 @@ internal static class ClockResumeTest
             window.Bounds = Screen.FromHandle(clock.Handle).Bounds;
             window.Show();
             sync();
-            if (IsWindowVisible(clock.Handle) || timer.Enabled)
-                throw new Exception("Fullscreen should hide the clock and pause its timer.");
+            var suspended = type.GetField("_wideSuspended", fields);
+            if (IsWindowVisible(clock.Handle) || timer.Enabled || !(bool)suspended.GetValue(clock))
+                throw new Exception("Fullscreen should hide the clock, suspend the wide slot and pause its timer.");
 
             // Simulate a long fullscreen session without changing the system clock.
             type.GetMethod("UpdateTime", fields).Invoke(clock, new object[] { DateTime.UtcNow.AddHours(-1) });
@@ -122,7 +187,7 @@ internal static class ClockResumeTest
             window.Size = new Size(320, 200);
             sync();
             string restored = (string)face.GetValue(clock);
-            if (!IsWindowVisible(clock.Handle) || !timer.Enabled || restored == stale)
+            if (!IsWindowVisible(clock.Handle) || !timer.Enabled || restored == stale || (bool)suspended.GetValue(clock))
                 throw new Exception("The overlay did not resume with the current time.");
 
             var watch = Stopwatch.StartNew();
@@ -1531,6 +1596,23 @@ internal static class ClockResumeTest
         File.WriteAllText(Path.Combine(data, "settings.ini"), "HotkeyEnabled=False\nAutoFetchHolidays=False\n" +
             "CompanionEnabled=True\nQuotaEnabled=False\nWidgetToday=True\nWidgetMonth=True\nWidgetCountdown=True\n" +
             "CalendarFontSize=4\nAccent=#D97941\nWidgetMonthDimensions=545,549\nWidgetCountdownDimensions=423,151\nWidgetPeekKey=\n");
+        // Show must paint the whole calendar before returning, without a timer tick or a test-driven Refresh.
+        using (var calendar = (Form)Activator.CreateInstance(app.GetType("ChinaClock.CalendarPanel", true)))
+        {
+            bool painted = false;
+            calendar.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                if (e.ClipRectangle.Contains(calendar.ClientRectangle)) painted = true;
+            };
+            for (int i = 0; i < 2; i++)
+            {
+                painted = false;
+                calendar.Show();
+                if (!painted) throw new Exception("Calendar did not render on Show, cycle " + i);
+                calendar.Hide();
+            }
+        }
+        Console.WriteLine("PASS calendar paints immediately on first show and re-show without a timer tick.");
         var type = app.GetType("ChinaClock.ClockForm", true);
         var getPanel = type.GetField("_panel", fields);
         using (var clock = (Form)Activator.CreateInstance(type, true, -1, false, false, false, false, false, false, false))
@@ -1543,13 +1625,25 @@ internal static class ClockResumeTest
             if (overlay == null || overlay.IsDisposed || Array.Exists(widgets, w => w == null || w.IsDisposed))
                 throw new Exception("Missing desktop companion or card at startup.");
             var open = type.GetMethod("OpenPanel", fields);
+            var down = type.GetMethod("OnMouseDown", fields);
+            var up = type.GetMethod("OnMouseUp", fields);
+            object[] click = { new MouseEventArgs(MouseButtons.Left, 1, 8, 8, 0) };
+            for (int i = 0; i < 4; i++)
+            {
+                down.Invoke(clock, click);
+                if (i == 2) ((Form)getPanel.GetValue(clock)).Close(); // lost focus during this press
+                up.Invoke(clock, click);
+                var active = (Form)getPanel.GetValue(clock);
+                if ((active != null && !active.IsDisposed && active.Visible) != (i % 2 != 0))
+                    throw new Exception("Rapid calendar click was lost or toggled twice: " + i);
+            }
+            Console.WriteLine("PASS rapid clock clicks and dismissal between press and release.");
             for (int i = 0; i < 12; i++)
             {
                 if (i != 0) open.Invoke(clock, null);
                 var panel = (Form)getPanel.GetValue(clock);
                 if (panel == null || panel.IsDisposed || !panel.Visible)
                     throw new Exception("Calendar lost during topmost overlay startup, cycle " + i);
-                panel.Refresh();
                 if (i == 0)
                 {
                     CheckPanelDialog(panel, "more", 6, "ToolbarDialog");
@@ -1871,6 +1965,10 @@ internal static class ClockResumeTest
         Snapshot(form, "clock-lunar-narrow");
         if ((string)value("_compactBottom") != lunar) throw new Exception("Narrow Chinese date mismatch: " + value("_compactBottom") + "/" + lunar);
         template.SelectedIndex = 7;
+        fit(214);
+        if (!((string)value("_compactTop")).Contains("星期") || !((string)value("_compactBottom")).EndsWith(lunar) ||
+            !((string)value("_compactBottom")).Contains("日 ")) throw new Exception("Wide calendar preset lost a date component.");
+        template.SelectedIndex = template.Items.Count - 1;
         if (time.Text != "HH:mm:ss.fffffff" || date.Text != "yyyy年MM月dd日 {星期}") throw new Exception("Custom formats were overwritten.");
 
         time.Text = "HH:mm";
@@ -1963,13 +2061,19 @@ internal static class ClockResumeTest
         var second = (Font)value("_f2");
         if (!first.Bold || first.Size != 16 || second.Size != 12 || (int)value("_clockOffset") != 4 ||
             clock.Width < 147 || (font.SelectedIndex > 0 && first.Name != "Arial"))
-            throw new Exception("Custom clock styling failed, or the native overlay shrank.");
+            throw new Exception("Custom clock styling failed: " + first + ", " + second + ", offset=" +
+                value("_clockOffset") + ", width=" + clock.Width);
+        var wide = (CheckBox)control("_wide");
+        if (wide.Checked || wide.Bounds.IntersectsWith(control("_calibrate").Bounds) || wide.Bounds.IntersectsWith(control("_done").Bounds))
+            throw new Exception("Wide clock switch must be opt-in and clear of both actions.");
+        wide.Checked = true;
         Snapshot(form, "clock-style");
         var settings = type.Assembly.GetType("ChinaClock.Settings");
         const BindingFlags shared = BindingFlags.Static | BindingFlags.NonPublic;
         var load = settings.GetMethod("LoadLines", shared);
         load.Invoke(null, new object[] { File.ReadAllLines(path) });
-        if ((int)settings.GetField("ClockWidth", shared).GetValue(null) != 112 ||
+        if (!(bool)settings.GetField("WideClock", shared).GetValue(null) ||
+            (int)settings.GetField("ClockWidth", shared).GetValue(null) != 112 ||
             (int)settings.GetField("ClockTimePixels", shared).GetValue(null) != 16 ||
             !(bool)settings.GetField("ClockBold", shared).GetValue(null) ||
             (string)settings.GetField("CustomClockBottom", shared).GetValue(null) != "{农历}")
@@ -1988,7 +2092,7 @@ internal static class ClockResumeTest
             !control("_status").Text.Contains("限制")) throw new Exception("Oversized clock must fit with a warning: " +
                 used + "/" + clock.Height + ", offset " + value("_clockOffset") + ", " + control("_status").Text);
         click("_reset");
-        if (date.Text != "{农历}" || ((Font)value("_f1")).Bold || (int)value("_clockOffset") != 0 ||
+        if (wide.Checked || date.Text != "{农历}" || ((Font)value("_f1")).Bold || (int)value("_clockOffset") != 0 ||
             pixels("_timeSize") != 0 || pixels("_contentWidth") != 0 || pixels("_dateSize") != 0)
             throw new Exception("Layout reset affected the format.");
         click("_formatTab");

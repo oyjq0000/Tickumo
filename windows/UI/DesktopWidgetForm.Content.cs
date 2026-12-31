@@ -318,8 +318,9 @@ namespace ChinaClock
             {
                 bool rest = _day.Badge == "休";
                 var chip = Box(202, 13, 31, 22);
-                Fill(g, chip, 8, rest ? P.RestBg : P.WorkBg);
-                LabelText(g, _day.Badge, chip, 12, rest ? P.RestFg : P.WorkFg, true, TextFormatFlags.HorizontalCenter);
+                if (!_day.WeekendOnly) Fill(g, chip, 8, rest ? P.HolidayBg : P.WorkBg);
+                LabelText(g, _day.DisplayBadge, chip, 12, !rest ? P.WorkInk : _day.WeekendOnly ? P.RestFg : Color.White,
+                    true, TextFormatFlags.HorizontalCenter);
             }
             int h = _expanded ? 1 : -1;
             int cx = X(255), cy = Y(24);
@@ -478,12 +479,15 @@ namespace ChinaClock
                     LabelText(g, lunar ?? "", new Rectangle(r.X, number.Top + S(21), r.Width, S(19)), 10,
                         spring ? P.RestFg : info.TermName != null ? Ink : P.Sub, false, center);
                 }
-                if (special)
+                if (special || (info.WeekendOnly && r.Width >= S(37)))
                 {
                     // 角标跟随日期行，拉高卡片时也留在日期旁。窄格给两位数留出间距。
                     int size = r.Width < S(37) && _style.Font > 100 ? 8 : 9;
                     var badge = new Rectangle(r.Right - S(12), number.Top - S(LunarGrid ? 4 : 2), S(12), S(12));
-                    LabelText(g, info.Badge, badge, size, info.Badge == "休" ? P.RestFg : P.WorkFg, true, TextFormatFlags.Right);
+                    bool work = info.Badge == "班";
+                    if (special) Fill(g, badge, 3, work ? P.WorkBg : P.HolidayBg);
+                    LabelText(g, info.DisplayBadge, badge, size, work ? P.WorkInk : info.WeekendOnly ? P.RestFg : Color.White,
+                        true, TextFormatFlags.HorizontalCenter);
                 }
                 if (_marked[i + 1])
                     using (var brush = new SolidBrush(P.Accent))

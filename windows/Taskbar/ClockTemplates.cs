@@ -20,6 +20,7 @@ namespace ChinaClock
             new Preset("大字", "HH:mm", ""),
             new Preset("农历", "HH:mm:ss", "{农历}"),
             new Preset("中式", "HH:mm:ss", "{干支年} {农历}"),
+            new Preset("公历与农历", "HH:mm:ss {星期}", "yyyy年M月d日 {农历}"),
             new Preset("自定义", "", "")
         };
         internal static int CustomIndex { get { return Presets.Length - 1; } }

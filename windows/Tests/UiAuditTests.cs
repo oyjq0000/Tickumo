@@ -974,6 +974,12 @@ namespace ChinaClock
 
         private static void CalendarTodayBadgeRendering(Action<string, bool, string> check)
         {
+            var rest = new CalendarData.DayInfo { Badge = "休", WeekendOnly = true };
+            var holiday = new CalendarData.DayInfo { Badge = "休" };
+            var work = new CalendarData.DayInfo { Badge = "班" };
+            check("角标区分假期、周末和补班，原始休班值不变", rest.DisplayBadge == "休" &&
+                holiday.DisplayBadge == "假" && holiday.Badge == "休" && work.DisplayBadge == "班" &&
+                new CalendarData.DayInfo().DisplayBadge == null, "");
             int savedSize = Settings.CalendarFontSize;
             DateTime saturday = new DateTime(2026, 12, 12);
             try
@@ -1412,7 +1418,7 @@ namespace ChinaClock
             string accent = Settings.Accent;
             try
             {
-                bool readable = true;
+                bool readable = true, brand = true, custom = true;
                 foreach (int theme in new[] { 1, 2 })
                 foreach (string color in new[] { Settings.DefaultAccent, "#FFFFFF", "#000000", "#4472C4", "#FFFF00" })
                 {
@@ -1422,15 +1428,20 @@ namespace ChinaClock
                     foreach (Color ink in new[] { p.Text, p.Sub, p.Link, p.Red, p.Warning })
                         readable &= PanelPalette.Contrast(ink, p.Back) >= 4.5;
                     readable &= PanelPalette.Contrast(p.Link, p.SelBg) >= 4.5;
-                    foreach (float shade in new[] { 0f, .08f, .16f })
+                    foreach (Color fill in new[] { p.ActionFill, p.ActionHover, p.ActionPressed })
                     {
-                        Color fill = PanelPalette.Blend(p.Accent, Color.Black, shade);
-                        readable &= PanelPalette.Contrast(PanelPalette.ButtonInk(fill), fill) >= 4.5;
+                        Color ink = PanelPalette.ButtonInk(fill);
+                        readable &= PanelPalette.Contrast(ink, fill) >= 4.5;
+                        if (color == Settings.DefaultAccent) brand &= ink == Color.White;
                     }
+                    if (color == Settings.DefaultAccent)
+                        brand &= p.Accent.ToArgb() == ColorTranslator.FromHtml(color).ToArgb() &&
+                            p.ActionFill.ToArgb() == ColorTranslator.FromHtml(p.Dark ? "#C83F0B" : "#D0430D").ToArgb();
+                    else custom &= p.ActionFill.ToArgb() == ColorTranslator.FromHtml(color).ToArgb();
                 }
                 check("深浅主题和自选强调色下设置文字与按钮对比度至少为 4.5", readable, "");
-                check("设置主按钮在品牌橙上使用深紫字",
-                    PanelPalette.ButtonInk(ColorTranslator.FromHtml(Settings.DefaultAccent)) == PanelPalette.BrandInk, "");
+                check("深浅主题使用暖橙实底和白字，保留亮橙强调色", brand, "");
+                check("自选强调色保留原色", custom, "");
             }
             finally { Settings.ThemeMode = mode; Settings.Accent = accent; }
         }

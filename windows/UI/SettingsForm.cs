@@ -55,6 +55,7 @@ namespace ChinaClock
         private Label _calendarFontValue;
         private RoundButton _calendarPreviewButton;
         private CalendarPanel _calendarPreview;
+        private bool _previewDismissed, _manualPreview, _previewReady;
         private readonly Timer _calendarFontCommit = new Timer { Interval = 180 };
         private RadioButton _rbFollow, _rbLight, _rbDark;
         private Label _lblFetch;
@@ -174,6 +175,14 @@ namespace ChinaClock
 
             Location = new Point(Math.Max(wa.Left, wa.Right - Width - Scale(24)),
                 Math.Max(wa.Top, wa.Bottom - Height - Scale(48)));
+            // 打开外观页时给右侧月历留位置。之后切换字号、主题都不移动设置窗。
+            if (_page == AppearancePage && wa.Width >= Width + Scale(490))
+            {
+                int space = Math.Min(Scale(940), (int)Math.Round(wa.Height * .75) + Scale(12));
+                int offset = Math.Min((wa.Width - Width - Scale(478)) / 2, wa.Width - Width - space);
+                Left = wa.Left + Math.Max(0, offset);
+                Top = Math.Max(wa.Top, wa.Bottom - Math.Max(Height, Scale(624)) - Scale(24));
+            }
 
             _closeRect = new Rectangle(w - Scale(16) - Scale(32), Scale(8), Scale(32), Scale(32));
 
@@ -216,8 +225,10 @@ namespace ChinaClock
             // 下载期间关掉设置窗即取消重启（见 AppUpdates.Install）。
             FormClosed += delegate { if (_updates.Installing) _updates.CancelRestart = true; };
             _calendarFontCommit.Tick += delegate { CommitCalendarFont(); };
+            Shown += delegate { _previewReady = true; RestoreCalendarPreview(); };
+            Activated += delegate { RestoreCalendarPreview(); };
             Deactivate += delegate { CloseCalendarPreview(); };
-            ResizeEnd += delegate { if (_calendarPreview != null) ShowCalendarPreview(); };
+            ResizeEnd += delegate { RestoreCalendarPreview(); };
             Disposed += delegate
             {
                 CloseCalendarPreview();
@@ -227,7 +238,7 @@ namespace ChinaClock
                 _fonts.Clear();
             };
 
-            FormClosing += delegate { CommitCalendarFont(); CloseCalendarPreview(); };
+            FormClosing += delegate { _previewReady = false; CommitCalendarFont(); CloseCalendarPreview(); };
             BuildPage();
         }
 
@@ -381,8 +392,10 @@ namespace ChinaClock
             _sheet.PlaceIn(group, _calendarPreviewButton, group.Width - buttonWidth);
             _calendarPreviewButton.Click += delegate
             {
-                if (_calendarPreview == null) ShowCalendarPreview();
-                else CloseCalendarPreview();
+                _previewDismissed = _calendarPreview != null;
+                _manualPreview = !_previewDismissed;
+                if (_previewDismissed) CloseCalendarPreview();
+                else ShowCalendarPreview();
             };
             group.Controls.AddRange(new Control[] { _calendarFontSlider, _calendarFontValue, _calendarPreviewButton });
             UpdateCalendarFontValue();
@@ -391,7 +404,7 @@ namespace ChinaClock
             {
                 if (_building) return;
                 UpdateCalendarFontValue();
-                if (Visible) ShowCalendarPreview();
+                if (_calendarPreview != null) ShowCalendarPreview();
                 _calendarFontCommit.Stop();
                 _calendarFontCommit.Start();
             };
@@ -403,24 +416,32 @@ namespace ChinaClock
                 .ToString("0%", CultureInfo.InvariantCulture);
         }
 
+        private void RestoreCalendarPreview()
+        {
+            if (_previewReady && !_building && Visible && Enabled && _page == AppearancePage &&
+                !_previewDismissed && WindowState != FormWindowState.Minimized) ShowCalendarPreview();
+        }
+
         private void ShowCalendarPreview()
         {
             Rectangle screen = Screen.FromRectangle(Bounds).WorkingArea;
+            int gap = Scale(12), step = _calendarFontSlider.Value;
+            int left = Left - screen.Left - gap, right = screen.Right - Right - gap;
+            bool beside = Math.Max(left, right) >= Scale(478);
+            if (!beside && !_manualPreview) { CloseCalendarPreview(); return; }
             Control row = _calendarFontSlider.Parent;
             Rectangle controls = row.RectangleToScreen(row.ClientRectangle);
-            int gap = Scale(10), step = _calendarFontSlider.Value;
-            // 优先整块放到设置窗外侧。空间不足时利用导航栏一侧的空位，保留滑块和按钮。
-            int leftSpace = controls.Left - screen.Left - gap;
-            int rightSpace = screen.Right - controls.Right - gap;
-            int width = Math.Max(1, Math.Min(screen.Width, Math.Max(leftSpace, rightSpace)));
+            // 只有手动预览才允许借用导航栏一侧的空间，避免遮挡滑块和收起按钮。
+            int leftSpace = beside ? left : controls.Left - screen.Left - gap;
+            int rightSpace = beside ? right : screen.Right - controls.Right - gap;
+            bool onRight = rightSpace >= Scale(478) || rightSpace > leftSpace;
+            int width = Math.Max(1, Math.Min(screen.Width, onRight ? rightSpace : leftSpace));
             var area = new Rectangle(screen.Location, new Size(width, screen.Height));
             if (_calendarPreview == null) _calendarPreview = new CalendarPanel(area, step);
             else _calendarPreview.ResizeFontPreview(step, area.Size);
 
             int panelWidth = _calendarPreview.Width;
-            int x = Left - gap - panelWidth, y = Top;
-            if (x < screen.Left && (Right + gap + panelWidth <= screen.Right || rightSpace > leftSpace))
-                x = Right + gap;
+            int x = onRight ? Right + gap : Left - gap - panelWidth, y = Top;
             if (panelWidth > Math.Max(leftSpace, rightSpace))
             {
                 int above = controls.Top - screen.Top - gap, below = screen.Bottom - controls.Bottom - gap;

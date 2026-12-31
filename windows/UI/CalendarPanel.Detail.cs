@@ -15,7 +15,7 @@ namespace ChinaClock
         private int _cardScroll = -1, _cardFirst, _cardScrollMax, _cardWheel;
 
         // 自定义强调色可能很浅，文字稍向前景色靠拢。
-        private Color AccentInk { get { return PanelPalette.Blend(_cAccent, _cText, P.Dark ? 0.28f : 0.22f); } }
+        private Color AccentInk { get { return P.ReadableInk(_cAccent, _cSelBg); } }
 
         private static void DrawLabel(Graphics g, string text, Font font, Rectangle bounds, Color color,
             TextFormatFlags align = TextFormatFlags.Left)
@@ -109,7 +109,7 @@ namespace ChinaClock
         {
             int x = body.X, width = body.Width, right = body.Right;
             bool tight = body.Height < Scale(240);
-            int inset = Scale(tight ? 8 : 16), gap = Scale(tight ? 4 : 10);
+            int inset = Scale(tight ? 8 : 12), gap = Scale(tight ? 4 : 6);
             int y = body.Top + inset, buttonH = Scale(tight ? 26 : 28);
             var items = AgendaView.Day(day);
             var upcoming = day == now.Date ? AgendaView.FindNext(items, utc, MainClock.Zone) : null;
@@ -121,7 +121,7 @@ namespace ChinaClock
             using (var b = new SolidBrush(_cardHot == 4 ? _cHover : _cSelBg))
                 FillRounded(g, b, _btnCardEdit, Scale(7));
             DrawLabel(g, editable ? "编辑" : "＋ 添加", _fInfo, _btnCardEdit, AccentInk, TextFormatFlags.HorizontalCenter);
-            DrawLabel(g, "日程", _fHeading, new Rectangle(x, y, Scale(40), buttonH), _cText);
+            DrawCardHeading(g, "日程", x, y, buttonH);
 
             int rowH = Scale(tight ? 27 : 32), rowTop = y + buttonH + gap;
             // 优先保证添加入口、当日下一项和黄历详情入口。短屏下只显示能完整画下的行。
@@ -134,7 +134,7 @@ namespace ChinaClock
             _cardFirst = Math.Min(_cardScrollMax, _cardScroll < 0 ? autoFirst : _cardScroll);
             string counter = _cardScrollMax > 0 ? (_cardFirst + 1) + (count > 1 ? "–" + (_cardFirst + count) : "") + " / " + items.Count
                 : count == 0 ? "" : count + " 项";
-            DrawLabel(g, counter, _fSmall, new Rectangle(x + Scale(42), y, width - Scale(108), buttonH), _cSub);
+            DrawLabel(g, counter, _fSmall, new Rectangle(x + Scale(50), y, width - Scale(118), buttonH), _cSub);
 
             if (count == 0)
                 DrawLabel(g, "暂无日程", _fWeek, new Rectangle(x, rowTop, width, rowH), _cSub);
@@ -146,28 +146,36 @@ namespace ChinaClock
             }
             if (_cardScrollMax > 0) DrawCardScroll(g, right, rowTop, rowH * count, count);
 
-            y = rowTop + Math.Max(1, count) * rowH + (count == 0 && !tight ? Scale(22) : inset);
+            y = rowTop + Math.Max(1, count) * rowH + inset;
             DrawRule(g, x, y, width);
             y += inset;
-            DrawLabel(g, "黄历", _fHeading, new Rectangle(x, y, width, buttonH), _cText);
+            DrawCardHeading(g, "黄历", x, y, buttonH);
             _btnAlmanac = new Rectangle(right - Scale(60), y, Scale(60), buttonH);
             if (_cardHot == 5) FillHover(g, _btnAlmanac);
-            DrawLabel(g, "详情  ›", _fInfo, _btnAlmanac, _cSub, TextFormatFlags.Right);
+            DrawLabel(g, "详情  ›", _fInfo, _btnAlmanac, AccentInk, TextFormatFlags.Right);
             y += buttonH + gap;
 
             string officer = Almanac.Officer(di.GanZhiDay, di.GanZhiMonth);
             DrawAdvice(g, body, ref y, "宜", Almanac.Yi(officer), _cGood);
             DrawAdvice(g, body, ref y, "忌", Almanac.Ji(officer), _cRed);
+            // 先排日程和宜忌。空间足够时给整首诗留一块独立区域，更多黄历信息仍可在详情滚动查看。
+            bool quote = body.Bottom - y >= Scale(158);
+            Rectangle facts = body;
+            if (quote) facts.Height -= Scale(122);
             string occasion = Occasion(day, di);
-            if (occasion != null) DrawFact(g, body, ref y, "节令", occasion);
+            if (occasion != null) DrawFact(g, facts, ref y, "节令", occasion);
             string season = CalendarData.SanFu(day) ?? CalendarData.ShuJiu(day);
-            DrawFact(g, body, ref y, "物候", season ?? CalendarData.Hou(day));
-            DrawFact(g, body, ref y, "冲煞", Almanac.ChongSha(di.GanZhiDay));
-            if (body.Bottom - y >= Scale(120))
-            {
-                DrawRule(g, x, y + Scale(12), width);
-                DrawQuote(g, new Rectangle(x, y + Scale(31), width, body.Bottom - y - Scale(33)), day);
-            }
+            DrawFact(g, facts, ref y, "物候", season ?? CalendarData.Hou(day));
+            DrawFact(g, facts, ref y, "冲煞", Almanac.ChongSha(di.GanZhiDay));
+            if (quote) DrawQuote(g, new Rectangle(x, y + Scale(12), width, Scale(104)), day);
+        }
+
+        private void DrawCardHeading(Graphics g, string label, int x, int y, int height)
+        {
+            int bar = Scale(14);
+            using (var b = new SolidBrush(_cAccent))
+                FillRounded(g, b, new Rectangle(x, y + (height - bar) / 2, Scale(3), bar), Scale(1));
+            DrawLabel(g, label, _fHeading, new Rectangle(x + Scale(10), y, Scale(38), height), _cText);
         }
 
         private void DrawAgendaRow(Graphics g, Rectangle row, AgendaItem item, DateTime now, string remaining)
@@ -253,12 +261,18 @@ namespace ChinaClock
 
         private void DrawQuote(Graphics g, Rectangle area, DateTime day)
         {
-            int h = Scale(26), y = area.Y;
+            int h = Scale(21), y = area.Y + Scale(8);
+            using (var fill = new SolidBrush(PanelPalette.Blend(P.Back, P.Accent, P.Dark ? .12f : .065f)))
+                FillRounded(g, fill, area, Scale(9));
+            area.Inflate(-Scale(10), 0);
+            DrawLabel(g, "每日一句", _fSection, new Rectangle(area.X, y, area.Width, h), AccentInk);
+            y += h + Scale(3);
             foreach (string line in VerseLines(day))
             {
                 bool author = line.StartsWith("——");
-                if (author) y += Scale(7);
-                DrawLabel(g, line, author ? _fSmall : _fWeek, new Rectangle(area.X, y, area.Width, h), _cSub);
+                if (author) y = area.Bottom - Scale(8) - h;
+                DrawLabel(g, line, author ? _fSmall : _fWeek, new Rectangle(area.X, y, area.Width, h),
+                    author ? _cSub : _cText, author ? TextFormatFlags.Right : TextFormatFlags.Left);
                 y += h;
             }
         }

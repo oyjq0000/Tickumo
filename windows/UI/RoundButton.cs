@@ -20,7 +20,7 @@ namespace ChinaClock
         {
             return new RoundButton {
                 _palette = palette, Text = text, Font = font, Size = size, TabStop = true,
-                Primary = primary, Accent = palette.Accent, BackColor = palette.Back,
+                Primary = primary, Accent = palette.ActionFill, BackColor = palette.Back,
                 TextC = palette.Text, NeutralBg = palette.Dark ? palette.BtnBg : palette.Back,
                 NeutralBorder = palette.FieldBorder
             };
@@ -78,7 +78,7 @@ namespace ChinaClock
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
-            Color text = TextC;
+            Color text = TextC, focusBack = NeutralBg;
             using (GraphicsPath p = Rounded(r, _palette == null ? 6 : (int)Math.Round(6 * g.DpiX / 96f)))
             {
                 if (!Enabled)
@@ -95,9 +95,13 @@ namespace ChinaClock
                 }
                 else if (Primary)
                 {
-                    // kimi 规范：悬停加深 8%，按下加深 16%
-                    Color fill = _pressed ? PanelPalette.Blend(Accent, Color.Black, 0.16f)
-                        : _hot ? PanelPalette.Blend(Accent, Color.Black, 0.08f) : Accent;
+                    // 模板选项等会指定浅色选中底，保留其自身的交互色。
+                    Color fill = Accent;
+                    if (_palette != null && Accent == _palette.ActionFill)
+                        fill = _pressed ? _palette.ActionPressed : _hot ? _palette.ActionHover : Accent;
+                    else if (_pressed || _hot)
+                        fill = PanelPalette.Blend(Accent, Color.Black, _pressed ? .16f : .08f);
+                    focusBack = fill;
                     text = _palette == null ? PanelPalette.ContrastText(fill) : PanelPalette.ButtonInk(fill);
                     using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, p);
                     if (_palette != null && PanelPalette.Contrast(fill, BackColor) < 1.3)
@@ -114,7 +118,7 @@ namespace ChinaClock
                 }
             }
             if (TabStop && Focused && ShowFocusCues)
-                ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(r, -4, -4), text, Primary ? Accent : NeutralBg);
+                ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(r, -4, -4), text, focusBack);
             var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter;
             if (_palette != null) flags |= TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
             TextRenderer.DrawText(g, Text, Font, r, text, flags);

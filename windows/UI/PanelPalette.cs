@@ -19,6 +19,8 @@ namespace ChinaClock
         internal Color FieldBg { get { return Blend(Back, Text, Dark ? 0.06f : 0.02f); } }
         internal Color FieldBorder { get { return Blend(Back, Text, Dark ? 0.20f : 0.16f); } }
         internal Color ChoiceBg { get { return Blend(Back, Accent, Dark ? 0.24f : 0.10f); } }
+        internal Color HolidayBg { get { return Dark ? Color.FromArgb(174, 57, 63) : Color.FromArgb(200, 54, 54); } }
+        internal Color WorkInk { get { return Dark ? WorkFg : Color.FromArgb(166, 79, 5); } }
 
         public static PanelPalette Load()
         {
@@ -81,6 +83,8 @@ namespace ChinaClock
 
         // 设置页和设置弹窗共用一套文字与表面色。月历、桌面组件独立使用 Load()。
         internal Color Link, Warning;
+        // 导航和细线沿用亮橙。实心控件单独配色，确保三个交互状态都能读清白字。
+        internal Color ActionFill, ActionHover, ActionPressed;
         internal static readonly Color BrandInk = Color.FromArgb(41, 29, 54);
 
         internal static PanelPalette ForSettings()
@@ -115,7 +119,18 @@ namespace ChinaClock
             p.BtnHot = p.Hover;
             Color link = p.Accent;
             if (link.ToArgb() == ColorTranslator.FromHtml(Settings.DefaultAccent).ToArgb())
+            {
                 link = p.Dark ? Color.FromArgb(255, 164, 120) : Color.FromArgb(194, 65, 12);
+                p.ActionFill = ColorTranslator.FromHtml(p.Dark ? "#C83F0B" : "#D0430D");
+                p.ActionHover = ColorTranslator.FromHtml(p.Dark ? "#D2430C" : "#BA3909");
+                p.ActionPressed = ColorTranslator.FromHtml(p.Dark ? "#AE3408" : "#A33006");
+            }
+            else
+            {
+                p.ActionFill = p.Accent;
+                p.ActionHover = Blend(p.Accent, Color.Black, .08f);
+                p.ActionPressed = Blend(p.Accent, Color.Black, .16f);
+            }
             // 自选颜色可能接近背景色。把文字朝正文色调整，色块仍显示用户原色。
             p.Link = p.ReadableInk(link, p.SelBg);
             return p;

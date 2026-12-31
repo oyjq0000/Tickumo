@@ -1,4 +1,4 @@
-# Compile both standalone executables with the Windows .NET Framework compiler.
+# Compile the standalone executables and embed the native wide clock helper.
 param(
     [string]$OutputDirectory = '',
     [string]$IconPath = '',
@@ -89,8 +89,21 @@ foreach ($directory in @(Get-ChildItem -LiteralPath $quotaPluginRoot -Directory 
     if (-not (Test-Path -LiteralPath $manifest)) { throw ('Missing quota plugin manifest: ' + $manifest) }
     $mainArgs += "-resource:$manifest,ChinaClock.QuotaPlugins.$($directory.Name).plugin.json"
 }
-& $csc @mainArgs @mainSources
-if ($LASTEXITCODE -ne 0) { throw ('Main application compilation failed: ' + $LASTEXITCODE) }
+$native = Join-Path $output ('clock-native-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $native | Out-Null
+try {
+    & (Join-Path $PSScriptRoot 'build-clock-restore.cmd') $native
+    if ($LASTEXITCODE -ne 0) { throw 'Clock recovery helper compilation failed.' }
+    $mainArgs += "-resource:$native\TickumoClockRestore.exe,ChinaClock.TickumoClockRestore.exe"
+    & $csc @mainArgs @mainSources
+    if ($LASTEXITCODE -ne 0) { throw ('Main application compilation failed: ' + $LASTEXITCODE) }
+} finally {
+    foreach ($file in @('TickumoClockRestore.exe', 'TickumoClockRestore.obj')) {
+        $path = Join-Path $native $file
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+    }
+    [IO.Directory]::Delete($native)
+}
 
 $bridgeExe = Join-Path $output 'ChinaClockMcpBridge.exe'
 & $csc -nologo -codepage:65001 -target:exe ('-out:' + $bridgeExe) -r:System.dll (Join-Path $windowsRoot 'ChinaClockMcpBridge.cs') @sharedSources

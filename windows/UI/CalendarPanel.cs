@@ -104,7 +104,7 @@ namespace ChinaClock
             _cText = P.Text; _cSub = P.Sub; _cRed = P.Red; _cBlue = P.Blue; _cGood = P.Good; _cAccent = P.Accent; _cDim = P.Dim;
             _cDimSub = P.DimSub; _cSubLunar = P.SubLunar; _cSelBg = P.SelBg; _cHover = P.Hover;
             _cBorder = P.Border; _cDot = P.Dot;
-            _cRestBg = P.RestBg; _cRestFg = P.RestFg; _cWorkBg = P.WorkBg; _cWorkFg = P.WorkFg;
+            _cRestBg = P.HolidayBg; _cRestFg = P.RestFg; _cWorkBg = P.WorkBg; _cWorkFg = P.WorkInk;
 
             _hasLocal = LocalClock.Enabled; // F2：本机时间画在头部大时间右侧（时区不同才显示）
 
@@ -268,13 +268,22 @@ namespace ChinaClock
             return MainClock.Now; // F3：跟随设置里的主时区
         }
 
+        protected override void SetVisibleCore(bool value)
+        {
+            bool opening = value && !Visible;
+            base.SetVisibleCore(value);
+            // 分层窗在显示过程中可能丢掉首次失效区域。等原生窗口显示后
+            // 重新标记整窗并同步提交首帧，避免等到下一次整秒刷新。
+            if (opening && !_closingPanel && !Disposing && !IsDisposed && IsHandleCreated && Visible)
+                Refresh();
+        }
+
         protected override void OnVisibleChanged(EventArgs e)
         {
             base.OnVisibleChanged(e);
             if (_closingPanel || IsDisposed || Disposing) return;
             if (Visible)
             {
-                Invalidate();
                 ScheduleTick();
             }
             else
@@ -1648,12 +1657,14 @@ namespace ChinaClock
             if (di.Badge != null)
             {
                 bool work = di.Badge == "班";
-                int right = r.Right - Math.Max(1, Scale(1));
+                // 角标只占右上角，所有日期都给数字和今天的圆标留出同样的间距。
+                int right = r.Right;
                 int left = Math.Max(right - Scale(17), circle.Right + Math.Max(2, Scale(2)));
-                var badge = new Rectangle(left, top, right - left, Scale(16));
+                var badge = new Rectangle(left, top, right - left, Scale(17));
                 if (!di.WeekendOnly)
                     using (var b = new SolidBrush(work ? _cWorkBg : _cRestBg)) FillRounded(g, b, badge, Scale(4));
-                DrawLabel(g, di.Badge, _fSmall, badge, work ? _cWorkFg : _cRestFg, TextFormatFlags.HorizontalCenter);
+                DrawLabel(g, di.DisplayBadge, _fSmall, badge, work ? _cWorkFg : di.WeekendOnly ? _cRestFg : Color.White,
+                    TextFormatFlags.HorizontalCenter);
             }
 
             bool local = AgendaStore.Has(d) || CalDavSubscription.Has(d);

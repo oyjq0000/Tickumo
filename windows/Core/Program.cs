@@ -183,6 +183,7 @@ namespace ChinaClock
             {
                 if (!createdNew) return; // 已有实例
                 try { NativeMethods.SetProcessDPIAware(); } catch { }
+                if (!quotaDemo && !TaskbarLayout.PretendDock.HasValue) ClockForm.RecoverWideClock();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 if (a.Length == 0 && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CHINA_CLOCK_DATA_DIR"))
@@ -199,7 +200,8 @@ namespace ChinaClock
                     !feishuDemo && !feishuDemoMore && !TaskbarLayout.PretendDock.HasValue;
                 if (clock.CheckForUpdates) System.Threading.ThreadPool.QueueUserWorkItem(delegate { UpdateJob.CleanCompleted(); });
                 clock.Shown += delegate { clock.BeginInvoke((MethodInvoker)delegate { UpdateJob.Ready(a); }); };
-                Application.Run(clock);
+                try { Application.Run(clock); }
+                finally { clock.RestoreWideClock(); }
             }
         }
 

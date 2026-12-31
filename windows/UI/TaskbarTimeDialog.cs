@@ -47,7 +47,7 @@ namespace ChinaClock
         private readonly List<Control> _compactOptions = new List<Control>(), _systemOptions = new List<Control>();
         private ComboBox _fontFamily;
         private ClockPixelEditor _timeSize, _dateSize, _contentWidth, _offset;
-        private CheckBox _bold;
+        private CheckBox _bold, _wide;
         private ClockTab _formatTab, _styleTab;
         private RoundButton _reset, _calibrate;
         private bool _style;
@@ -156,6 +156,17 @@ namespace ChinaClock
                 _preview.Invalidate();
             });
             _calibrate.Enabled = _clock != null;
+            _wide = new SettingsCheck(P, Scale, true)
+            {
+                Text = "宽时钟模式", AccessibleName = "宽时钟模式", AutoSize = true,
+                Font = _fText, ForeColor = P.Text, BackColor = P.Back, Checked = Settings.WideClock
+            };
+            Controls.Add(_wide);
+            _wide.Location = new Point(Scale(174), Scale(466) - _wide.PreferredSize.Height / 2);
+            _wide.CheckedChanged += delegate { ApplyChanges(); };
+            var help = new SettingsHelp(_wide.Text, "为时钟固定留出空间，居中图标会略向左移。关闭时还原，强制结束后重启刻豆可恢复。仅支持部分 Windows 11 任务栏。", _fText, P, Scale);
+            help.Location = new Point(_wide.Right + Scale(2), Scale(466) - help.Height / 2);
+            Controls.Add(help);
             _done = ButtonAt("完成", 372, 466, 88, delegate { DialogResult = DialogResult.OK; Close(); });
             SetSelected(_done, true);
             SelectTemplate();
@@ -291,7 +302,7 @@ namespace ChinaClock
         private void ResetLayout()
         {
             _building = true;
-            _bold.Checked = false;
+            _wide.Checked = _bold.Checked = false;
             _fontFamily.SelectedIndex = _cboClockFontSize.SelectedIndex = 0;
             _timeSize.Value = _dateSize.Value = _contentWidth.Value = _offset.Value = 0;
             _building = false;
@@ -312,7 +323,7 @@ namespace ChinaClock
                 _status.Text = "自动适应任务栏宽度，优先显示时间";
             else
             {
-                string note = _clock.FitNote;
+                string note = _clock.WideClockUnavailable ? "无法扩展，已用原宽度" : _clock.FitNote;
                 if (Settings.ClockWidth == 0 && string.IsNullOrEmpty(note) && _clock.Width != _clock.ClockContentWidth)
                 {
                     _status.Text = "文字 " + _clock.ClockTextWidth + " px    /    时钟区域 " + _clock.Width + " px";
@@ -537,6 +548,7 @@ namespace ChinaClock
             Settings.ClockFont = _fontFamily.SelectedIndex > 0 ? (string)_fontFamily.SelectedItem : "";
             Settings.ClockTimePixels = _timeSize.Value;
             Settings.ClockDatePixels = _dateSize.Value;
+            Settings.WideClock = _wide.Checked;
             Settings.ClockWidth = _contentWidth.Value;
             Settings.ClockOffset = _offset.Value;
             Settings.ShowSeconds = _cbSeconds.Checked;
