@@ -53,6 +53,9 @@ namespace ChinaClock
         private bool _style;
         private ThemedMenu _insertMenu;
         private string _customTop, _customBottom;
+        private bool _formatBaselineReady, _baselineCompact;
+        private string _baselineTime = "", _baselineDate = "", _baselineCustomTime = "",
+            _baselineCustomTop = "", _baselineCustomBottom = "";
         private int _calibrationRevision;
         private DateTime _calibrationDeadline;
 
@@ -107,7 +110,11 @@ namespace ChinaClock
             {
                 int index = i;
                 var button = ButtonAt(_formatValues[i], 120 + 116 * i, 333, 108,
-                    delegate { _tbFormat.Text = _formatValues[index]; });
+                    delegate
+                    {
+                        _tbFormat.Text = _formatValues[index];
+                        if (!_invalid) CaptureFormatBaseline();
+                    });
                 button.AccessibleName = "使用格式 " + _formatValues[i];
                 _formatButtons[i] = button;
                 _formatPage.Add(button);
@@ -125,7 +132,11 @@ namespace ChinaClock
             for (int i = 0; i < labels.Length; i++)
             {
                 int index = i;
-                _compactOptions.Add(ButtonAt(labels[i], 120 + 87 * i, 413, 79, delegate { _tbDate.Text = dates[index]; }));
+                _compactOptions.Add(ButtonAt(labels[i], 120 + 87 * i, 413, 79, delegate
+                {
+                    _tbDate.Text = dates[index];
+                    if (!_invalid) CaptureFormatBaseline();
+                }));
             }
 
             _fontFamily = Combo("时钟字体", 120, 215, 248);
@@ -173,6 +184,41 @@ namespace ChinaClock
             _building = false;
             UpdateFormatButtons();
             UpdateStatus();
+            CaptureFormatBaseline();
+        }
+
+        // 格式输入会逐字即时保存；记录进入编辑前完整的有效格式，非法输入时回滚到这里，
+        // 避免把输入过程中的合法前缀（例如「HH:」）当成「上次有效的设置」保留下来。
+        private void CaptureFormatBaseline()
+        {
+            _formatBaselineReady = true;
+            _baselineCompact = Settings.CompactClock;
+            _baselineTime = Settings.CompactTime;
+            _baselineDate = Settings.CompactDate;
+            _baselineCustomTime = Settings.CustomTimeFormat;
+            _baselineCustomTop = _customTop;
+            _baselineCustomBottom = _customBottom;
+        }
+
+        private void RestoreFormatBaseline()
+        {
+            if (!_formatBaselineReady) return;
+            bool changed = Settings.CompactClock != _baselineCompact || Settings.CompactTime != _baselineTime
+                || Settings.CompactDate != _baselineDate || Settings.CustomTimeFormat != _baselineCustomTime
+                || _customTop != _baselineCustomTop || _customBottom != _baselineCustomBottom
+                || Settings.CustomClockTop != _baselineCustomTop || Settings.CustomClockBottom != _baselineCustomBottom;
+            Settings.CompactClock = _baselineCompact;
+            Settings.CompactTime = _baselineTime;
+            Settings.CompactDate = _baselineDate;
+            Settings.CustomTimeFormat = _baselineCustomTime;
+            _customTop = _baselineCustomTop;
+            _customBottom = _baselineCustomBottom;
+            Settings.CustomClockTop = _customTop;
+            Settings.CustomClockBottom = _customBottom;
+            if (!changed) return;
+            Settings.Save();
+            if (_clock != null && !_clock.IsDisposed) _clock.RefreshClockStyle();
+            _preview.Invalidate();
         }
 
         private void UpdateCalibration()
@@ -296,7 +342,11 @@ namespace ChinaClock
             }
             ShowPage(_style);
             _building = wasBuilding;
-            if (!_building) ApplyChanges();
+            if (!_building)
+            {
+                ApplyChanges();
+                if (!_invalid) CaptureFormatBaseline();
+            }
         }
 
         private void ResetLayout()
@@ -428,6 +478,8 @@ namespace ChinaClock
             insert = ButtonAt("插入", 388, center, 72, delegate { ShowInsertMenu(insert, text); });
             insert.AccessibleName = "向" + label + "插入字段";
             _compactOptions.Add(insert);
+            text.Enter += delegate { if (!_invalid) CaptureFormatBaseline(); };
+            text.Leave += delegate { if (!_invalid) CaptureFormatBaseline(); };
             text.TextChanged += delegate
             {
                 if (_building) return;
@@ -455,7 +507,10 @@ namespace ChinaClock
                 {
                     field.Focus();
                     if (field.TextLength - field.SelectionLength + token.Length <= field.MaxLength)
+                    {
                         field.SelectedText = token;
+                        if (!_invalid) CaptureFormatBaseline();
+                    }
                 }, token);
             }
             _insertMenu.Show(anchor, new Point(0, anchor.Height));
@@ -541,7 +596,7 @@ namespace ChinaClock
             string format = _tbFormat.Text.Trim(), date = _tbDate.Text.Trim();
             UpdateFormatButtons();
             _invalid = compact ? !ClockTemplate.IsValid(format) || (date.Length != 0 && !ClockTemplate.IsValid(date)) : !ValidStandard(format);
-            if (_invalid) { UpdateStatus(); return; }
+            if (_invalid) { RestoreFormatBaseline(); UpdateStatus(); return; }
             Settings.CompactClock = compact;
             if (_cboClockFontSize.SelectedIndex < 3) Settings.ClockFontSize = _cboClockFontSize.SelectedIndex;
             Settings.ClockBold = _bold.Checked;

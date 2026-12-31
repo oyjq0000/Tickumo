@@ -24,6 +24,7 @@ namespace ChinaClock
             SettingsHeaderRendering(check);
             SettingsSmallScreen(check);
             SettingsFontPreviews(check);
+            TaskbarFormatRollback(check);
             SecondTimezoneSetting(check);
             SettingsTextSpacing(check);
             SettingsThemeSwitch(check);
@@ -1285,6 +1286,58 @@ namespace ChinaClock
                 }
             }
             finally { Settings.CalendarFontSize = savedSize; }
+        }
+
+        private static void TaskbarFormatRollback(Action<string, bool, string> check)
+        {
+            bool savedCompact = Settings.CompactClock;
+            string savedTime = Settings.CompactTime, savedDate = Settings.CompactDate;
+            string savedCustomTime = Settings.CustomTimeFormat, savedTop = Settings.CustomClockTop, savedBottom = Settings.CustomClockBottom;
+            try
+            {
+                Settings.CompactClock = true;
+                Settings.CompactTime = "HH:mm:ss {星期}";
+                Settings.CompactDate = "yyyy/MM/dd";
+                Settings.CustomTimeFormat = "";
+                Settings.CustomClockTop = Settings.CustomClockBottom = "";
+                using (var dialog = new TaskbarTimeDialog(null))
+                {
+                    TextBox format = Read<TextBox>(dialog, "_tbFormat");
+                    TextBox dateFormat = Read<TextBox>(dialog, "_tbDate");
+                    RoundButton done = Read<RoundButton>(dialog, "_done");
+                    format.Text = "HH:";
+                    bool prefixSaved = Settings.CompactTime == "HH:";
+                    format.Text = "HH:{bad}";
+                    check("自定义格式无效时回滚到编辑前的完整格式而不是合法中间前缀",
+                        prefixSaved && Read<bool>(dialog, "_invalid") && !done.Enabled
+                        && Settings.CompactTime == "HH:mm:ss {星期}" && Settings.CompactDate == "yyyy/MM/dd"
+                        && Settings.CustomClockTop == "" && Settings.CustomClockBottom == ""
+                        && format.Text == "HH:{bad}", Settings.CompactTime);
+                    format.Text = "HH:mm:ss {星期}";
+                    dateFormat.Text = "M/d";
+                    bool datePrefixSaved = Settings.CompactDate == "M/d";
+                    dateFormat.Text = "M/d {周";
+                    check("第二行格式无效时也回滚到编辑前的完整日期格式",
+                        datePrefixSaved && Settings.CompactDate == "yyyy/MM/dd"
+                        && Settings.CompactTime == "HH:mm:ss {星期}" && format.Text == "HH:mm:ss {星期}",
+                        Settings.CompactDate);
+                    dateFormat.Text = "yyyy/MM/dd";
+                    format.Text = "HH:mm";
+                    check("格式改正为有效后继续即时应用并恢复完成按钮",
+                        !Read<bool>(dialog, "_invalid") && done.Enabled
+                        && Settings.CompactTime == "HH:mm" && Settings.CompactDate == "yyyy/MM/dd", Settings.CompactTime);
+                }
+            }
+            finally
+            {
+                Settings.CompactClock = savedCompact;
+                Settings.CompactTime = savedTime;
+                Settings.CompactDate = savedDate;
+                Settings.CustomTimeFormat = savedCustomTime;
+                Settings.CustomClockTop = savedTop;
+                Settings.CustomClockBottom = savedBottom;
+                Settings.Save();
+            }
         }
 
         private static void SecondTimezoneSetting(Action<string, bool, string> check)
