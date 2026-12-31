@@ -173,16 +173,9 @@ namespace ChinaClock
             MakeFonts();
             UiDraw.EnableCorners(this, () => Scale(10), () => P);
 
-            Location = new Point(Math.Max(wa.Left, wa.Right - Width - Scale(24)),
-                Math.Max(wa.Top, wa.Bottom - Height - Scale(48)));
-            // 打开外观页时给右侧月历留位置。之后切换字号、主题都不移动设置窗。
-            if (_page == AppearancePage && wa.Width >= Width + Scale(490))
-            {
-                int space = Math.Min(Scale(940), (int)Math.Round(wa.Height * .75) + Scale(12));
-                int offset = Math.Min((wa.Width - Width - Scale(478)) / 2, wa.Width - Width - space);
-                Left = wa.Left + Math.Max(0, offset);
-                Top = Math.Max(wa.Top, wa.Bottom - Math.Max(Height, Scale(624)) - Scale(24));
-            }
+            int margin = Scale(16);
+            Location = new Point(Math.Max(wa.Left, wa.Right - Width - margin),
+                Math.Max(wa.Top, wa.Bottom - Height - margin));
 
             _closeRect = new Rectangle(w - Scale(16) - Scale(32), Scale(8), Scale(32), Scale(32));
 
@@ -226,8 +219,6 @@ namespace ChinaClock
             FormClosed += delegate { if (_updates.Installing) _updates.CancelRestart = true; };
             _calendarFontCommit.Tick += delegate { CommitCalendarFont(); };
             Shown += delegate { _previewReady = true; RestoreCalendarPreview(); };
-            Activated += delegate { RestoreCalendarPreview(); };
-            Deactivate += delegate { CloseCalendarPreview(); };
             ResizeEnd += delegate { RestoreCalendarPreview(); };
             Disposed += delegate
             {
@@ -434,14 +425,16 @@ namespace ChinaClock
             // 只有手动预览才允许借用导航栏一侧的空间，避免遮挡滑块和收起按钮。
             int leftSpace = beside ? left : controls.Left - screen.Left - gap;
             int rightSpace = beside ? right : screen.Right - controls.Right - gap;
-            bool onRight = rightSpace >= Scale(478) || rightSpace > leftSpace;
+            // 预览朝左上方展开，不移动设置窗。拖到屏幕左侧后才考虑右侧。
+            bool onRight = leftSpace < Scale(478) && rightSpace > leftSpace;
             int width = Math.Max(1, Math.Min(screen.Width, onRight ? rightSpace : leftSpace));
             var area = new Rectangle(screen.Location, new Size(width, screen.Height));
             if (_calendarPreview == null) _calendarPreview = new CalendarPanel(area, step);
             else _calendarPreview.ResizeFontPreview(step, area.Size);
 
             int panelWidth = _calendarPreview.Width;
-            int x = onRight ? Right + gap : Left - gap - panelWidth, y = Top;
+            int x = onRight ? Right + gap : Left - gap - panelWidth;
+            int y = Bottom - _calendarPreview.Height;
             if (panelWidth > Math.Max(leftSpace, rightSpace))
             {
                 int above = controls.Top - screen.Top - gap, below = screen.Bottom - controls.Bottom - gap;
@@ -450,7 +443,13 @@ namespace ChinaClock
                 y = above >= below ? controls.Top - gap - _calendarPreview.Height : controls.Bottom + gap;
             }
             _calendarPreview.Location = CalendarPanel.ClampPanelPosition(new Point(x, y), _calendarPreview.Size, screen);
-            if (!_calendarPreview.Visible) _calendarPreview.Show();
+            // 跟随设置窗切换前后台，截图或切换焦点时不单独关闭预览。
+            if (!_calendarPreview.Visible)
+            {
+                // 预览禁用交互，WinForms 的 Show(owner) 要求窗体可用。
+                _calendarPreview.Owner = this;
+                _calendarPreview.Show();
+            }
             _calendarPreviewButton.Text = "收起预览";
         }
 
@@ -520,8 +519,20 @@ namespace ChinaClock
             using (var fill = new SolidBrush(button.BackColor))
                 g.FillEllipse(fill, Rectangle.Inflate(bounds, -Scale(4), -Scale(4)));
             if (selected)
-                TextRenderer.DrawText(g, button.Text, _fDesc, button.ClientRectangle, button.ForeColor,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            {
+                // 用圆头线条绘制选中标记，避免字体回退导致勾号偏细、偏心。
+                float unit = bounds.Width / 25f;
+                using (var check = new Pen(Color.White, 1.9f * unit))
+                {
+                    check.StartCap = check.EndCap = LineCap.Round;
+                    check.LineJoin = LineJoin.Round;
+                    g.DrawLines(check, new[] {
+                        new PointF(8.5f * unit, 12.6f * unit),
+                        new PointF(11.3f * unit, 15.4f * unit),
+                        new PointF(16.6f * unit, 9.6f * unit)
+                    });
+                }
+            }
         }
 
         private Panel NewSwatches()
@@ -543,7 +554,6 @@ namespace ChinaClock
                 b.FlatStyle = FlatStyle.Flat;
                 b.FlatAppearance.BorderSize = 0;
                 b.BackColor = ColorTranslator.FromHtml(c);
-                b.ForeColor = PanelPalette.ButtonInk(b.BackColor);
                 b.AccessibleName = "强调色 " + c;
                 b.Font = _fCtl;
                 b.Cursor = Cursors.Hand;

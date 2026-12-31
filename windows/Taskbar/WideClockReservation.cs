@@ -67,7 +67,12 @@ namespace ChinaClock
             int shift = packed & 511;
             if (!BridgeMatches(bridge, bounds, shift)) shift = GetProp(bridge, PreviousKey).ToInt32();
             if (shift > 0 && shift <= 320 && bounds.Width == (packed >> 9) &&
-                BridgeMatches(bridge, bounds, shift) && !SetBridgeWidth(bridge, bounds.Size, 0)) return;
+                BridgeMatches(bridge, bounds, shift))
+            {
+                // Explorer 可在 WM_WINDOWPOSCHANGING 中否决尺寸，SetWindowPos 仍返回成功。
+                // 保留标记，让后续恢复或进程退出时的助手还能重试。
+                if (!SetBridgeWidth(bridge, bounds.Size, 0) || !BridgeMatches(bridge, bounds, 0)) return;
+            }
             if (GetProp(bridge, OwnerKey) != owner) return;
             RemoveProp(bridge, PreviousKey);
             RemoveProp(bridge, SizeKey);

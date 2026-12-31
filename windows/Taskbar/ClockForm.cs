@@ -781,7 +781,14 @@ namespace ChinaClock
         {
             if (_settings == null || _settings.IsDisposed) return;
             Form f = _settings;
-            while (f.OwnedForms.Length > 0) f = f.OwnedForms[f.OwnedForms.Length - 1];
+            // 设置页的日历预览只用于展示，拉回设置时不能把焦点交给它。
+            while (true)
+            {
+                Form child = Array.FindLast(f.OwnedForms, owned => owned.Visible &&
+                    !(f == _settings && owned is CalendarPanel));
+                if (child == null) break;
+                f = child;
+            }
             f.TopMost = true;  // 拉 TOPMOST 层级：必然到达所有普通窗口之上（不受前台锁定限制）
             f.Activate();      // 拿前台（点击时钟已给本进程前台权限；拿不到也已在 z 顶）
             f.TopMost = false; // 回普通层级顶部：仍保持可被其他应用覆盖

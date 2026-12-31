@@ -99,6 +99,23 @@ internal static class ClockResumeTest
         finally { Directory.Delete(data, true); }
     }
 
+    private sealed class SimulatedBridge : Form
+    {
+        internal bool RejectNextResize;
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            const int WM_WINDOWPOSCHANGING = 0x0046, SWP_NOSIZE = 1;
+            if (!RejectNextResize || m.Msg != WM_WINDOWPOSCHANGING) return;
+            // WINDOWPOS.flags follows two handles and four 32-bit coordinates.
+            int offset = 2 * IntPtr.Size + 4 * sizeof(int);
+            int flags = Marshal.ReadInt32(m.LParam, offset);
+            if ((flags & SWP_NOSIZE) != 0) return;
+            Marshal.WriteInt32(m.LParam, offset, flags | SWP_NOSIZE);
+            RejectNextResize = false;
+        }
+    }
+
     // 在隔离桌面上用无边框窗模拟任务栏子窗，不改动实际 Explorer。
     private static void CheckWideRecovery(Assembly app, string data)
     {
@@ -107,7 +124,7 @@ internal static class ClockResumeTest
         var mark = type.GetMethod("MarkReservation", flags);
         var restore = type.GetMethod("RestoreMarkedWidth", flags);
         var owner = (IntPtr)type.GetField("WideOwner", flags).GetValue(null);
-        using (var bridge = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual })
+        using (var bridge = new SimulatedBridge { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual })
         {
             bridge.Bounds = new Rectangle(20, 20, 640, 48);
             bridge.Show();
@@ -132,6 +149,13 @@ internal static class ClockResumeTest
                 throw new Exception("Could not simulate an interrupted resize.");
             release(owner);
             if (bridge.Bounds != original) throw new Exception("Interrupted resize lost the previous width.");
+            reserve();
+            bridge.RejectNextResize = true;
+            release(owner);
+            if (bridge.RejectNextResize || bridge.Width != original.Width - 79)
+                throw new Exception("The simulated taskbar did not reject the first resize.");
+            release(owner);
+            if (bridge.Bounds != original) throw new Exception("Rejected resize lost the recovery marker.");
             reserve();
             bridge.Width -= 10;
             release(owner);
@@ -280,6 +304,29 @@ internal static class ClockResumeTest
             if (settings.OwnedForms.Length != 0 || !IsWindowEnabled(settings.Handle))
                 throw new Exception("Closing the subscription list did not restore settings.");
             Console.WriteLine("PASS nested settings dialogs dim only their owners and release both overlays.");
+            settingsType.GetMethod("OpenSettingsPage", fields).Invoke(settings, new object[] { 0 });
+            Application.DoEvents();
+            Rectangle original = settings.Bounds;
+            var previewField = settingsType.GetField("_calendarPreview", fields);
+            var preview = (Form)previewField.GetValue(settings);
+            if (preview != null)
+            {
+                if (preview.Owner != settings || !preview.Visible || preview.Right > settings.Left ||
+                    preview.Bottom != settings.Bottom)
+                    throw new Exception("Calendar preview should sit to the left of its owner.");
+                using (var other = new Form())
+                {
+                    other.Show();
+                    other.Activate();
+                    Application.DoEvents();
+                    if (!preview.Visible || previewField.GetValue(settings) != preview)
+                        throw new Exception("Switching focus closed the calendar preview.");
+                }
+                settingsType.GetMethod("OpenSettingsPage", fields).Invoke(settings, new object[] { 1 });
+                if (settings.Bounds != original || previewField.GetValue(settings) != null || !preview.IsDisposed)
+                    throw new Exception("Switching settings page moved the window or left a preview behind.");
+                Console.WriteLine("PASS left calendar preview stays with settings and closes on page change.");
+            }
         }
     }
 

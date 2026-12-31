@@ -13,6 +13,32 @@ static BOOL ownerMatches(HWND bridge, DWORD pid, ULONG_PTR packed) {
            (ULONG_PTR)GetPropW(bridge, SIZE_TAG) == packed;
 }
 
+static int tryRestore(HWND tray, HWND bridge, DWORD pid, ULONG_PTR packed) {
+    if (tray!=FindWindowW(L"Shell_TrayWnd", NULL) || bridge!=FindWindowExW(tray,NULL,BRIDGE,NULL)
+        || !ownerMatches(bridge,pid,packed)) return 4;
+    LONG shift = (LONG)(packed & 511);
+    // A resize can be interrupted between updating the property and SetWindowPos.
+    ULONG_PTR previous = (ULONG_PTR)GetPropW(bridge, L"Tickumo.WideClock.Previous");
+    RECT t, b;
+    if (!GetWindowRect(tray,&t) || !GetWindowRect(bridge,&b)) return 2;
+    LONG w=t.right-t.left, h=t.bottom-t.top;
+    if (shift<=0 || shift>320 || w<=shift || h<=0 || (ULONG_PTR)w!=(packed>>9)) return 3;
+    // Explorer may already have restored the width. Only remove our tags in that case.
+    if (!EqualRect(&b,&t)) {
+        if (t.right-b.right!=shift && previous>0 && previous<=320) shift=(LONG)previous;
+        if (w<=shift || t.left!=b.left || t.top!=b.top || t.bottom!=b.bottom || t.right-b.right!=shift) return 3;
+        if (!ownerMatches(bridge,pid,packed)) return 4;
+        if (!SetWindowPos(bridge,NULL,0,0,w,h,SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE)) return 5;
+        if (!GetWindowRect(bridge,&b) || !EqualRect(&b,&t)) return 6;
+    }
+    if (ownerMatches(bridge,pid,packed)) {
+        RemovePropW(bridge,L"Tickumo.WideClock.Previous");
+        RemovePropW(bridge,SIZE_TAG);
+        RemovePropW(bridge,OWNER);
+    }
+    return 0;
+}
+
 static int recover(DWORD pid) {
     HWND tray = FindWindowW(L"Shell_TrayWnd", NULL);
     if (!tray) return 1;
@@ -20,25 +46,13 @@ static int recover(DWORD pid) {
     if (!bridge) return 1;
     ULONG_PTR packed = (ULONG_PTR)GetPropW(bridge, SIZE_TAG);
     if (!ownerMatches(bridge, pid, packed)) return 0;
-    LONG shift = (LONG)(packed & 511);
-    // A resize can be interrupted between updating the property and SetWindowPos.
-    ULONG_PTR previous = (ULONG_PTR)GetPropW(bridge, L"Tickumo.WideClock.Previous");
-    RECT t, b;
-    if (!GetWindowRect(tray,&t) || !GetWindowRect(bridge,&b)) return 2;
-    LONG w=t.right-t.left, h=t.bottom-t.top;
-    if (t.right-b.right!=shift && previous>0 && previous<=320) shift=(LONG)previous;
-    if (shift<=0 || shift>320 || w<=shift || h<=0 || (ULONG_PTR)w!=(packed>>9) ||
-        t.left!=b.left || t.top!=b.top || t.bottom!=b.bottom || t.right-b.right!=shift) return 3;
-    if (tray!=FindWindowW(L"Shell_TrayWnd", NULL) || bridge!=FindWindowExW(tray,NULL,BRIDGE,NULL)
-        || !ownerMatches(bridge,pid,packed)) return 4;
-    if (!SetWindowPos(bridge,NULL,0,0,w,h,SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE)) return 5;
-    if (!GetWindowRect(bridge,&b) || !EqualRect(&b,&t)) return 6;
-    if (ownerMatches(bridge,pid,packed)) {
-        RemovePropW(bridge,L"Tickumo.WideClock.Previous");
-        RemovePropW(bridge,SIZE_TAG);
-        RemovePropW(bridge,OWNER);
+    // Explorer can ignore a resize while laying out the tray. Keep the original
+    // handles and reservation throughout the retry window (600 ms of waits).
+    for (DWORD delay = 40;; delay *= 2) {
+        int rc = tryRestore(tray,bridge,pid,packed);
+        if (!rc || rc==4 || delay>320) return rc;
+        Sleep(delay);
     }
-    return 0;
 }
 
 // Open both kernel handles before the app takes any space on the taskbar.
