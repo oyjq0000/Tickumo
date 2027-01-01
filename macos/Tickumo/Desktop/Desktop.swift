@@ -79,7 +79,24 @@ struct DesktopOptions: Codable, Equatable {
     var common = CardInteraction()
     var expanded = false
     var important = false
-    var titles = false
+    // Keep the legacy shared value conservative if a backup is opened by an older build.
+    private var titles = false
+    private var savedTodayTitles: Bool?
+    private var savedMonthTitles: Bool?
+    var todayTitles: Bool {
+        get { savedTodayTitles ?? titles }
+        set { setTitles(today: newValue, month: monthTitles) }
+    }
+    var monthTitles: Bool {
+        get { savedMonthTitles ?? titles }
+        set { setTitles(today: todayTitles, month: newValue) }
+    }
+
+    private mutating func setTitles(today: Bool, month: Bool) {
+        titles = today && month
+        savedTodayTitles = today == titles ? nil : today
+        savedMonthTitles = month == titles ? nil : month
+    }
     var period = CardPeriod.month
     var target = "festival"
     var previous = ""
@@ -256,24 +273,24 @@ extension ClockModel {
         widgets = prefs
     }
 
-    var coming: [AgendaRow] {
-        let tomorrow = today.adding(days: 1)
-        return [today, tomorrow].flatMap { date in
-            rows(on: date).filter {
-                guard let minute = $0.minute else { return false }
-                if date == tomorrow { return widgets.expanded || minute < 720 }
-                return Day.clock(minute) >= reading.main.time
-            }
+    var desktopTimeline: AgendaTimeline {
+        let tomorrow = rows(on: today.adding(days: 1)).filter {
+            guard let minute = $0.minute else { return false }
+            return widgets.expanded || minute < 720
         }
+        return agendaTimeline(in: rows(on: today) + tomorrow)
     }
 
-    func desktopLabel(_ item: AgendaRow) -> String {
-        widgets.titles ? item.title : (item.minute == nil ? "全天安排" : "定时日程")
+    var coming: [AgendaRow] { desktopTimeline.upcoming }
+
+    func desktopLabel(_ item: AgendaRow, on card: CardKind) -> String {
+        let reveal = card == .today ? widgets.todayTitles : widgets.monthTitles
+        return reveal ? item.title : (item.minute == nil ? "全天安排" : "定时日程")
     }
 
     func desktopPreview(_ date: Day, items: [AgendaRow]? = nil) -> String {
         let labels = (items ?? rows(on: date)).prefix(3).map { row in
-            (row.minute.map(Day.clock) ?? "全天") + (widgets.titles ? "  " + row.title : "")
+            (row.minute.map(Day.clock) ?? "全天") + (widgets.monthTitles ? "  " + row.title : "")
         }
         return ([date.label] + labels).joined(separator: "\n")
     }

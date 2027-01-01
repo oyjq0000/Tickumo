@@ -1,36 +1,85 @@
 import Foundation
 
-extension ClockModel {
-    /// Compare absolute minutes, including on DST transition days. Only today’s
-    /// scheduled starts belong in the tooltip. All-day entries carry no minute.
-    func nextAgendaHint() -> String? {
-        guard options.agendaTip != .off else { return nil }
-        let plan = reminderPlan
+struct NextAgenda {
+    let row: AgendaRow
+    var count: Int
+    let minutes: Int
+
+    var compactRemaining: String { remaining(compact: true) }
+
+    func remaining(compact: Bool = false) -> String {
+        if minutes == 0 { return "现在开始" }
+        let space = compact ? "" : " "
+        let hours = minutes / 60, rest = minutes % 60
+        if hours == 0 { return "\(rest)\(space)分钟后" }
+        let prefix = "\(hours)\(space)小时"
+        if rest == 0 { return prefix + "后" }
+        return prefix + space + "\(rest)" + (compact ? "分后" : " 分钟后")
+    }
+}
+
+/// A repeated wall minute can represent two instants but only one editable row.
+/// Keep that row until its last occurrence, ordered by the first remaining one.
+struct AgendaTimeline {
+    let next: NextAgenda?
+    let upcoming: [AgendaRow]
+    let pastIDs: Set<String>
+
+    init(rows: [AgendaRow], today: Day, instant: Date, plan: ReminderPlan) {
         let zone = plan.calendar.zone
         let now = Int(floor(instant.timeIntervalSince1970 / 60))
-        var best: (start: Int, minute: Int, title: String, count: Int)?
-        for row in rows(on: today) {
+        var past = Set<String>()
+        var pending = [(row: AgendaRow, minutes: Int)]()
+        var closest: NextAgenda?
+        for row in rows {
             guard let minute = row.minute,
-                  let time = row.startInstant ?? today.instant(minute, in: zone, strict: true) else { continue }
-            let starts = row.local.map { plan.instants($0,day:today,fallback:time) } ?? [time]
-            for instant in starts {
-                let start = Int(floor(instant.timeIntervalSince1970 / 60))
-                guard start >= now else { continue }
-                if start == best?.start { best?.count += 1 }
-                else if start < (best?.start ?? Int.max) { best = (start,minute,row.title,1) }
+                  let time = row.startInstant ?? row.day.instant(minute, in: zone, strict: true) else { continue }
+            let starts = row.local.map { plan.instants($0, day: row.day, fallback: time) } ?? [time]
+            var pendingRow = false
+            for start in starts {
+                let minutes = Int(floor(start.timeIntervalSince1970 / 60)) - now
+                guard minutes >= 0 else { continue }
+                // instants() returns sorted dates. Multiple starts in the same minute
+                // count separately in the hint but still share one editable row.
+                if !pendingRow {
+                    pending.append((row, minutes))
+                    pendingRow = true
+                }
+                guard row.day == today else { continue }
+                if minutes == closest?.minutes {
+                    closest?.count += 1
+                } else if minutes < (closest?.minutes ?? Int.max) {
+                    closest = NextAgenda(row: row, count: 1, minutes: minutes)
+                }
             }
+            if !pendingRow { past.insert(row.id) }
         }
-        guard let best else { return nil }
-        var line = "下一项  " + Day.clock(best.minute)
+        pending.sort { $0.minutes < $1.minutes }
+        pastIDs = past
+        upcoming = pending.map(\.row)
+        next = closest
+    }
+}
+
+extension ClockModel {
+    func agendaTimeline(in rows: [AgendaRow]) -> AgendaTimeline {
+        AgendaTimeline(rows: rows, today: today, instant: instant, plan: reminderPlan)
+    }
+
+    func nextAgenda(in rows: [AgendaRow]) -> NextAgenda? {
+        agendaTimeline(in: rows.filter { $0.day == today }).next
+    }
+
+    func nextAgendaHint() -> String? {
+        guard options.agendaTip != .off, let next = nextAgenda(in: rows(on: today)),
+              let minute = next.row.minute else { return nil }
+        var line = "下一项  " + Day.clock(minute)
         if options.agendaTip == .title {
-            let title = best.title.split(whereSeparator: \.isWhitespace).joined(separator:" ")
+            let title = next.row.title.split(whereSeparator: \.isWhitespace).joined(separator:" ")
             line += " " + String(title.prefix(18)) + (title.count > 18 ? "…" : "")
         }
-        if best.count > 1 { line += "（共 \(best.count) 项）" }
-        let diff = best.start - now
-        if diff == 0 { return line + " · 现在开始" }
-        let parts = [diff >= 60 ? "\(diff / 60) 小时" : nil, diff % 60 > 0 ? "\(diff % 60) 分钟" : nil]
-        return line + " · " + parts.compactMap { $0 }.joined(separator:" ") + "后"
+        if next.count > 1 { line += "（共 \(next.count) 项）" }
+        return line + " · " + next.remaining()
     }
 
     func menuHints() -> [String] {

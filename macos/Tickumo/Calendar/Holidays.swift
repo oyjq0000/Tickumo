@@ -46,7 +46,9 @@ struct HolidaySchedule {
         let invalid = CocoaError(.fileReadCorruptFile)
         guard data.count < 128 * 1024 else { throw invalid }
         let feed = try JSONDecoder().decode(Feed.self, from: data)
-        guard feed.year == year, (1...366).contains(feed.days.count) else { throw invalid }
+        guard feed.year == year, feed.days.count <= 366 else { throw invalid }
+        // holiday-cn also serves an empty placeholder before a schedule is published.
+        guard !feed.days.isEmpty else { throw URLError(.fileDoesNotExist) }
         var result: [Day: Record] = [:]
         for row in feed.days {
             guard let date = Day(iso: row.date), date.year == year || (date.year == year - 1 && date.month == 12),

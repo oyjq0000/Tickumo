@@ -54,6 +54,18 @@ extension CalendarTests {
         """
         try Data(agenda.utf8).write(to:file)
         let model = try ClockModel(resources:resources,defaults:defaults,cache:temp,now:now,agendaURL:file)
+        let timeline = model.agendaTimeline(in: model.rows(on: date))
+        check(timeline.next?.compactRemaining == "15分钟后" && timeline.upcoming.map(\.title) == ["私人会议"],
+              "all-day and continuing events never start countdowns")
+        check(timeline.pastIDs.count == 1 && timeline.next?.row.title == "私人会议",
+              "today uses the same timeline for past rows and the next event")
+        check(model.nextAgenda(in: model.rows(on: date.adding(days: 1))) == nil, "no tomorrow countdown")
+        var merged = model.reminderPlan
+        let mergedRow = timeline.upcoming[0]
+        merged.starts[mergedRow.local!.line] = [now.addingTimeInterval(903), now.addingTimeInterval(921)]
+        let sameMinute = AgendaTimeline(rows: [mergedRow], today: date, instant: now, plan: merged)
+        check(sameMinute.next?.count == 2 && sameMinute.upcoming.count == 1,
+              "two synced starts in the same minute keep their count and share one row")
         check(model.options.agendaTip == .time && model.nextAgendaHint() == "下一项  09:15 · 15 分钟后","private tooltip")
         check(model.menuContent.details.contains("雨水") && !model.menuContent.details.contains("私人"), "next term and privacy")
         model.options.agendaTip = .title
@@ -63,9 +75,15 @@ extension CalendarTests {
         check(model.nextAgendaHint()?.contains("共 2 项） · 现在开始") == true,"equal time count")
         model.options.agendaTip = .off
         check(!model.menuContent.details.contains("下一项"),"tip disabled")
+        let current = model.nextAgenda(in: model.rows(on: date))
+        check(current?.count == 2 && current?.compactRemaining == "现在开始" &&
+              current?.row.id == model.desktopTimeline.next?.row.id,
+              "same-minute grouping is independent of tooltip privacy")
         model.options.agendaTip = .time
         model.tick(now.addingTimeInterval(16*60))
         check(model.nextAgendaHint() == nil,"no past or tomorrow tip")
+        check(model.desktopTimeline.next == nil && model.coming.first?.day == date.adding(days: 1),
+              "tomorrow remains visible on the card with no countdown")
         check(model.holidayHint(date) == "春节假期 2/9 天 · 新春快乐","spring progress")
         check(model.holidayHint(date.adding(days:-1))?.contains("距羊年 1 天") == true,"spring countdown")
         check(model.grid.count == 28,"four week February")
@@ -173,6 +191,28 @@ extension CalendarTests {
         model.externalRows = [dst:[AgendaRow(id:"c",title:"跳过",day:dst,minute:121,source:"演示"),
                                    AgendaRow(id:"d",title:"提醒",day:dst,minute:180,source:"演示")]]
         check(model.nextAgendaHint() == "下一项  03:00 · 1 分钟后","DST skips nonexistent hour")
+        check(model.coming.map(\.id) == ["d"] && model.desktopTimeline.next?.compactRemaining == "1分钟后",
+              "card skips nonexistent hour")
+        model.tick(ISO8601DateFormatter().date(from:"2026-03-08T08:55:00Z")!)
+        check(model.desktopTimeline.next?.compactRemaining == "1小时5分后", "compact mixed duration")
+        model.tick(ISO8601DateFormatter().date(from:"2026-03-08T09:00:00Z")!)
+        check(model.desktopTimeline.next?.compactRemaining == "1小时后", "compact exact hour")
+        model.externalRows = [:]
+        let daily = AgendaEntry.parse("每天 2026-03-07|02:30 测试")!
+        try model.save([daily], replacing: nil)
+        let adjusted = model.coming.first
+        var plan = model.reminderPlan
+        plan.options.enabled = true
+        plan.options.lead = 0
+        let notice = plan.notices([daily], after: model.instant).first
+        check(notice?.detail.contains("03:00") == true, "gap notification label uses actual local time")
+        check(adjusted?.minute == 180 && adjusted?.startInstant == notice?.due &&
+              model.nextAgendaHint() == "下一项  03:00 · 1 小时后", "local gap follows reminder time")
+        check(adjusted?.local?.minute == 150 && AgendaRow(daily, on: dst).minute == 150 &&
+              model.rows(on: dst.adding(days: 1)).first?.minute == 150, "original recurring time stays editable")
+        model.tick(ISO8601DateFormatter().date(from:"2026-03-08T10:01:00Z")!)
+        check(model.desktopTimeline.pastIDs == [adjusted!.id] && model.desktopTimeline.next == nil,
+              "shifted occurrence becomes past after 03:00")
     }
 }
 

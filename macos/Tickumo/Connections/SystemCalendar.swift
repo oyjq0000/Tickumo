@@ -10,13 +10,24 @@ struct AgendaRow: Identifiable {
     let local: AgendaEntry?
     private(set) var startInstant: Date?
 
-    init(_ entry: AgendaEntry, on day: Day) {
+    init(_ entry: AgendaEntry, on day: Day, zone: TimeZone? = nil) {
         local = entry
         id = day.iso + "|" + entry.line
         title = entry.title
         self.day = day
         let continuation = entry.end != nil && day > entry.start
-        minute = continuation ? nil : entry.minute
+        // Project occurrences just like ReminderPlan. Keep the original wall time
+        // on the editable entry, and reuse the resolved start for countdowns.
+        var projected = continuation ? nil : entry.minute
+        if let scheduled = projected, let zone {
+            if let start = day.instant(scheduled, in: zone, strict: true) {
+                startInstant = start
+            } else if let adjusted = day.instant(scheduled, in: zone) {
+                startInstant = adjusted
+                projected = Day.minute(adjusted, in: zone)
+            }
+        }
+        minute = projected
         note = continuation ? "跨天 · 续" : entry.end != nil ? "至 " + entry.end!.iso :
             entry.rule == .once ? "" : entry.rule.rawValue
     }

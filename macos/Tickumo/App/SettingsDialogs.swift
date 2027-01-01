@@ -1,5 +1,16 @@
 import SwiftUI
 
+private struct TickumoAccentKey: EnvironmentKey {
+    static let defaultValue = ClockOptions.Accent.violet
+}
+
+extension EnvironmentValues {
+    var tickumoAccent: ClockOptions.Accent {
+        get { self[TickumoAccentKey.self] }
+        set { self[TickumoAccentKey.self] = newValue }
+    }
+}
+
 struct SettingsSheet<Content: View>: View {
     let title: String
     let icon: String
@@ -8,10 +19,11 @@ struct SettingsSheet<Content: View>: View {
     var commit: (() -> Void)? = nil
     @ViewBuilder var content: () -> Content
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.tickumoAccent) private var accent
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let palette = Palette(dark: scheme == .dark)
+        let palette = Palette(dark: scheme == .dark, accent: accent)
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 10) {
@@ -67,6 +79,7 @@ struct HelpButton: View {
 
 enum PreferencesDialog: String, Identifiable {
     case reminders = "提醒时间", holidays = "中国节假日", shortcuts = "全局快捷键"
+    case format = "自定义菜单栏"
     var id: String { rawValue }
 }
 
@@ -89,6 +102,7 @@ struct PreferencesSheet: View {
 
     @ViewBuilder var body: some View {
         switch dialog {
+        case .format: MenuFormatSheet(model: model, palette: palette)
         case .reminders:
             SettingsSheet(title: dialog.rawValue, icon: "bell", commit: {
                 var next = model.alerts

@@ -22,6 +22,14 @@ struct ClockOptions: Equatable, Codable {
     var menu = MenuOptions()
     var mondayFirst = true
     var theme = Theme.system
+    enum Accent: String, Codable, CaseIterable {
+        case violet = "紫藤", blue = "海蓝", green = "松绿", rose = "玫红", amber = "琥珀"
+    }
+    enum CalendarType: String, Codable, CaseIterable {
+        case compact = "小", regular = "标准", large = "大"
+    }
+    var accent = Accent.violet
+    var calendarType = CalendarType.regular
     var weekNumbers = false
     var wheelByMonth = true
     enum AgendaTip: Int, Codable, CaseIterable {
@@ -50,6 +58,8 @@ struct ClockOptions: Equatable, Codable {
         wheelByMonth = try data.decodeIfPresent(Bool.self, forKey: .wheelByMonth) ?? true
         agendaTip = try data.decodeIfPresent(AgendaTip.self, forKey: .agendaTip) ?? .time
         theme = (try? data.decode(Theme.self, forKey: .theme)) ?? .system
+        accent = (try? data.decode(Accent.self, forKey: .accent)) ?? .violet
+        calendarType = (try? data.decode(CalendarType.self, forKey: .calendarType)) ?? .regular
         if data.contains(.menu) {
             menu = (try? data.decode(MenuOptions.self, forKey: .menu)) ?? MenuOptions()
         } else {
@@ -112,7 +122,7 @@ struct ClockReading: Equatable {
 
 struct MenuOptions: Codable, Equatable {
     enum Mode: String, CaseIterable, Codable {
-        case smart, minimal, dayIcon, date, lunar, time, full, custom
+        case smart, minimal, dayIcon, date, lunar, time, standard, large, traditional, solarLunar, full, custom, format
 
         var label: String {
             switch self {
@@ -121,12 +131,18 @@ struct MenuOptions: Codable, Equatable {
             case .dayIcon: return "动态日期图标"
             case .date: return "中文日期"
             case .lunar: return "农历日期"
-            case .time: return "仅时间"
+            case .time: return "简洁 · 仅时间"
             case .full: return "日期和时间"
-            case .custom: return "自定义"
+            case .standard: return "时间与星期"
+            case .large: return "大字时间"
+            case .traditional: return "中式农历"
+            case .solarLunar: return "公农历双行"
+            case .custom: return "自由组合"
+            case .format: return "自定义格式"
             }
         }
         var iconOnly: Bool { self == .minimal || self == .dayIcon }
+        var canShowSeconds: Bool { [.time, .standard, .large, .full, .custom].contains(self) }
         var supportsSecond: Bool { self == .smart || self == .time || self == .full || self == .custom }
     }
 
@@ -143,18 +159,30 @@ struct MenuOptions: Codable, Equatable {
     var lunar = false
     var special = false
     var time = true
+    var seconds: Bool?
+    var format: MenuFormat?
 }
 
 /// The menu always follows the live primary day, even while browsing another month.
 struct MenuContent: Equatable {
-    let title: String
+    private let pattern: String
+    let large: Bool
+    var showsSeconds: Bool { pattern.contains(MenuFormat.secondMarker) }
+    var title: String { title(at: Date()) }
+
+    func title(at date: Date) -> String {
+        guard showsSeconds else { return pattern }
+        let seconds = Int(floor(date.timeIntervalSince1970))
+        return pattern.replacingOccurrences(of: MenuFormat.secondMarker, with: String(format: "%02d", (seconds % 60 + 60) % 60))
+    }
+
     let icon: MenuOptions.Icon
     let day: Int
     let monochrome: Bool
     let details: String
 
     init(clock: ClockReading, options: ClockOptions, info: DayInfo, mark: HolidaySchedule.Mark?,
-         hints: [String] = []) {
+         hints: [String] = [], badge: String? = nil) {
         let prefs = options.menu
         let main = clock.main
         let date = main.day
@@ -164,7 +192,8 @@ struct MenuContent: Equatable {
         let coincides = date == local.day && main.time == local.time
         let other = prefs.mode.supportsSecond && prefs.second ? clock.second : nil
         let lunar = info.lunar.map { $0.monthTitle + $0.dayTitle } ?? ""
-        let special = info.festivals + [info.term, mark?.kind.rawValue].compactMap { $0 }
+        let displayMark = badge ?? mark?.kind.rawValue
+        let special = info.festivals + [info.term, displayMark].compactMap { $0 }
         let monthDay = "\(date.month)月\(date.day)日"
         let weekday = "周" + Day.weekdays[date.weekday]
 
@@ -174,6 +203,9 @@ struct MenuContent: Equatable {
         }
         func joined(_ parts: [String]) -> String { parts.filter { !$0.isEmpty }.joined(separator: " ") }
 
+        let suffix = prefs.mode.canShowSeconds && prefs.seconds == true ? ":" + MenuFormat.secondMarker : ""
+        let timeText = main.time + suffix
+        large = prefs.mode == .large
         var symbol = prefs.icon
         var leading = ""
         var trailing = ""
@@ -189,26 +221,31 @@ struct MenuContent: Equatable {
         case .dayIcon: symbol = .calendar
         case .date: leading = date.label
         case .lunar: leading = lunar
-        case .time: leading = joined([other == nil ? "" : main.title, main.time])
+        case .time: leading = joined([other == nil ? "" : main.title, timeText])
+        case .standard: leading = joined([timeText, weekday])
+        case .large: leading = timeText
+        case .traditional: leading = MenuFormat(top: "{干支年} {农历}", bottom: "").render(main, info: info, badge: "")
+        case .solarLunar: leading = [date.label, lunar].filter { !$0.isEmpty }.joined(separator: "\n")
+        case .format: leading = (prefs.format ?? MenuFormat()).render(main, info: info, badge: displayMark ?? "")
         case .full:
             leading = date.label
-            trailing = joined([other == nil ? "" : main.title, main.time])
+            trailing = joined([other == nil ? "" : main.title, timeText])
         case .custom:
             leading = joined([prefs.date ? monthDay : "", prefs.weekday ? weekday : "",
                               prefs.lunar ? lunar : "", prefs.special ? joined(special) : ""])
             trailing = joined([prefs.city || (other != nil && prefs.time) ? main.title : "",
-                               prefs.time ? main.time : ""])
+                               prefs.time ? timeText : ""])
         }
         if let other {
-            let time = joined([other.title, compactDate(other.day, relativeTo: date), other.time])
+            let time = joined([other.title, compactDate(other.day, relativeTo: date), other.time + suffix])
             let first = joined([leading, trailing])
-            title = first.isEmpty ? time : first + (prefs.stacked ? "\n" : " · ") + time
+            pattern = first.isEmpty ? time : first + (prefs.stacked ? "\n" : " · ") + time
         } else {
-            title = prefs.stacked && !leading.isEmpty && !trailing.isEmpty
+            pattern = prefs.stacked && !leading.isEmpty && !trailing.isEmpty
                 ? leading + "\n" + trailing : joined([leading, trailing])
         }
         // Even an empty custom selection must leave a clickable entry.
-        icon = title.isEmpty && symbol == .hidden ? .bean : symbol
+        icon = pattern.isEmpty && symbol == .hidden ? .bean : symbol
 
         var cities = [main]
         if let second = clock.second { cities.append(second) }

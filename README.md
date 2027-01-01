@@ -2,7 +2,7 @@
 
 刻豆是一款桌面时钟和日历，默认显示北京时间。点击时钟就能查农历、看调休、记日程、设提醒。
 
-**[下载 Windows 版](https://github.com/oyjq0000/Tickumo/releases/latest)** · **[下载 macOS 预览版](https://github.com/oyjq0000/Tickumo/releases/tag/macos-v0.12.0-preview)** · [官网](https://oyjq0000.github.io/Tickumo/) · [反馈问题](https://github.com/oyjq0000/Tickumo/issues)
+**[下载 Windows 版](https://github.com/oyjq0000/Tickumo/releases/latest)** · **[下载 macOS 预览版](https://github.com/oyjq0000/Tickumo/releases/tag/macos-v0.13.0-preview)** · [官网](https://oyjq0000.github.io/Tickumo/) · [反馈问题](https://github.com/oyjq0000/Tickumo/issues)
 
 | 平台 | 从哪里打开 | 使用指南 |
 | --- | --- | --- |
@@ -11,9 +11,9 @@
 
 ## macOS 预览版
 
-**0.12.0** 支持 Apple 芯片和 Intel。本版使用自签名，未经 Apple 公证，macOS 可能阻止打开。仅供手动下载，不推送自动更新。也可以[在本机从源码构建](macos/README.md#在本机运行)。
+**0.13.0** 支持 Apple 芯片和 Intel。本版使用自签名，未经 Apple 公证，macOS 可能阻止打开。仅供手动下载，不推送自动更新。也可以[在本机从源码构建](macos/README.md#在本机运行)。
 
-本版可直接拖动桌面卡片的边缘调整大小，设置集中在四个标签下。内置的 XPC 服务可减少第三方日历重复请求钥匙串授权的次数。
+本版可[自定义菜单栏的两行内容](macos/screenshots/dialog-format.png)，预览月历的颜色和字号，在桌面月历显示周数。今日小卡和常驻月历可分别隐藏日程标题。月历和今日小卡也会提示距离下一项日程还有多久。
 
 刻豆会省去与系统时钟重复的时间。北京与本地跨日时，菜单栏会标出北京日期。也可以只显示动态日期图标。
 

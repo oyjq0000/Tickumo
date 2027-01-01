@@ -21,6 +21,7 @@ final class NavigationInput: ObservableObject {
 
 private struct NavigationRing: View {
     @ObservedObject var input = NavigationInput.shared
+    @Environment(\.tickumoAccent) private var accent
     @Environment(\.colorScheme) private var scheme
     @Environment(\.controlActiveState) private var activity
     let radius: CGFloat
@@ -29,7 +30,7 @@ private struct NavigationRing: View {
     var body: some View {
         if input.keyboard && activity == .key {
             RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(Palette(dark: scheme == .dark).violet, lineWidth: 2)
+                .strokeBorder(Palette(dark: scheme == .dark, accent: accent).violet, lineWidth: 2)
                 .padding(inset)
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
@@ -65,6 +66,7 @@ struct QuietButtonStyle: ButtonStyle {
         let hover: Bool
         let radius: CGFloat
         @State private var hovering = false
+        @Environment(\.tickumoAccent) private var accent
         @Environment(\.colorScheme) private var scheme
         @Environment(\.isEnabled) private var enabled
 
@@ -74,7 +76,7 @@ struct QuietButtonStyle: ButtonStyle {
                 .background {
                     if enabled && hover && (hovering || configuration.isPressed) {
                         RoundedRectangle(cornerRadius: radius, style: .continuous)
-                            .fill(Palette(dark: scheme == .dark).wash)
+                            .fill(Palette(dark: scheme == .dark, accent: accent).wash)
                             .allowsHitTesting(false)
                     }
                 }

@@ -98,6 +98,7 @@ extension CalendarTests {
             hub.start(model)
             until("preview \(kind)") { !hub.busy }
             guard let preview = hub.reviews[link.id] else { fatalError("\(hub.messages)") }
+            check(hub.manualTargets.isEmpty, "manual batch must not clear pending sync approval")
             check(preview.download == 2 && model.agenda.entries.isEmpty,"two local rows for three remote starts, no early commit")
             hub.sync(link.id,approval:preview.proof)
             until("import \(kind)") { !hub.busy }
@@ -107,8 +108,22 @@ extension CalendarTests {
             let notices = plan.notices(entries,after:before)
             check(notices.map { CalendarWire.stamp($0.due) } == ["20271107T083000","20271107T093000","20271109T093120"],"fold and seconds \(kind)")
             check(Set(notices.map(\.id)).count == 3 && notices[0].key == notices[1].key,"distinct notification IDs")
+            model.tick(before.addingTimeInterval(105 * 60))
+            let fold = model.desktopTimeline
+            check(fold.next?.compactRemaining == "45分钟后" && fold.upcoming.map(\.title) == ["回拨"] &&
+                  fold.pastIDs.isEmpty, "second 01:30 on desktop at the first 01:45")
+            let firstHour = AgendaRow(id: "first", title: "第一轮", day: model.today, minute: 110,
+                                      source: "测试", startInstant: before.addingTimeInterval(110 * 60))
+            let mixed = model.agendaTimeline(in: model.rows(on: model.today) + [firstHour])
+            check(mixed.upcoming.map(\.title) == ["第一轮", "回拨"] && mixed.next?.minutes == 5,
+                  "01:50 precedes the second 01:30 by instant")
             model.tick(before.addingTimeInterval(2 * 3600))
             check(model.nextAgendaHint()?.contains("01:30 · 30 分钟后") == true,"second 01:30 still visible in tooltip")
+            check(model.agendaTimeline(in: [firstHour]).pastIDs == ["first"],
+                  "01:50 in the first hour is past at 01:00 in the second")
+            model.tick(before.addingTimeInterval(151 * 60))
+            check(model.coming.isEmpty && model.desktopTimeline.pastIDs.count == 1,
+                  "row is past only after both occurrences")
             model.tick(before)
             let delayed = notices[1].delayed(at:before)
             check(PlannedNotice.read(delayed.request(delayed:true)) == delayed,"snooze carries exact occurrence")
@@ -185,12 +200,47 @@ extension CalendarTests {
                   "retain edit after rejecting a stale pull")
             check(lookups == [false],"one Keychain read across startup, sync and retry for \(kind)")
         }
+        try readOnlyFoldTests(la)
         try zoneTests()
         try migrationAndBridge(root,almanac)
     }
 }
 
 extension CalendarTests {
+    private static func readOnlyFoldTests(_ zone: TimeZone) throws {
+        let today = Day(2027, 11, 7)
+        let second = ISO8601DateFormatter().date(from: "2027-11-07T09:30:00Z")!
+        let calendar = try ICalendar("""
+        BEGIN:VCALENDAR
+        BEGIN:VEVENT
+        UID:fold
+        SUMMARY:只读
+        DTSTART:20271107T093000Z
+        DTEND:20271108T123000Z
+        END:VEVENT
+        END:VCALENDAR
+        """)
+        var link = CalendarLink(.ics, name: "示例", endpoint: "https://test.invalid/ics")
+        link.sourceZone = zone.identifier
+        link.items = try calendar.expand(today: today, zone: zone).items
+        let cached = try JSONDecoder().decode(CalendarLink.self, from: JSONEncoder().encode(link))
+        let rows = CalendarHub.rows([cached], today: today, zone: zone.identifier)
+        check(rows[today]?.first?.startInstant == second && rows[today]?.first?.minute == 90,
+              "read-only ICS retains the second 01:30 through cache and projection")
+        let continuation = rows[today.adding(days: 1)]?.first
+        check(continuation != nil && continuation?.startInstant == nil && continuation?.minute == nil,
+              "continuation must not repeat original start")
+        let legacy = Data(#"{"title":"旧缓存","start":{"year":2027,"month":11,"day":7},"end":{"year":2027,"month":11,"day":7},"minute":90}"#.utf8)
+        let old = try JSONDecoder().decode(FeedEvent.self, from: legacy)
+        check(old.startInstant == nil && old.minute == 90, "previous read-only cache remains decodable")
+        var pull = CalendarPull()
+        let event: JSONObject = ["event_id":"meeting", "summary":"例会", "has_more_attendee":true,
+            "start_time":["timestamp":String(Int(second.timeIntervalSince1970))],
+            "end_time":["timestamp":String(Int(second.timeIntervalSince1970) + 600)]]
+        try FeishuClient.project(event, today: today, zone: zone, into: &pull)
+        check(pull.feed.first?.startInstant == second, "read-only Feishu exception keeps its precise start")
+    }
+
     private static func zoneTests() throws {
         let zone = TimeZone(identifier:"Asia/Shanghai")!
         let date = Day(2027,3,14)

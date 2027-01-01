@@ -84,6 +84,13 @@ struct CalendarTests {
         let model = try ClockModel(resources: resources, defaults: defaults, cache: temp, now: eve)
         model.tick(cny)
         check(model.selected == Day(2027,2,6), "follow midnight")
+        let festival = model.almanac.info(model.today)
+        check(model.badgeText(for: model.today, mark: model.mark(for: festival)!) == "假", "public holiday badge")
+        model.setOverride(.rest, for: model.today)
+        check(model.badgeText(for: model.today, mark: model.mark(for: festival)!) == "休", "manual rest badge")
+        model.setOverride(.work, for: model.today)
+        check(model.badgeText(for: model.today, mark: model.mark(for: festival)!) == "班", "work badge")
+        model.setOverride(nil, for: model.today)
         model.options.menu.mode = .dayIcon
         model.select(Day(2027,1,1))
         model.tick(cny.addingTimeInterval(86400))
@@ -251,7 +258,7 @@ struct CalendarTests {
             ("settings-sync", .light, nil), ("settings-repair", .dark, nil), ("settings-edit", .light, nil),
             ("almanac", .light, .almanac), ("almanac-dark", .dark, .almanac),
             ("almanac-boundary", .light, .almanac), ("weeks", .light, .calendar),
-            ("continuous", .dark, .calendar), ("months", .dark, .months), ("years", .light, .months),
+            ("large-calendar", .dark, .calendar), ("continuous", .dark, .calendar), ("months", .dark, .months), ("years", .light, .months),
             ("years-last", .dark, .months), ("agenda", .light, .agenda),
             ("editor", .light, .editor), ("manage", .dark, .agenda), ("edit", .dark, .editor),
             ("import", .light, .importing), ("today", .light, .calendar)
@@ -286,8 +293,11 @@ struct CalendarTests {
                 model.tick(now)
             }
             model.showToday()
-            model.options.weekNumbers = ["weeks", "continuous"].contains(name)
+            model.options.weekNumbers = ["weeks", "continuous", "large-calendar"].contains(name)
+            model.options.accent = name == "large-calendar" ? .blue : .violet
+            model.options.calendarType = name == "large-calendar" ? .large : .regular
             model.options.wheelByMonth = name != "continuous"
+            if name == "large-calendar" { model.select(Day(2026,10,1)) }
             if name == "weeks" { model.select(Day(2026,3,3)) }
             if name == "missing-year" { model.select(Day(2028,12,25)) }
             if name == "continuous" { model.scrollMonth(91) }
@@ -358,6 +368,27 @@ struct CalendarTests {
             check(data.count > 5000, "render \(name)")
             try data.write(to: directory.appendingPathComponent("\(name).png"))
         }
+
+        // Exercise the actual selector from a background thread. Run last
+        // because this switches the fixture from its fixed date to real time.
+        model.tick(Date().addingTimeInterval(-86400))
+        model.showToday()
+        let previousDay = model.today
+        var published = false
+        let observation = model.$reading.dropFirst().sink { _ in
+            precondition(Thread.isMainThread, "background calendar notification published off-main")
+            published = true
+        }
+        DispatchQueue.global().async {
+            NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil)
+        }
+        let deadline = Date().addingTimeInterval(3)
+        while !published && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        observation.cancel()
+        check(published && model.today != previousDay && model.selected == model.today,
+              "background day change refreshes the clock and selection on the main thread")
     }
 
     private static func inactiveSwitches() {

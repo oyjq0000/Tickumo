@@ -199,7 +199,9 @@ struct WindowsBackup {
             }
         }
         if let view = Int(fields["WidgetView"] ?? ""),let period = CardPeriod(rawValue:view) { p.widgets.period = period }
-        if let titles = flag("WidgetTitles") { p.widgets.titles = titles }
+        let sharedTitles = flag("WidgetTitles")
+        if let show = flag("WidgetTodayTitles") ?? sharedTitles { p.widgets.todayTitles = show }
+        if let show = flag("WidgetMonthTitles") ?? sharedTitles { p.widgets.monthTitles = show }
         if let pinned = flag("WidgetPinned") { p.widgets.common.onTop = pinned }
         if let important = flag("WidgetImportantList") { p.widgets.important = important }
         if let hide = flag("WidgetAutoHide") { p.widgets.common.autoHide = hide }

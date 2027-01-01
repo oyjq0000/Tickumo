@@ -153,8 +153,11 @@ private final class LoopbackTLS: NSObject, URLSessionTaskDelegate {
 
     static func publicFeeds() async throws {
         var failures = 0
-        func report(_ name:String, _ work:() async throws -> String) async {
-            do { print("PASS —",name,try await work()) }
+        func report(_ name:String, _ work:() async throws -> String?) async {
+            do {
+                if let result = try await work() { print("PASS —",name,result) }
+                else { print("SKIP —",name,"next year's schedule is still an empty placeholder") }
+            }
             catch { failures += 1; print("FAIL —",name,error.localizedDescription) }
         }
         await report("GitHub releases") {
@@ -162,10 +165,16 @@ private final class LoopbackTLS: NSObject, URLSessionTaskDelegate {
             _ = try MacRelease.latest(reply.checked().bytes)
             return "HTTP \(reply.status)"
         }
-        for year in today.year...today.year+1 {
+        let currentYear = today.year
+        for year in currentYear...currentYear+1 {
             await report("holiday-cn \(year)") {
                 let data = try await HolidaySchedule.download(year)
-                return "\(try HolidaySchedule.parse(data,year:year).count) dates"
+                // A successful fetch can return an unpublished next year.
+                // Keep HTTP errors, invalid feeds and a missing current year fatal.
+                do { return "\(try HolidaySchedule.parse(data,year:year).count) dates" }
+                catch let error as URLError where year > currentYear && error.code == .fileDoesNotExist {
+                    return nil
+                }
             }
         }
         await report("Google public ICS") {

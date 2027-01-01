@@ -52,6 +52,7 @@ extension CalendarTests {
         var years = [Int]()
         let loader:HolidaySchedule.Loader = { year in
             years.append(year)
+            if year == 2028 { return Data(#"{"year":2028,"papers":[],"days":[]}"#.utf8) }
             guard year == 2026 else { return Data("{}".utf8) }
             return try Data(contentsOf:resources.appendingPathComponent("holidays/2026.json"))
         }
@@ -83,6 +84,9 @@ extension CalendarTests {
         until("manual single-year update") { !reopened.refreshing }
         check(years.count == 7 && years.last == 2028 && defaults.string(forKey:"holidayAttempt") == attempt &&
               reopened.updateNote.contains("2028") && !reopened.automaticHolidays,"single-year update leaves daily policy intact")
+        check(reopened.holidayFailures[2028] == "数据源暂无记录" && !reopened.schedule.years.contains(2028)
+              && !FileManager.default.fileExists(atPath: cache.appendingPathComponent("2028.json").path),
+              "unpublished holiday placeholders are reported without writing an empty schedule")
         check(HolidaySchedule.failure(URLError(.fileDoesNotExist)) != HolidaySchedule.failure(URLError(.timedOut)),
               "missing data is distinguished from an outage")
 

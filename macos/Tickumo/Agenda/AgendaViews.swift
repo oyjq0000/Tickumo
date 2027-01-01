@@ -77,7 +77,8 @@ struct AgendaList: View {
                                         .foregroundStyle(palette.violet).padding(.vertical, 6)
                                 }.quietButton()
                             }
-                            ForEach(items) { item in row(item, managing: false) }
+                            let timeline = date == model.today ? model.agendaTimeline(in: items) : nil
+                            ForEach(items) { item in row(item, managing: false, timeline: timeline) }
                         }
                     }
                 }
@@ -128,44 +129,56 @@ struct AgendaList: View {
         }.padding(.top, 80).frame(maxWidth: .infinity)
     }
 
-    private func row(_ item: AgendaRow, managing: Bool) -> some View {
-        let past = !managing && item.day == model.today && item.minute.map { Day.clock($0) < model.reading.main.time } == true
+    private func row(_ item: AgendaRow, managing: Bool, timeline: AgendaTimeline? = nil) -> some View {
+        let past = timeline?.pastIDs.contains(item.id) == true
+        let next = timeline?.next.flatMap { $0.row.id == item.id ? $0 : nil }
         let note = label(item, managing: managing)
-        return Button {
-            guard let entry = item.local else { return }
-            if !managing { model.select(item.day) }
-            model.edit(entry)
-        } label: {
-            HStack(alignment: .center, spacing: 10) {
-                Text(item.minute.map(Day.clock) ?? "全天")
-                    .font(.system(size: 13, weight: .medium, design: .rounded)).monospacedDigit()
-                    .foregroundStyle(item.local == nil ? palette.source(item.externalColor ?? 0) : palette.violet)
-                    .frame(width: 43, alignment: .leading)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.title).font(.system(size: 14, weight: .medium)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                    if !note.isEmpty { Text(note).font(.caption).foregroundStyle(palette.subtle) }
-                }
-                Spacer(minLength: 0)
-                if let local = item.local, model.widgets.target == local.id {
-                    Image(systemName: "pin.fill").foregroundStyle(palette.orange).help("已固定到倒数日")
-                }
-                Image(systemName: item.local == nil ? "lock" : "pencil")
-                    .font(.system(size: 12)).foregroundStyle(palette.subtle)
+        let content = HStack(alignment: .center, spacing: 10) {
+            Text(item.minute.map(Day.clock) ?? "全天")
+                .font(.system(size: 13, weight: .medium, design: .rounded)).monospacedDigit()
+                .foregroundStyle(item.local == nil ? palette.source(item.externalColor ?? 0) : palette.violet)
+                .frame(width: 43, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.title).font(.system(size: 14, weight: .medium)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                if !note.isEmpty { Text(note).font(.caption).foregroundStyle(palette.subtle) }
             }
+            Spacer(minLength: 0)
+            if let next {
+                Text(next.compactRemaining)
+                    .font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                    .foregroundStyle(palette.violet).fixedSize()
+                    .accessibilityLabel("下一项，" + next.remaining())
+            }
+            if let local = item.local, model.widgets.target == local.id {
+                Image(systemName: "pin.fill").foregroundStyle(palette.orange).help("已固定到倒数日")
+            }
+            Image(systemName: item.local == nil ? "lock" : "pencil")
+                .font(.system(size: 12)).foregroundStyle(palette.subtle)
+        }
             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-            .background(palette.wash, in: RoundedRectangle(cornerRadius: 11)).opacity(past ? 0.60 : 1)
+            .background(next == nil ? palette.wash : palette.violet.opacity(palette.dark ? 0.23 : 0.13),
+                        in: RoundedRectangle(cornerRadius: 11))
+            .opacity(past ? 0.60 : 1)
             .contentShape(Rectangle())
-        }.quietButton().disabled(item.local == nil)
+        return Group {
+            if let entry = item.local {
+                Button {
+                    if !managing { model.select(item.day) }
+                    model.edit(entry)
+                } label: { content }
+                    .quietButton()
+                    .contextMenu {
+                        Button(model.widgets.target == entry.id ? "取消桌面倒数" : "在桌面倒数") {
+                            model.toggleCountdown(entry)
+                        }
+                    }
+            } else {
+                content.accessibilityElement(children: .combine).accessibilityHint("外部日历，只读")
+            }
+        }
             .overlay {
                 if model.agendaFocus == item.id {
                     RoundedRectangle(cornerRadius: 11).stroke(palette.orange, lineWidth: 1.5)
-                }
-            }
-            .contextMenu {
-                if let local = item.local {
-                    Button(model.widgets.target == local.id ? "取消桌面倒数" : "在桌面倒数") {
-                        model.toggleCountdown(local)
-                    }
                 }
             }
             .help(item.local == nil ? "外部日历，只读" : "点按编辑，右键固定到桌面倒数")

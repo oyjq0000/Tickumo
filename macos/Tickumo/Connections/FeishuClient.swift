@@ -179,7 +179,7 @@ struct FeishuClient {
                   start >= -2208988800, end < 4160000000 else { throw Self.incomplete }
             let instant = Date(timeIntervalSince1970:start)
             row = FeedEvent(title:title,start:Day(instant,zone:zone),end:Day(Date(timeIntervalSince1970:max(start,end-1)),zone:zone),
-                            minute:Day.minute(instant,in:zone))
+                            minute:Day.minute(instant,in:zone), startInstant:instant)
         }
         let description = event.text("description")
         let mark = description.components(separatedBy:.newlines).compactMap { $0.wholeMatch(of:marker) }.first

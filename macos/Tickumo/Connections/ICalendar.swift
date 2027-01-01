@@ -6,6 +6,8 @@ struct FeedEvent: Codable, Equatable, Sendable {
     let start: Day
     let end: Day
     let minute: Int?
+    // Older caches only have wall time. New timed occurrences distinguish both hours of a DST fold.
+    var startInstant: Date?
 
     func entry(annual: Bool, countdown: Bool, advance: Int) -> AgendaEntry? {
         guard !title.isEmpty, !title.contains(where: { $0.isNewline || $0 == "\0" }),
@@ -119,7 +121,7 @@ struct ICEvent {
         let tz = allDay ? ICStamp.utc : zone
         let title = ICalendar.unescape(field("SUMMARY")?.value ?? fallback).trimmingCharacters(in:.whitespacesAndNewlines)
         return FeedEvent(title:title, start:Day(start,zone:tz), end:Day(start.addingTimeInterval(max(0,duration-1)),zone:tz),
-                         minute:allDay ? nil : Day.minute(start,in:tz))
+                         minute:allDay ? nil : Day.minute(start,in:tz), startInstant:allDay ? nil : start)
     }
 }
 

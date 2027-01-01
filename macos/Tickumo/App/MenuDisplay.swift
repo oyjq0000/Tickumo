@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 enum MenuDisplay {
     static let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+    static let largeFont = NSFont.monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
     static let smallFont = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .semibold)
     private static var dates = [Int: NSImage]()
     private static let bean: NSImage = {
@@ -131,14 +132,24 @@ enum MenuDisplay {
         ])
     }
 
+    static func width(_ content: MenuContent) -> CGFloat {
+        let size = content.large ? (content.title as NSString).size(withAttributes: [.font:largeFont]) : text(content.title).size()
+        return size.width + (content.icon == .hidden ? 0 : 24)
+    }
+
+    static func applyTitle(_ content: MenuContent, to button: NSStatusBarButton) {
+        let title = content.title
+        if title.contains("\n") {
+            button.attributedTitle = text(title)
+        } else {
+            button.title = title
+            button.font = content.large ? largeFont : font
+        }
+    }
+
     static func apply(_ content: MenuContent, to button: NSStatusBarButton) {
         button.image = image(for: content)
-        if content.title.contains("\n") {
-            button.attributedTitle = text(content.title)
-        } else {
-            button.title = content.title
-            button.font = font
-        }
+        applyTitle(content, to: button)
         button.imagePosition = button.image == nil ? .noImage : content.title.isEmpty ? .imageOnly : .imageLeading
         button.toolTip = "刻豆 · Tickumo\n" + content.details + "\n左键查看月历，右键打开菜单"
         button.setAccessibilityLabel("刻豆，" + content.details.replacingOccurrences(of: "\n", with: "，"))
@@ -149,14 +160,22 @@ struct MenuPreview: View {
     let content: MenuContent
 
     var body: some View {
+        if content.showsSeconds {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                preview(content.title(at: context.date))
+            }
+        } else { preview(content.title) }
+    }
+
+    private func preview(_ title: String) -> some View {
         HStack(spacing: 5) {
             if let image = MenuDisplay.image(for: content) {
                 Image(nsImage: image)
                     .renderingMode(image.isTemplate ? .template : .original)
             }
-            if !content.title.isEmpty {
-                Text(verbatim: content.title)
-                    .font(Font(content.title.contains("\n") ? MenuDisplay.smallFont : MenuDisplay.font))
+            if !title.isEmpty {
+                Text(verbatim: title)
+                    .font(Font(title.contains("\n") ? MenuDisplay.smallFont : content.large ? MenuDisplay.largeFont : MenuDisplay.font))
                     .multilineTextAlignment(.center).lineLimit(content.title.contains("\n") ? 2 : 1).minimumScaleFactor(0.75)
             }
         }

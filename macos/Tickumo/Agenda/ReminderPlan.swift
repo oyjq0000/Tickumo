@@ -149,7 +149,7 @@ struct ReminderPlan {
                     let lead = item.minute == nil ? 0 : item.lead ?? options.lead
                     let due = start.addingTimeInterval(-60 * Double(lead))
                     let exact = start == fallback ? nil : start
-                    var label = item.minute.map(Day.clock) ?? "全天"
+                    var label = item.minute == nil ? "全天" : Day.clock(Day.minute(start, in: calendar.zone))
                     if let exact {
                         let seconds = CalendarWire.stamp(exact,zone:calendar.zone).suffix(2)
                         if seconds != "00" { label += ":" + seconds }

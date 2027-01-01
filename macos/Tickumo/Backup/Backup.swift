@@ -35,7 +35,7 @@ struct PortablePreferences: Codable, Equatable {
         }
         func validOffset(_ p:CGPoint) -> Bool { abs(p.x) < 1_000_000 && abs(p.y) < 1_000_000 }
         let invalid = AgendaIssue("备份中的偏好值超出了支持范围。")
-        guard validZone(clock.primary),clock.secondary.isEmpty || validZone(clock.secondary),
+        guard clock.menu.format?.issue == nil, validZone(clock.primary),clock.secondary.isEmpty || validZone(clock.secondary),
               (0..<1440).contains(alerts.morning), (0...60).contains(alerts.lead),
               (65...160).contains(pet.scale), (1...1440).contains(quota.minutes),
               (0...99).contains(quota.threshold), quota.selection == nil, !quota.enabled,

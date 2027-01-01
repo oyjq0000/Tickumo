@@ -3,6 +3,8 @@ import AppKit
 extension CalendarTests {
     static func desktopTests(resources: URL, temp: URL, now: Date) throws {
         resizeTests()
+        try desktopPrivacyTests()
+        desktopMonthTests()
         let suite = "TickumoDesktopTests." + UUID().uuidString
         let prefs = UserDefaults(suiteName: suite)!
         defer { prefs.removePersistentDomain(forName: suite) }
@@ -10,7 +12,7 @@ extension CalendarTests {
         let model = try ClockModel(resources: resources, defaults: prefs, cache: temp, now: now, agendaURL: path)
         let cal = model.agendaCalendar
         let today = Day(2027, 2, 6)
-        check(model.widgets.enabled.isEmpty && !model.widgets.titles, "desktop opt in, titles private")
+        check(model.widgets.enabled.isEmpty && !model.widgets.todayTitles && !model.widgets.monthTitles, "desktop opt in, titles private")
         check(model.desktopCountdown?.title == "春节 · 羊年" && model.desktopCountdown?.day == today, "festival today")
         model.widgets.countdown.enabled = true
         check(model.desktopMilestone?.title == "雨水" && model.desktopMilestone?.day == Day(2027,2,19), "avoid duplicate festival")
@@ -25,8 +27,15 @@ extension CalendarTests {
         check(model.coming.map(\.title) == ["早餐","出门","聚会"], "collapsed only tomorrow morning")
         model.tick(now.addingTimeInterval(8 * 3600 + 60))
         check(model.coming.first?.title == "出门", "past events omitted")
-        check(!model.desktopPreview(today).contains("早餐") && !model.desktopLabel(model.coming[0]).contains("出门"), "desktop privacy")
-        model.widgets.titles = true
+        check(!model.desktopPreview(today).contains("早餐") && !model.desktopLabel(model.coming[0], on: .today).contains("出门"), "desktop privacy")
+        model.widgets.todayTitles = true
+        check(model.desktopLabel(model.coming[0], on: .today) == "出门" &&
+              model.desktopLabel(model.coming[0], on: .month) == "定时日程" &&
+              !model.desktopPreview(today).contains("早餐"), "today shows titles without changing month or hover")
+        model.widgets.monthTitles = true
+        model.widgets.todayTitles = false
+        check(model.desktopLabel(model.coming[0], on: .today) == "定时日程" &&
+              model.desktopLabel(model.coming[0], on: .month) == "出门", "calendar privacy is independent")
         model.widgets.expanded = true
         check(model.desktopPreview(today).contains("早餐") && model.coming.last?.title == "团圆饭", "desktop expanded")
         model.widgets.choose("next")
@@ -84,6 +93,54 @@ extension CalendarTests {
         check(!model.widgets.interaction(.today).passThrough && model.widgets.interaction(.month).passThrough, "independent override")
         let restored = try ClockModel(resources: resources, defaults: prefs, cache: temp, now: now, agendaURL: path)
         check(restored.widgets == model.widgets && restored.cardPositions == model.cardPositions, "desktop persistence")
+    }
+
+    private static func desktopPrivacyTests() throws {
+        var old = try JSONSerialization.jsonObject(with: JSONEncoder().encode(DesktopOptions())) as! [String: Any]
+        old["titles"] = true
+        let legacy = try JSONDecoder().decode(DesktopOptions.self, from: JSONSerialization.data(withJSONObject: old))
+        check(legacy.todayTitles && legacy.monthTitles, "old Mac shared title preference")
+        var prefs = PortablePreferences()
+        prefs.widgets = legacy
+        prefs.widgets.monthTitles = false
+        let content = BackupContent(preferences: prefs, overrides: [:], agenda: Data())
+        let roundtrip = try BackupArchive(BackupArchive.encode(content), base: PortablePreferences())
+        check(roundtrip.content == content, "Mac backup preserves independent title visibility")
+        let saved = try JSONSerialization.jsonObject(with: JSONEncoder().encode(prefs.widgets)) as! [String: Any]
+        check(saved["titles"] as? Bool == false, "older Mac builds cannot accidentally reveal hidden titles")
+
+        func windows(_ settings: String) throws -> DesktopOptions {
+            let text = "# ChinaClock 配置备份 v1\n[settings]\n" + settings
+            return try WindowsBackup(Data(text.utf8), base: prefs).content.preferences.widgets
+        }
+        let both = try windows("WidgetTitles=True")
+        let mixed = try windows("WidgetTodayTitles=False\nWidgetMonthTitles=True")
+        let override = try windows("WidgetTodayTitles=False\nWidgetTitles=True")
+        let partial = try windows("WidgetMonthTitles=True")
+        check(both.todayTitles && both.monthTitles, "legacy Windows fallback")
+        check(!mixed.todayTitles && mixed.monthTitles, "Windows independent title preferences")
+        check(!override.todayTitles && override.monthTitles, "per-card preference beats shared flag")
+        check(partial.todayTitles && partial.monthTitles, "absent key retains current setting")
+    }
+
+    private static func desktopMonthTests() {
+        check(DesktopMonthLayout.week(starting: Day(2021, 1, 3)) == 1 &&
+              DesktopMonthLayout.week(starting: Day(2020, 12, 28)) == 53,
+              "Sunday-start and Monday-start rows both report the Monday ISO week")
+        for typeSize in [80, 100, 120, 150] {
+            var prefs = DesktopOptions()
+            prefs.month.typeSize = typeSize
+            let width = prefs.minimum(.month).width - 32
+            let scale = CGFloat(typeSize) / 100
+            for weeks in [false, true] {
+                let grid = DesktopMonthLayout(width: width, height: 190, rows: 6, scale: scale, weeks: weeks)
+                check((grid.weekWidth > 0) == weeks &&
+                      abs(grid.weekWidth + grid.cell.width * 7 - width) < 0.001 &&
+                      grid.cell.width >= 35 * scale, "all seven dates fit at the minimum width with ISO labels")
+            }
+        }
+        let large = DesktopMonthLayout(width: 370, height: 240, rows: 6, scale: 1, weeks: true)
+        check(large.lunar && large.cell.height == 40, "roomy calendar keeps lunar dates with week numbers")
     }
 
     private static func resizeTests() {
@@ -153,8 +210,14 @@ extension CalendarTests {
         }
         try grab(.today, "card-private")
         model.widgets.expanded = true
-        model.widgets.titles = true
+        model.widgets.todayTitles = true
+        model.widgets.monthTitles = true
         try grab(.today, "card-today")
+        model.widgets.today.typeSize = 120
+        model.widgets.today.manual = model.widgets.minimum(.today)
+        try grab(.today, "card-today-compact")
+        model.widgets.today.manual = nil
+        model.widgets.today.typeSize = 100
         try grab(.month, "card-month")
         let month = panel(.month)
         let edge = CGPoint(x: month.frame.width - 4, y: month.frame.height / 2)
@@ -173,11 +236,18 @@ extension CalendarTests {
         model.widgets.month.manual = model.widgets.minimum(.month)
         model.desktopAnchor = Day(2026,12,1)
         try grab(.month, "card-month-compact")
+        let oldWeeks = model.options.weekNumbers
+        model.options.weekNumbers = true
+        model.options.mondayFirst = false
+        model.desktopAnchor = Day(2027, 1, 1)
+        try grab(.month, "card-month-weeks")
+        model.options.mondayFirst = true
         model.desktopAnchor = Day(2026,10,1)
         try grab(.month, "card-month-holidays")
         model.desktopAnchor = Day(2026,12,1)
         model.widgets.month.typeSize = 120
         try grab(.month, "card-month-large-type")
+        model.options.weekNumbers = oldWeeks
         model.desktopAnchor = nil
         model.widgets = saved
         model.widgets.choose("next")

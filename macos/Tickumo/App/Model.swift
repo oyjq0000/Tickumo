@@ -83,6 +83,7 @@ final class ClockModel: ObservableObject {
     }
     @Published private(set) var settingsPage: SettingsPage = .menu
     @Published var settingsHelp: String?
+    @Published var previewingAppearance = false
     @Published var monthPicker = MonthSelection(year: Day.bounds.lowerBound.year)
     @Published var screen: Screen = .calendar {
         didSet {
@@ -171,8 +172,16 @@ final class ClockModel: ObservableObject {
     var today: Day { reading.main.day }
     var detail: DayInfo { grid.first { $0.date == selected } ?? almanac.info(selected) }
     var menuContent: MenuContent {
+        menuContent(options.menu, hints: menuHints())
+    }
+
+    func menuContent(_ style: MenuOptions, hints: [String] = []) -> MenuContent {
         let info = almanac.info(today)
-        return MenuContent(clock: reading, options: options, info: info, mark: mark(for: info), hints: menuHints())
+        let mark = mark(for: info)
+        var settings = options
+        settings.menu = style
+        return MenuContent(clock: reading, options: settings, info: info, mark: mark, hints: hints,
+                           badge: mark.map { badgeText(for: today, mark: $0) })
     }
 
     init(resources: URL, defaults: UserDefaults = .standard, cache: URL, now: Date = Date(),
@@ -227,11 +236,13 @@ final class ClockModel: ObservableObject {
     }
 
     func tick(_ now: Date = Date(), reset: Bool = false) {
+        let newMinute = floor(instant.timeIntervalSince1970 / 60) != floor(now.timeIntervalSince1970 / 60)
         instant = now
         let latest = options.reading(at: now)
         let newDay = today != latest.main.day
         let follow = reset || (newDay && selected == today && !composing)
-        if latest != reading {
+        // On wake in the repeated hour, wall minutes can match while the countdown changed.
+        if latest != reading || newMinute {
             reading = latest
             onChange?()
         }
@@ -257,6 +268,7 @@ final class ClockModel: ObservableObject {
     }
 
     func showSettings(_ page: SettingsPage = .menu) {
+        if page != .general && previewingAppearance { menuBar?.settings.hideAppearance() }
         settingsHelp = nil
         if connections.editing != nil { connections.editing = nil }
         if settingsPage == .dav && page != .dav { connections.resetDiscovery() }
@@ -297,6 +309,12 @@ final class ClockModel: ObservableObject {
 
     func mark(for info: DayInfo) -> HolidaySchedule.Mark? {
         schedule.mark(info, override: overrides[info.date.iso])
+    }
+
+    // Keep stored 休 / 班 values compatible with old backups and workday rules.
+    func badgeText(for day: Day, mark: HolidaySchedule.Mark) -> String {
+        if mark.kind == .work { return "班" }
+        return overrides[day.iso] == .rest ? "休" : "假"
     }
 
     func setOverride(_ kind: HolidaySchedule.Kind?, for date: Day) {
@@ -381,8 +399,9 @@ extension ClockModel {
     func rows(on day: Day) -> [AgendaRow] {
         let info = almanac.info(day)
         let working = mark(for: info).map { $0.kind == .work } ?? !day.weekend
+        let zone = ClockOptions.zone(options.primary)
         let local = agenda.entries.filter { $0.occurs(on: day, lunar: info.lunar, working: working) }
-            .map { AgendaRow($0, on: day) }
+            .map { AgendaRow($0, on: day, zone: zone) }
         return (local + (appleRows[day] ?? []) + (externalRows[day] ?? [])).sorted {
             (($0.minute ?? -1), $0.title) < (($1.minute ?? -1), $1.title)
         }

@@ -8,11 +8,12 @@ final class SettingsWindows: NSObject, NSWindowDelegate {
     private(set) var main: NSWindow?
     private(set) var help: NSWindow?
     private(set) var preview: NSWindow?
+    private(set) var appearancePreview: NSPanel?
 
     init(menu: MenuBar) { self.menu = menu }
 
     func applyTheme(_ appearance: NSAppearance?) {
-        for window in [main, help, preview].compactMap({ $0 }) {
+        for window in [main, help, preview, appearancePreview].compactMap({ $0 }) {
             window.appearance = appearance
             window.attachedSheet?.appearance = appearance
         }
@@ -54,6 +55,66 @@ final class SettingsWindows: NSObject, NSWindowDelegate {
 
     func close() { main?.performClose(nil) }
 
+    static func appearanceFrame(parent: NSRect, screen: NSRect) -> NSRect {
+        let left = parent.minX - screen.minX - 12
+        let right = screen.maxX - parent.maxX - 12
+        let side = min(CalendarAppearancePreview.size.width, max(1, max(left, right)), screen.height)
+        let x = left >= side ? parent.minX - 12 - side : parent.maxX + 12
+        let y = min(max(screen.minY, parent.maxY - side), screen.maxY - side)
+        return NSRect(x: x, y: y, width: side, height: side).integral
+    }
+
+    func toggleAppearance() {
+        if appearancePreview != nil { hideAppearance(); return }
+        guard let main, let menu else { return }
+        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.appearance = main.appearance
+        panel.isReleasedWhenClosed = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.isRestorable = false
+        panel.isFloatingPanel = false
+        panel.level = main.level
+        appearancePreview = panel
+        positionAppearance()
+        main.addChildWindow(panel, ordered: .above)
+        panel.orderFront(nil)
+        menu.model.previewingAppearance = true
+    }
+
+    private func positionAppearance() {
+        guard let panel = appearancePreview, let parent = main,
+              let screen = parent.screen ?? NSScreen.main, let model = menu?.model else { return }
+        let frame = Self.appearanceFrame(parent: parent.frame, screen: screen.visibleFrame)
+        if panel.contentView == nil || panel.frame.size != frame.size {
+            let scale = frame.width / CalendarAppearancePreview.size.width
+            let view = CalendarAppearancePreview(model: model).clipShape(RoundedRectangle(cornerRadius: 14))
+                .scaleEffect(scale).frame(width: frame.width, height: frame.height)
+            panel.contentView = NSHostingView(rootView: view)
+        }
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        if notification.object as? NSWindow === main { positionAppearance() }
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        if notification.object as? NSWindow === main { positionAppearance() }
+    }
+
+    func hideAppearance() {
+        guard let panel = appearancePreview else { return }
+        main?.removeChildWindow(panel)
+        panel.close()
+        appearancePreview = nil
+        menu?.model.previewingAppearance = false
+    }
+
     func showFeishuHelp() {
         if help == nil {
             help = make("飞书接入指南", FeishuHelp { [weak self] in self?.help?.close() })
@@ -77,6 +138,7 @@ final class SettingsWindows: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         if window === main {
+            hideAppearance()
             main = nil
             menu?.model.endSettings()
         } else if window === help {

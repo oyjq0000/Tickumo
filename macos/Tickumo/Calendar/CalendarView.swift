@@ -5,10 +5,19 @@ struct Palette {
     static let todayFill = Color(red: 1, green: 0.42, blue: 0.16)
     static let todayInk = Color(red: 0.14, green: 0.09, blue: 0.19)
     let dark: Bool
+    var accent: ClockOptions.Accent = .violet
     var paper: Color { dark ? Color(white: 0.135) : Color(white: 0.998) }
     var ink: Color { dark ? .white : Color(red: 0.16, green: 0.12, blue: 0.21) }
     var orange: Color { dark ? Color(red: 1, green: 0.56, blue: 0.32) : Color(red: 0.78, green: 0.28, blue: 0.07) }
-    var violet: Color { dark ? Color(red: 0.78, green: 0.72, blue: 1) : Color(red: 0.39, green: 0.27, blue: 0.69) }
+    var violet: Color {
+        switch accent {
+        case .violet: return dark ? Color(red: 0.78, green: 0.72, blue: 1) : Color(red: 0.39, green: 0.27, blue: 0.69)
+        case .blue: return dark ? Color(red: 0.52, green: 0.78, blue: 1) : Color(red: 0.06, green: 0.34, blue: 0.67)
+        case .green: return dark ? Color(red: 0.42, green: 0.86, blue: 0.69) : Color(red: 0.01, green: 0.40, blue: 0.31)
+        case .rose: return dark ? Color(red: 1, green: 0.63, blue: 0.78) : Color(red: 0.65, green: 0.15, blue: 0.35)
+        case .amber: return dark ? Color(red: 1, green: 0.74, blue: 0.41) : Color(red: 0.61, green: 0.27, blue: 0.02)
+        }
+    }
     var teal: Color { dark ? Color(red: 0.42, green: 0.87, blue: 0.76) : Color(red: 0.03, green: 0.49, blue: 0.39) }
     var subtle: Color { ink.opacity(dark ? 0.68 : 0.60) }
     func source(_ index: Int?) -> Color {
@@ -17,7 +26,15 @@ struct Palette {
         case 1: return .blue
         case 2: return orange
         case 3: return .pink
+        case 4: return Palette(dark: dark).violet
         default: return violet
+        }
+    }
+    func badge(_ text: String) -> Color {
+        switch text {
+        case "休": return teal
+        case "班": return orange
+        default: return Palette(dark: dark, accent: .rose).violet
         }
     }
     var wash: Color { violet.opacity(dark ? 0.12 : 0.075) }
@@ -41,7 +58,7 @@ struct Panel: View {
     @Environment(\.colorScheme) private var scheme
     static let width: CGFloat = 400
     static let height: CGFloat = 592
-    private var palette: Palette { Palette(dark: scheme == .dark) }
+    private var palette: Palette { Palette(dark: scheme == .dark, accent: model.options.accent) }
 
     var body: some View {
         Group {
@@ -75,6 +92,7 @@ struct Panel: View {
         .background(palette.paper)
         .foregroundStyle(palette.ink)
         .tint(palette.violet)
+        .environment(\.tickumoAccent, model.options.accent)
         .environment(\.locale, Locale(identifier: "zh_CN"))
     }
 
@@ -164,20 +182,7 @@ struct Panel: View {
 
     private var month: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                if model.options.weekNumbers {
-                    WeekLabel(text: "周", height: 24, palette: palette)
-                        .accessibilityLabel("ISO 周数").help("ISO 周数，以当行星期一为准")
-                }
-                ForEach(0..<7, id: \.self) { column in
-                    let weekday = (column + (model.options.mondayFirst ? 1 : 0)) % 7
-                    Text(Day.weekdays[weekday])
-                        .accessibilityLabel("星期" + Day.weekdays[weekday])
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(weekday == 0 || weekday == 6 ? palette.orange : palette.subtle)
-                        .frame(width: WeekLabel.dayWidth(showWeeks: model.options.weekNumbers), height: 24)
-                }
-            }
+            Weekdays(model: model, palette: palette)
             MonthPages(model: model, viewport: model.viewport, palette: palette)
         }
         .background(CalendarWheelArea(model: model))
@@ -185,20 +190,23 @@ struct Panel: View {
 
     private var agendaBar: some View {
         let items = model.rows(on: model.selected)
-        let next = items.first { item in
-            guard model.selected == model.today, let minute = item.minute else { return false }
-            return Day.clock(minute) >= model.reading.main.time
-        } ?? items.first
+        let upcoming = model.nextAgenda(in: items)
+        let next = upcoming?.row ?? items.first
         return HStack(spacing: 12) {
             Button { model.showAgenda() } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "list.bullet.rectangle").font(.system(size: 16)).foregroundStyle(palette.violet)
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 4) {
-                            Text(items.isEmpty ? "当日安排" : "当日安排 · \(items.count)").font(.system(size: 13, weight: .medium))
+                            Text(items.isEmpty ? "当日安排" : "当日安排 · \(items.count)项").font(.system(size: 13, weight: .medium))
+                            if let upcoming {
+                                Text(upcoming.compactRemaining).font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(palette.violet).monospacedDigit()
+                            }
                             Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
                                 .foregroundStyle(palette.violet).accessibilityHidden(true)
                         }
+                        .lineLimit(1).minimumScaleFactor(0.82)
                         if let next {
                             Text((next.minute.map { Day.clock($0) + "  " } ?? "") + next.title)
                                 .lineLimit(1).font(.caption).foregroundStyle(palette.subtle)
@@ -237,7 +245,7 @@ struct Panel: View {
             }
             HStack(spacing: 6) {
                 if let mark {
-                    Badge(kind: mark.kind, palette: palette)
+                    Badge(text: model.badgeText(for: day, mark: mark), palette: palette)
                 }
                 Text((notes + [reason, mark?.period].compactMap { $0 }).joined(separator: " · "))
                     .lineLimit(1).minimumScaleFactor(0.8)
@@ -273,6 +281,51 @@ struct Panel: View {
     }
 }
 
+private struct Weekdays: View {
+    @ObservedObject var model: ClockModel
+    let palette: Palette
+    var body: some View {
+        HStack(spacing: 0) {
+            if model.options.weekNumbers {
+                WeekLabel(text: "周", height: 24, palette: palette)
+                    .accessibilityLabel("ISO 周数").help("ISO 周数，以当行星期一为准")
+            }
+            ForEach(0..<7, id: \.self) { column in
+                let weekday = (column + (model.options.mondayFirst ? 1 : 0)) % 7
+                Text(Day.weekdays[weekday])
+                    .accessibilityLabel("星期" + Day.weekdays[weekday])
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(weekday == 0 || weekday == 6 ? palette.orange : palette.subtle)
+                    .frame(width: WeekLabel.dayWidth(showWeeks: model.options.weekNumbers), height: 24)
+            }
+        }
+    }
+}
+
+/// Reuse the calendar cells without installing wheel monitors, changing the
+/// selection, or loading the agenda editor into a second window.
+struct CalendarAppearancePreview: View {
+    @ObservedObject var model: ClockModel
+    @Environment(\.colorScheme) private var scheme
+    static let size = NSSize(width: 400, height: 400)
+
+    var body: some View {
+        let palette = Palette(dark: scheme == .dark, accent: model.options.accent)
+        VStack(spacing: 0) {
+            HStack {
+                Text("\(String(model.selected.year))年\(model.selected.month)月").font(.headline)
+                Spacer()
+                Text("月历预览").font(.callout).foregroundStyle(palette.violet)
+            }.padding(.horizontal, 23).frame(height: 46)
+            Weekdays(model: model, palette: palette)
+            MonthPage(model: model, palette: palette, month: model.selected.first, days: model.grid)
+        }
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(palette.paper).foregroundStyle(palette.ink)
+        .allowsHitTesting(false)
+    }
+}
+
 private struct WeekLabel: View {
     let text: String
     let height: CGFloat
@@ -286,6 +339,7 @@ private struct WeekLabel: View {
             .font(.system(size: 10.5, weight: current ? .bold : .medium, design: .rounded))
             .monospacedDigit()
             .foregroundStyle(current ? palette.violet : palette.subtle)
+            .offset(y: text == "周" ? 0 : -7)
             .frame(width: 15, height: height, alignment: .trailing)
             .padding(.trailing, 6)
             .overlay(alignment: .trailing) {
@@ -352,7 +406,9 @@ private struct MonthPage: View {
     }
 
     private func cell(_ info: DayInfo, height: CGFloat) -> some View {
-        DayButton(info: info, mark: model.mark(for: info), hasEvents: model.hasEvents(info),
+        let mark = model.mark(for: info)
+        return DayButton(info: info, mark: mark, badge: mark.map { model.badgeText(for: info.date, mark: $0) },
+                  type: model.options.calendarType, hasEvents: model.hasEvents(info),
                   source: model.externalRows[info.date]?.first?.externalColor, today: model.today,
                   selected: model.selected, month: month, width: WeekLabel.dayWidth(showWeeks: model.options.weekNumbers),
                   height: height, palette: palette) {
@@ -378,12 +434,12 @@ private struct MonthPage: View {
 }
 
 private struct Badge: View {
-    let kind: HolidaySchedule.Kind
+    let text: String
     let palette: Palette
 
     var body: some View {
-        let color = kind == .rest ? palette.teal : palette.orange
-        Text(kind.rawValue)
+        let color = palette.badge(text)
+        Text(text)
             .font(.system(size: 9, weight: .semibold))
             .frame(width: 13, height: 13)
             .foregroundStyle(color)
@@ -394,6 +450,8 @@ private struct Badge: View {
 private struct DayButton: View {
     let info: DayInfo
     let mark: HolidaySchedule.Mark?
+    let badge: String?
+    let type: ClockOptions.CalendarType
     let hasEvents: Bool
     let source: Int?
     let today: Day
@@ -408,6 +466,8 @@ private struct DayButton: View {
     var body: some View {
         let current = info.date == today
         let picked = info.date == selected
+        let numberSize: CGFloat = type == .large ? 18 : type == .compact ? 14 : 16
+        let captionSize: CGFloat = type == .large ? 12 : type == .compact ? 10 : 10.5
         let adjacent = !current && !picked && info.date.month != month.month
         let rest = mark.map { $0.kind == .rest } ?? info.date.weekend
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -415,10 +475,10 @@ private struct DayButton: View {
         Button(action: choose) {
             VStack(spacing: 1) {
                 Text("\(info.date.day)")
-                    .font(.system(size: 16, weight: current || picked ? .bold : .medium, design: .rounded))
+                    .font(.system(size: numberSize, weight: current || picked ? .bold : .medium, design: .rounded))
                     .foregroundStyle(current ? Palette.todayInk : rest ? palette.orange : palette.ink)
                 Text(info.caption)
-                    .font(.system(size: 10.5, weight: info.notable ? .medium : .regular))
+                    .font(.system(size: captionSize, weight: info.notable ? .medium : .regular))
                     .foregroundStyle(current ? Palette.todayInk : info.notable ? palette.violet : adjacent ? palette.ink : palette.subtle)
                     .lineLimit(1).minimumScaleFactor(0.8)
             }
@@ -431,10 +491,10 @@ private struct DayButton: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if let mark {
-                    Badge(kind: mark.kind, palette: palette)
+                if let badge {
+                    Badge(text: badge, palette: palette)
                         .background(palette.paper, in: RoundedRectangle(cornerRadius: 4))
-                        .offset(x: 1, y: -1)
+                        .offset(x: type == .large ? 2 : 1, y: -1)
                 }
             }
             .frame(width: width, height: height)

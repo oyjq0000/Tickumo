@@ -14,6 +14,9 @@ final class MenuBar: NSObject {
     private var recoveryWindow: NSWindow?
     private var timer: Timer?
     private var syncTimer: Timer?
+    private var secondsTimer: Timer?
+    private var secondsContent: MenuContent?
+    var showsSeconds: Bool { secondsTimer?.isValid == true }
     private var lastAgendaWrite: Date?
     private var keyMonitor: Any?
 
@@ -35,11 +38,11 @@ final class MenuBar: NSObject {
         model.showWelcome = { [weak self] in self?.presentWelcome() }
         render()
         let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(calendarChanged), name: .EKEventStoreChanged, object: nil)
-        for name in [NSNotification.Name.NSSystemTimeZoneDidChange, .NSSystemClockDidChange, .NSCalendarDayChanged] {
-            center.addObserver(self, selector: #selector(refresh), name: name, object: nil)
+        for name in [NSNotification.Name.NSSystemTimeZoneDidChange, .NSSystemClockDidChange,
+                     .NSCalendarDayChanged, .EKEventStoreChanged] {
+            center.addObserver(self, selector: #selector(systemChanged(_:)), name: name, object: nil)
         }
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refresh),
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(systemChanged(_:)),
             name: NSWorkspace.didWakeNotification, object: nil)
         let interactions: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: interactions) { [weak self] event in
@@ -105,7 +108,9 @@ final class MenuBar: NSObject {
 
     private func render() {
         if let button = item.button {
-            MenuDisplay.apply(model.menuContent, to: button)
+            let content = model.menuContent
+            MenuDisplay.apply(content, to: button)
+            updateSeconds(content)
             if let attention = model.connections.feishuAttention {
                 button.toolTip = (button.toolTip ?? "") + "\n" + attention + "，右键查看"
             }
@@ -122,12 +127,38 @@ final class MenuBar: NSObject {
         model.companion.applyTheme()
     }
 
+    // Keep the minute timer responsible for calendar, reminders and updates.
+    // With seconds enabled, only the cached status title needs repainting.
+    private func updateSeconds(_ content: MenuContent) {
+        guard content.showsSeconds else {
+            secondsTimer?.invalidate()
+            secondsTimer = nil
+            timer?.tolerance = 0.25
+            secondsContent = nil
+            return
+        }
+        timer?.tolerance = 0.01
+        secondsContent = content
+        guard !showsSeconds else { return }
+        let fire = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) + 1.08)
+        let timer = Timer(fireAt: fire, interval: 1, target: self, selector: #selector(second), userInfo: nil, repeats: true)
+        timer.tolerance = 0.05
+        RunLoop.main.add(timer, forMode: .common)
+        secondsTimer = timer
+    }
+
+    @objc private func second() {
+        if let button = item.button, let content = secondsContent {
+            MenuDisplay.applyTitle(content, to: button)
+        }
+    }
+
     func scheduleMinute() {
         timer?.invalidate()
         let seconds = Date().timeIntervalSince1970
         let next = Date(timeIntervalSince1970: (floor(seconds / 60) + 1) * 60 + 0.05)
         let timer = Timer(fireAt: next, interval: 60, target: self, selector: #selector(minute), userInfo: nil, repeats: true)
-        timer.tolerance = 0.25
+        timer.tolerance = showsSeconds ? 0.01 : 0.25
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
     }
@@ -147,9 +178,19 @@ final class MenuBar: NSObject {
         checkAutomaticUpdates()
     }
 
-    @objc private func calendarChanged() { model.loadApple() }
+    // Selector notifications run on the posting thread. Midnight can arrive
+    // off-main while the minute timer is already publishing the new date.
+    @objc nonisolated private func systemChanged(_ notification: Notification) {
+        let eventsOnly = notification.name == .EKEventStoreChanged
+        let update: @MainActor @Sendable () -> Void = { [weak self] in
+            if eventsOnly { self?.model.loadApple() }
+            else { self?.refresh() }
+        }
+        if Thread.isMainThread { MainActor.assumeIsolated { update() } }
+        else { DispatchQueue.main.async(execute: update) }
+    }
 
-    @objc func refresh() {
+    func refresh() {
         model.tick()
         model.refreshSources()
         checkAutomaticUpdates()

@@ -171,7 +171,7 @@ struct ConnectionSettings: View {
             }
             if let date = link.lastSuccess {
                 let count = link.records.values.filter { !$0.line.isEmpty }.count + link.items.count
-                note("\(date.formatted(date:.abbreviated,time:.shortened)) · \(count) 项" +
+                note("上次成功 \(date.formatted(date:.abbreviated,time:.shortened)) · \(count) 项" +
                      (link.skipped > 0 ? "，跳过 \(link.skipped) 项" : ""))
             }
             if link.restored == true {
@@ -183,8 +183,10 @@ struct ConnectionSettings: View {
                 Label("日历已创建，修复共享后即可同步。", systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(palette.orange)
             } else if let status = hub.messages[link.id] {
-                Text(status).font(.callout).foregroundStyle(hub.requiresAction(link) ? palette.orange : palette.subtle)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !["已更新", "已同步", "等待确认"].contains(status) {
+                    Text(status).font(.callout).foregroundStyle(hub.requiresAction(link) ? palette.orange : palette.subtle)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             } else if hub.requiresAction(link), let failure = link.failures?.first {
                 Text(failure.message).font(.caption).foregroundStyle(palette.orange)
             }
@@ -199,11 +201,13 @@ struct ConnectionSettings: View {
                 }
             }
             HStack(spacing:9) {
-                if !link.paused && link.needsShare != true {
-                    Button("同步") { hub.sync(link.id) }
-                    if !link.items.isEmpty {
-                        Button("预览") { model.menuBar?.settings.showPreview(link.id) }
-                    }
+                if !link.items.isEmpty {
+                    Button("查看日程") { model.menuBar?.settings.showPreview(link.id) }
+                        .accessibilityLabel("查看日程，" + link.label)
+                }
+                if !link.paused && link.needsShare != true && hub.reviews[link.id] == nil {
+                    Button(link.writable ? "同步" : "刷新") { hub.sync(link.id) }
+                        .help(link.writable ? "同步本地与云端日程" : "重新读取订阅，不修改原日历")
                 }
                 if link.paused {
                     Button("继续") { var next = link; next.paused = false; hub.configure(next) }
@@ -211,9 +215,9 @@ struct ConnectionSettings: View {
                 if link.kind == .feishu && (link.needsShare == true || link.missingCalendar == true) {
                     Button("修复共享…") { confirmation = .share(link.id, link.mobile, link.endpoint) }
                 }
-                Button("编辑") { hub.message = ""; hub.editing = link.id }
                 Spacer()
                 Menu {
+                    Button("编辑连接…") { hub.message = ""; hub.editing = link.id }
                     if !link.paused {
                         Button("暂停同步") { var next = link; next.paused = true; hub.configure(next) }
                     }
@@ -229,7 +233,7 @@ struct ConnectionSettings: View {
                     Button("断开连接…") { confirmation = .disconnect(link.id, link.label) }
                 } label: {
                     Image(systemName: "ellipsis.circle")
-                }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel("更多日历操作").help("同步间隔、暂停与断开")
+                }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel("更多操作，" + link.label).help("编辑连接、同步间隔、暂停与断开")
             }.buttonStyle(.link).font(.system(size:12))
             if let failures = link.failures,!failures.isEmpty {
                 Button("最近错误 · \(failures.count)") { dialog = .errors(link.id) }

@@ -157,7 +157,8 @@ final class CalendarHub: ObservableObject {
                 while date <= min(range.upperBound,event.end) && count < 50000 {
                     let id = link.id + "-\(index)-" + date.iso
                     let item = AgendaRow(id:id,title:event.title,day:date,minute:date == event.start ? event.minute : nil,
-                                         source:link.label,externalColor:link.color)
+                                         source:link.label,externalColor:link.color,
+                                         startInstant:date == event.start ? event.startInstant : nil)
                     rows[date,default:[]].append(item)
                     date = date.adding(days:1)
                     count += 1
@@ -449,8 +450,18 @@ final class CalendarHub: ObservableObject {
     func sync(_ id:String,approval:String? = nil) {
         perform { [self] in await refresh(id,approval:approval) }
     }
+    var manualTargets: [CalendarLink] {
+        links.filter { !$0.paused && $0.needsShare != true && reviews[$0.id] == nil }
+    }
+
+    var bulkAction: String? {
+        let targets = manualTargets
+        guard targets.count > 1 else { return nil }
+        return targets.contains(where: \.writable) ? "全部同步" : "全部刷新"
+    }
+
     func syncAll() {
-        let targets = links.filter { !$0.paused && $0.needsShare != true }
+        let targets = manualTargets
         perform { [self] in for target in targets { await refresh(target.id) } }
     }
 

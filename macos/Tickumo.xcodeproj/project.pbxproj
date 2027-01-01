@@ -10,6 +10,8 @@
 		3E49D13A20BD4E515FF7A9C8 /* ICZone.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB8A369554136566DDD019D5 /* ICZone.swift */; };
 		159F6916E609362FE5238291 /* Tickumo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A9AD4264F4E328BF3037A0E /* Tickumo.swift */; };
 		6430549C671AD61C8513E6C2 /* Clock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1288F3FFB91B1DE6D1EF5250 /* Clock.swift */; };
+		3DE68C4323534A5C8862615E /* MenuFormatSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B33B3EA0042B440C94A888DC /* MenuFormatSheet.swift */; };
+		9F5C77A00A7E4358B1EFD3BC /* MenuFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49C2E31225E040FDBC1A1E0C /* MenuFormat.swift */; };
 		6F50EDAF03276DB22CD8A0A6 /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C519FBF6FB5CF40F47E72D9 /* Model.swift */; };
 		7A3B1CCC8126F52E480059A3 /* Calendar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A19251D6A3F533AB41C156E /* Calendar.swift */; };
 		7E6B35E2222F17EC73A6E987 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B25CF204857339CE4E6781E /* SettingsView.swift */; };
@@ -75,6 +77,8 @@
 		F042FCA3B6884AE688E62702 /* check-sources.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "check-sources.py"; sourceTree = "<group>"; };
 		E127ADF6B9E64F46835A1DDB /* mcp-stdio.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "mcp-stdio.py"; sourceTree = "<group>"; };
 		1288F3FFB91B1DE6D1EF5250 /* Clock.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Clock.swift; sourceTree = "<group>"; };
+		B33B3EA0042B440C94A888DC /* MenuFormatSheet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MenuFormatSheet.swift; sourceTree = "<group>"; };
+		49C2E31225E040FDBC1A1E0C /* MenuFormat.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MenuFormat.swift; sourceTree = "<group>"; };
 		26ED35DF2E8B4BD029BF17F1 /* Holidays.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Holidays.swift; sourceTree = "<group>"; };
 		27B8D26D5D20064102F7A119 /* resources.sh */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.script.sh; path = resources.sh; sourceTree = "<group>"; };
 		2B00419A708AE3B08E39FC3E /* icon.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = icon.swift; sourceTree = "<group>"; };
@@ -237,6 +241,8 @@
 			isa = PBXGroup;
 			children = (
 				1288F3FFB91B1DE6D1EF5250 /* Clock.swift */,
+				B33B3EA0042B440C94A888DC /* MenuFormatSheet.swift */,
+				49C2E31225E040FDBC1A1E0C /* MenuFormat.swift */,
 				504698AA8D5BF28CE6DE5DD0 /* MenuBar.swift */,
 				47102BCDA174121A682E3101 /* MenuDisplay.swift */,
 				4C519FBF6FB5CF40F47E72D9 /* Model.swift */,
@@ -489,6 +495,8 @@
 				7A3B1CCC8126F52E480059A3 /* Calendar.swift in Sources */,
 				AA24896BB297E8E89084F6D5 /* CalendarView.swift in Sources */,
 				6430549C671AD61C8513E6C2 /* Clock.swift in Sources */,
+				3DE68C4323534A5C8862615E /* MenuFormatSheet.swift in Sources */,
+				9F5C77A00A7E4358B1EFD3BC /* MenuFormat.swift in Sources */,
 				8E1732EE3523047A5A849B48 /* Holidays.swift in Sources */,
 				FDEF454914F17E48AB0C571C /* MenuBar.swift in Sources */,
 				47102BCDA174121A682E3102 /* MenuDisplay.swift in Sources */,

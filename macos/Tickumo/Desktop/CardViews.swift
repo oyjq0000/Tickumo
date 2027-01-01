@@ -7,7 +7,7 @@ struct DesktopCard: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @ObservedObject private var navigation = NavigationInput.shared
-    private var palette: Palette { Palette(dark: scheme == .dark) }
+    private var palette: Palette { Palette(dark: scheme == .dark, accent: model.options.accent) }
     private var scale: CGFloat { CGFloat(model.widgets[kind].typeSize) / 100 }
     private var style: CardStyle { model.widgets[kind] }
     private var accent: Color { kind == .countdown ? palette.orange : palette.violet }
@@ -44,6 +44,7 @@ struct DesktopCard: View {
             .contextMenu { commands }
         }
         .buttonStyle(QuietButtonStyle()).foregroundStyle(palette.ink).tint(palette.violet)
+        .environment(\.tickumoAccent, model.options.accent)
         .environment(\.locale, Locale(identifier: "zh_CN"))
     }
 
@@ -166,7 +167,8 @@ struct DesktopCard: View {
         let day = model.today
         let info = model.agendaCalendar.almanac.info(day)
         let holiday = model.mark(for: info)
-        let rows = model.coming
+        let timeline = model.desktopTimeline
+        let rows = timeline.upcoming
         let milestone = model.desktopMilestone
         let available = size.height - chromeHeight - 3 - ceil(46 * scale) - (milestone == nil ? 0 : 10 + ceil(15 * scale))
         let visible = model.widgets.expanded ? max(1, Int(available / (26 * scale))) : 1
@@ -198,16 +200,7 @@ struct DesktopCard: View {
                 if model.widgets.expanded { Spacer() }
             } else {
                 ForEach(Array(rows.prefix(visible))) { row in
-                    Button { open(.agenda(row.day, row.id)) } label: {
-                        HStack(spacing: 8) {
-                            Text(row.day == day ? "今天" : "明天").fixedSize()
-                            Text(row.minute.map(Day.clock) ?? "").monospacedDigit().fixedSize()
-                            Text(model.desktopLabel(row)).foregroundStyle(palette.ink)
-                            Spacer(minLength: 0)
-                            Image(systemName: "chevron.right").font(font(10)).foregroundStyle(palette.subtle)
-                        }.font(font(12, .medium)).foregroundStyle(palette.violet)
-                         .frame(height: 26 * scale).contentShape(Rectangle())
-                    }.buttonFocus(inset: 0)
+                    todayRow(row, next: timeline.next)
                 }
             }
             if let milestone {
@@ -222,6 +215,30 @@ struct DesktopCard: View {
                 }.buttonFocus()
             }
         }.lineLimit(1).minimumScaleFactor(0.78)
+    }
+
+    private func todayRow(_ row: AgendaRow, next: NextAgenda?) -> some View {
+        let remaining = next.flatMap { $0.row.id == row.id ? $0.compactRemaining : nil }
+        return Button { open(.agenda(row.day, row.id)) } label: {
+            HStack(spacing: 6) {
+                if model.widgets.expanded || remaining == nil {
+                    Text(row.day == model.today ? "今天" : "明天").fixedSize()
+                }
+                Text(row.minute.map(Day.clock) ?? "").monospacedDigit().fixedSize()
+                Text(model.desktopLabel(row, on: .today)).foregroundStyle(palette.ink)
+                Spacer(minLength: 0)
+                if let remaining {
+                    Text(remaining).font(font(11, .semibold)).monospacedDigit().fixedSize()
+                        .accessibilityLabel("下一项，" + remaining)
+                } else {
+                    Image(systemName: "chevron.right").font(font(10)).foregroundStyle(palette.subtle)
+                }
+            }
+            .font(font(12, remaining == nil ? .medium : .semibold)).foregroundStyle(palette.violet)
+            .padding(.horizontal, 5).frame(height: 26 * scale)
+            .background(remaining == nil ? Color.clear : palette.wash, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }.buttonFocus(inset: 0)
     }
 
     @ViewBuilder private var countdownBody: some View {
@@ -285,28 +302,50 @@ struct DesktopCard: View {
 
     private func monthBody(_ size: CGSize) -> some View {
         let days = model.desktopDays
-        let columns = CGFloat(7)
-        let w = max(1, (size.width - 32) / columns)
-        let h = max(1, (size.height - chromeHeight - 24) / CGFloat(days.count / 7))
-        let lunar = h >= 37 * scale && w >= 38 * scale
+        let layout = DesktopMonthLayout(width: size.width - 32, height: size.height - chromeHeight - 24,
+                                        rows: days.count / 7, scale: scale, weeks: model.options.weekNumbers)
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
+                if layout.weekWidth > 0 {
+                    weekLabel("周", width: layout.weekWidth, height: 24)
+                        .accessibilityLabel("ISO 周数")
+                }
                 ForEach(0..<7, id: \.self) { offset in
                     let index = (offset + (model.options.mondayFirst ? 1 : 0)) % 7
                     Text(Day.weekdays[index]).font(font(11, .medium))
                         .accessibilityLabel("星期" + Day.weekdays[index])
                         .foregroundStyle(index == 0 || index == 6 ? palette.orange : palette.subtle)
-                        .frame(width: w, height: 24)
+                        .frame(width: layout.cell.width, height: 24)
                 }
             }
             ForEach(0..<(days.count / 7), id: \.self) { row in
                 HStack(spacing: 0) {
+                    if layout.weekWidth > 0 {
+                        let week = DesktopMonthLayout.week(starting: days[row * 7])
+                        let current = days[row * 7] <= model.today && model.today <= days[row * 7 + 6]
+                        weekLabel(String(week), width: layout.weekWidth, height: layout.cell.height,
+                                  current: current, lunar: layout.lunar)
+                            .accessibilityLabel("第\(week)周")
+                    }
                     ForEach(0..<7, id: \.self) { column in
-                        dayCell(days[7 * row + column], lunar: lunar, size: CGSize(width: w, height: h))
+                        dayCell(days[7 * row + column], lunar: layout.lunar, size: layout.cell)
                     }
                 }
             }
         }
+    }
+
+    private func weekLabel(_ text: String, width: CGFloat, height: CGFloat,
+                           current: Bool = false, lunar: Bool = false) -> some View {
+        Text(text).font(font(10.5, current ? .bold : .medium)).monospacedDigit()
+            .foregroundStyle(current ? palette.violet : palette.subtle)
+            .offset(y: lunar ? -ceil(13 * scale) / 2 : 0)
+            .padding(.trailing, 5 * scale)
+            .frame(width: width, height: height, alignment: .trailing)
+            .overlay(alignment: .trailing) {
+                Rectangle().fill(palette.ink.opacity(0.10)).frame(width: 1)
+            }
+            .allowsHitTesting(false)
     }
 
     private func dayCell(_ day: Day, lunar: Bool, size: CGSize) -> some View {
@@ -323,6 +362,7 @@ struct DesktopCard: View {
                     .foregroundStyle(current ? Palette.todayInk : rest ? palette.orange : palette.ink)
                 if lunar {
                     Text(info.caption).font(font(10)).lineLimit(1).minimumScaleFactor(0.72)
+                        .frame(height: ceil(13 * scale))
                         .foregroundStyle(current ? Palette.todayInk : info.notable ? palette.violet : adjacent ? palette.ink : palette.subtle)
                 }
             }
@@ -333,8 +373,9 @@ struct DesktopCard: View {
             }
             .overlay(alignment: .topTrailing) {
                 if let mark {
-                    Text(mark.kind.rawValue).font(font(8, .bold))
-                        .foregroundStyle(current ? Palette.todayInk : mark.kind == .rest ? palette.teal : palette.orange)
+                    let text = model.badgeText(for: day, mark: mark)
+                    Text(text).font(font(size.width < 38 * scale ? 7.5 : 8, .bold))
+                        .foregroundStyle(current ? Palette.todayInk : palette.badge(text))
                         .padding(current ? 2.5 : 1)
                         .offset(x: current ? 0 : 1, y: current ? 0 : -1)
                 }
@@ -374,8 +415,8 @@ struct DesktopCard: View {
                             Text("\(day.month)/\(day.day)").font(font(13, .semibold))
                             Text(today ? "今天" : "周" + Day.weekdays[day.weekday]).font(font(11))
                             if let mark {
-                                Text(mark.kind.rawValue).font(font(9, .semibold))
-                                    .foregroundStyle(mark.kind == .rest ? palette.teal : palette.orange)
+                                let text = model.badgeText(for: day, mark: mark)
+                                Text(text).font(font(9, .semibold)).foregroundStyle(palette.badge(text))
                             }
                         }.foregroundStyle(today ? palette.orange : items.isEmpty ? palette.subtle : palette.ink)
                             .lineLimit(1).minimumScaleFactor(0.8)
@@ -387,7 +428,7 @@ struct DesktopCard: View {
                             Button { open(.agenda(day, row.id)) } label: {
                                 HStack(spacing: 6) {
                                     Text(row.minute.map(Day.clock) ?? "全天").monospacedDigit().fixedSize()
-                                    Text(model.desktopLabel(row)).lineLimit(1)
+                                    Text(model.desktopLabel(row, on: .month)).lineLimit(1)
                                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                             }.quietButton(hover: false, radius: 4, inset: 0)
                         }
@@ -426,5 +467,22 @@ struct DesktopCard: View {
     static func periodRowLimit(height:CGFloat,scale:CGFloat) -> Int {
         // A 12 pt label needs one line plus the stack's 1 pt spacing.
         max(1, Int((height - 6) / (ceil(16 * scale) + 1)))
+    }
+}
+
+/// Weekday headings, buttons and hit regions use the same seven equal columns.
+struct DesktopMonthLayout {
+    let weekWidth: CGFloat
+    let cell: CGSize
+    let lunar: Bool
+
+    init(width: CGFloat, height: CGFloat, rows: Int, scale: CGFloat, weeks: Bool) {
+        weekWidth = weeks ? ceil(21 * scale) : 0
+        cell = CGSize(width: max(1, (width - weekWidth) / 7), height: max(1, height / CGFloat(max(1, rows))))
+        lunar = cell.height >= 37 * scale && cell.width >= 35 * scale
+    }
+
+    static func week(starting first: Day) -> Int {
+        (first.weekday == 0 ? first.adding(days: 1) : first).isoWeek
     }
 }

@@ -7,7 +7,7 @@ struct SettingsView: View {
     static let size = NSSize(width: 520, height: 620)
     @Environment(\.colorScheme) private var scheme
     @State private var dialog: PreferencesDialog?
-    private var palette: Palette { Palette(dark: scheme == .dark) }
+    private var palette: Palette { Palette(dark: scheme == .dark, accent: model.options.accent) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -42,6 +42,7 @@ struct SettingsView: View {
         .environment(\.locale, Locale(identifier: "zh_CN"))
         .sheet(item: $dialog) { PreferencesSheet(model: model, dialog: $0, palette: palette) }
         .toggleStyle(SettingsToggleStyle(.check))
+        .environment(\.tickumoAccent, model.options.accent)
         .onAppear { model.syncLogin() }
     }
 
@@ -117,12 +118,15 @@ struct SettingsView: View {
     private var sources: some View {
         VStack(alignment: .leading, spacing: 8) {
             group("日历来源") {
-                row("Apple 日历") {
+                HStack {
+                    Text("Apple 日历")
+                    HelpButton(model: model, title: "Apple 日历会同步到云端吗？",
+                               text: "这里只读系统日历，刻豆不会上传其中的日程或重复发送提醒。原日历的提醒设置仍然生效。")
+                    Spacer()
                     Toggle("显示系统日历事件", isOn: Binding(get: { model.showingApple },
                         set: { model.toggleApple($0) }))
                         .labelsHidden().toggleStyle(SettingsToggleStyle(.switchOnly)).disabled(model.appleBusy)
                 }
-                hint("授权后只读系统事件，不上传。提醒由原日历负责。")
                 if !model.appleNote.isEmpty { Text(model.appleNote).font(.caption).foregroundStyle(palette.orange) }
                 if !hub.locked {
                     Divider()
@@ -137,8 +141,9 @@ struct SettingsView: View {
                         Spacer()
                         if hub.links.isEmpty {
                             hint("飞书、iCloud、ICS 等")
-                        } else {
-                            Button("全部刷新") { hub.syncAll() }.buttonStyle(.link).disabled(hub.busy)
+                        } else if let action = hub.bulkAction {
+                            Button(action) { hub.syncAll() }.buttonStyle(.link).disabled(hub.busy)
+                                .help("跳过已暂停和等待确认的日历。双向同步会写入本地与云端。")
                         }
                     }
                 }
@@ -209,6 +214,23 @@ struct SettingsView: View {
                     }
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 218)
             }
+            row("强调色") {
+                HStack(spacing: 10) {
+                    ForEach(ClockOptions.Accent.allCases, id: \.self) { accent in
+                        let color = Palette(dark: palette.dark, accent: accent)
+                        let selected = model.options.accent == accent
+                        Button { model.options.accent = accent } label: {
+                            Circle().fill(color.violet).frame(width: 21, height: 21).overlay {
+                                if selected {
+                                    Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(color.paper)
+                                }
+                            }
+                        }.quietButton().accessibilityLabel(accent.rawValue).help(accent.rawValue)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+            }
             row("登录时启动刻豆") {
                 Toggle("登录时启动刻豆", isOn: Binding(
                     get: { model.loginStatus == .enabled || model.loginStatus == .requiresApproval },
@@ -227,13 +249,31 @@ struct SettingsView: View {
             row("每天检查软件更新") { AutomaticUpdateSwitch(updates: model.updates) }
         }
         group("月历浏览") {
+            HStack {
+                Text("日期字号")
+                Button { model.menuBar?.settings.toggleAppearance() } label: {
+                    Label(model.previewingAppearance ? "收起预览" : "预览月历",
+                          systemImage: model.previewingAppearance ? "eye.slash" : "eye")
+                        .font(.callout).foregroundStyle(palette.violet)
+                }.quietButton()
+                Spacer()
+                Picker("日期字号", selection: $model.options.calendarType) {
+                    ForEach(ClockOptions.CalendarType.allCases, id: \.self) { style in
+                        Text(style.rawValue).tag(style)
+                    }
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 182)
+            }
             row("每周第一天") {
                 Picker("每周第一天", selection: $model.options.mondayFirst) {
                     Text("星期一").tag(true)
                     Text("星期日").tag(false)
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 145)
             }
-            row("显示 ISO 周数") {
+            HStack {
+                Text("显示 ISO 周数")
+                HelpButton(model: model, title: "周数如何计算？",
+                           text: "月历和桌面月视图同时显示周数。以每行星期一为准，跨年时按该周的星期四确定年份。")
+                Spacer()
                 Toggle("显示 ISO 周数", isOn: $model.options.weekNumbers)
                     .labelsHidden().toggleStyle(SettingsToggleStyle(.switchOnly))
             }
@@ -298,7 +338,7 @@ struct SettingsView: View {
                     .background(palette.wash, in: RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.violet.opacity(0.22)))
                     .help(content.details)
-                if MenuDisplay.text(content.title).size().width > 215 {
+                if MenuDisplay.width(content) > 215 {
                     HStack {
                         Text("菜单栏空间不足？").foregroundStyle(palette.subtle)
                         Spacer()
@@ -323,6 +363,10 @@ struct SettingsView: View {
                             Text("隐藏").tag(MenuOptions.Icon.hidden)
                         }.pickerStyle(.segmented).labelsHidden().frame(width: 209)
                     }
+                }
+                if mode == .format {
+                    SettingsLink(title: "编辑两行格式", icon: "textformat", palette: palette,
+                                 summary: "插入时间、农历等字段") { dialog = .format }
                 }
                 if mode == .custom {
                     Divider()
@@ -350,6 +394,10 @@ struct SettingsView: View {
                     if content.icon != .hidden {
                         Toggle("单色图标", isOn: $model.options.menu.monochrome)
                     }
+                    if mode.canShowSeconds && (mode != .custom || model.options.menu.time || pair) {
+                        Toggle("显示秒数", isOn: Binding(get: { model.options.menu.seconds == true },
+                                                      set: { model.options.menu.seconds = $0 }))
+                    }
                     if mode == .full || mode == .custom || pair {
                         Toggle("双行显示", isOn: $model.options.menu.stacked)
                     }
@@ -365,7 +413,13 @@ struct SettingsView: View {
                 }
             }
             group("时区") {
-                row("主时区") { cityPicker($model.options.primary, optional: false) }
+                HStack {
+                    Text("主时区")
+                    HelpButton(model: model, title: "主时区影响哪些内容？",
+                               text: "今天、农历和提醒跟随主时区。切换后，已绑定其他时区的双向日历会暂停写入。")
+                    Spacer()
+                    cityPicker($model.options.primary, optional: false)
+                }
                 row("第二时区") { cityPicker($model.options.secondary, optional: true) }
                 if model.options.secondary == model.options.primary {
                     hint("两个时区相同，请选择其他城市。")
@@ -374,7 +428,6 @@ struct SettingsView: View {
                 } else if hasOther {
                     hint("当前样式仅在月历面板中显示第二时区。")
                 }
-                hint("主时区决定今天的日期、农历和日程时间。")
             }
             SettingsGroup(palette: palette) {
                 row("悬停预览日程") {
@@ -465,9 +518,10 @@ struct SettingsToggleStyle: ToggleStyle {
     enum Kind { case check, switchOnly, labeledSwitch }
     private let kind: Kind
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.tickumoAccent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
-    private var palette: Palette { Palette(dark: scheme == .dark) }
+    private var palette: Palette { Palette(dark: scheme == .dark, accent: accent) }
 
     init(_ kind: Kind) { self.kind = kind }
 

@@ -194,6 +194,19 @@ extension CalendarTests {
         let unsafe = try? CalendarHTTP.url("http://test.invalid/secret",feed:true)
         check(unsafe == nil,"HTTPS only")
         let key = SymmetricKey(size:.bits256)
+        let bulk = CalendarHub(vault: CalendarVault(file: root.appendingPathComponent("multi"), testingKey:key))
+        let a = CalendarLink(.ics, name:"课程", endpoint:"https://example.invalid/1")
+        var b = CalendarLink(.dav, name:"计划", endpoint:"https://example.invalid/2")
+        bulk.configure(a)
+        check(bulk.bulkAction == nil, "avoid redundant action for one subscription")
+        bulk.configure(b)
+        check(bulk.bulkAction == "全部刷新", "all read-only targets")
+        b.writable = true
+        bulk.configure(b)
+        check(bulk.bulkAction == "全部同步", "make write capability visible")
+        b.paused = true
+        bulk.configure(b)
+        check(bulk.manualTargets.map(\.id) == [a.id] && bulk.bulkAction == nil, "skip paused connection")
         var requests = [Bool]()
         let vault = CalendarVault(file:root.appendingPathComponent("links")) { create in
             requests.append(create)

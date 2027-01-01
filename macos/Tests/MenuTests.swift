@@ -15,6 +15,14 @@ extension CalendarTests {
         check((luminance(Palette.todayFill) + 0.05) / (luminance(Palette.todayInk) + 0.05) >= 4.5,
               "contrast of today's date and lunar caption in both calendars")
 
+        for accent in ClockOptions.Accent.allCases {
+            for dark in [true, false] {
+                let palette = Palette(dark: dark, accent: accent)
+                let a = luminance(palette.violet), b = luminance(palette.paper)
+                check((max(a,b) + 0.05) / (min(a,b) + 0.05) >= 4.5, "accent contrast \(accent) \(dark)")
+            }
+        }
+
         let parse = ISO8601DateFormatter()
         let christmas = parse.date(from: "2026-12-25T01:57:00Z")!
         let la = "America/Los_Angeles"
@@ -97,6 +105,54 @@ extension CalendarTests {
         check(previous == ClockOptions(), "old defaults upgrade to smart")
         let copy = try JSONDecoder().decode(ClockOptions.self, from: JSONEncoder().encode(options))
         check(copy == options, "new settings round trip")
+
+        let v12 = #"{"menu":{"mode":"custom","icon":"calendar","monochrome":true,"second":true,"stacked":true,"city":true,"date":false,"weekday":false,"lunar":true,"special":true,"time":false}}"#
+        let oldMenu = try JSONDecoder().decode(ClockOptions.self, from: Data(v12.utf8))
+        check(oldMenu.menu.mode == .custom && oldMenu.menu.icon == .calendar && oldMenu.menu.stacked &&
+              oldMenu.menu.second && oldMenu.menu.lunar && !oldMenu.menu.time && oldMenu.menu.format == nil &&
+              oldMenu.accent == .violet && oldMenu.calendarType == .regular, "0.12 style retained")
+        options = ClockOptions()
+        options.menu.mode = .standard
+        check(content().title == "09:57 周五" && !content().showsSeconds, "seconds off by default")
+        options.menu.mode = .large
+        options.menu.seconds = true
+        check(content().large && content().title(at: christmas.addingTimeInterval(43)) == "09:57:43", "large clock")
+        options.menu.mode = .solarLunar
+        check(!content().showsSeconds && content(cny).title == "2月6日 周六\n正月初一", "solar and lunar")
+        options.menu.mode = .traditional
+        check(content(cny).title == "丁未年 正月初一", "traditional starts on Chinese New Year")
+        options.menu.mode = .smart
+        check(!content().showsSeconds && content(christmas, ClockOptions.beijing).title.isEmpty, "smart ignores seconds")
+        options.menu.mode = .format
+        options.menu.format = MenuFormat(top: "{城市} HH:mm:ss {星期}", bottom: "yyyy-MM-dd {干支年}{生肖} {农历}")
+        let rendered = content(cny)
+        check(rendered.showsSeconds && rendered.title(at: cny.addingTimeInterval(7)) ==
+            "北京 00:00:07 周六\n2027-02-06 丁未年羊 正月初一", "custom fields rendered once")
+        options.menu.format = MenuFormat(top: "{节气}", bottom: "{节日}")
+        options.menu.icon = .hidden
+        check(content(solstice).title == "冬至" && content(cny).title == "春节", "skip blank lines")
+        let ordinary = content(cny.addingTimeInterval(10 * 86400))
+        check(ordinary.title.isEmpty && ordinary.icon == .bean, "empty conditional format keeps menu accessible")
+        for bad in ["", " ", "HH:", "HH:mm:s", "yyyy-M", "{不存在}", "a\nb", "x" + MenuFormat.secondMarker, String(repeating:"中",count:49)] {
+            check(MenuFormat(top: bad).issue != nil, "reject invalid template \(bad)")
+        }
+        check(MenuFormat(top: "HH:mm", bottom: "{日期").issue != nil, "invalid second line")
+        options.menu.format = MenuFormat(top: "HH:mm:ss", bottom: "{休班} {节日}")
+        options.accent = .blue
+        options.calendarType = .large
+        var prefs = PortablePreferences()
+        prefs.clock = options
+        let archive = try BackupArchive.encode(BackupContent(preferences: prefs, overrides: [:], agenda: Data()))
+        let decoded = try BackupArchive(archive, base: PortablePreferences()).content.preferences.clock
+        check(decoded == options, "format and appearance backup round trip")
+        prefs.clock.menu.format = MenuFormat(top: "HH:")
+        check((try? prefs.validate()) == nil, "invalid format rejected before backup")
+        for x in [-1440, -980, -730] {
+            let parent = NSRect(x:x, y:50, width:520, height:620)
+            let area = NSRect(x:-1440, y:0, width:1440, height:800)
+            let frame = SettingsWindows.appearanceFrame(parent:parent, screen:area)
+            check(area.contains(frame) && !frame.intersects(parent), "preview within second screen")
+        }
     }
 
     static func menuImages(_ menu: MenuBar, directory: URL, now: Date) throws {
@@ -119,7 +175,16 @@ extension CalendarTests {
             try rep.representation(using: .png, properties: [:])!.write(
                 to: directory.appendingPathComponent("button-\(name).png"))
         }
+        model.options.menu.mode = .format
+        model.options.menu.format = MenuFormat(top:"HH:mm:ss",bottom:"{农历} {星期}")
+        check(menu.showsSeconds && button.title.contains("\n"), "custom seconds timer active")
+        try captureButton("custom-format")
+        model.options.menu.mode = .large
+        model.options.menu.seconds = true
+        try captureButton("large")
         model.options.menu.mode = .dayIcon
+        check(!menu.showsSeconds, "seconds timer stops immediately in icon mode")
+        model.options.menu.seconds = nil
         model.tick(now)
         try captureButton("date")
         let before = button.image
