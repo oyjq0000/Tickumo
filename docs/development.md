@@ -6,7 +6,7 @@ Windows 版使用 C#、WinForms 和 .NET Framework 4.8。主程序和 MCP Bridge
 
 ## 编译与验证
 
-构建前请安装 Visual Studio Build Tools（MSVC x64 和 Windows SDK）。构建脚本将原生任务栏恢复程序嵌入主程序。用户无需单独安装它。Windows 11 宽时钟预留空间前会启动一个 TickumoClockRestore.exe，释放占位后它会退出。
+构建前请安装 Visual Studio Build Tools（MSVC x64 和 Windows SDK）。构建脚本将原生任务栏恢复程序嵌入主程序，用户无需单独安装。Windows 11 [宽时钟模式](guide.md#宽时钟模式)预留空间前，会校验并启动 `%LOCALAPPDATA%\ChinaClock\Helpers\TickumoClockRestore.exe`，释放占位后它会退出。
 
 在 Windows 上打开 PowerShell，进入仓库根目录。完整验证包括生成图标、编译、主程序与 Bridge 自测、MCP 协议回环、日历服务本机 HTTP 测试、主时区测试和全屏恢复测试。
 
@@ -25,11 +25,16 @@ powershell -File scripts/verify.ps1
 | `.\windows\tools\mcp-bridge-test.ps1` | 通过标准输入输出调用 MCP 工具 |
 | `.\windows\tools\tz-logic-test.ps1` | 主时区解析、跟随系统、回退与配置读写 |
 
-完整验证结束后，可在 `artifacts/windows/` 目录单独运行 `.\ClockResumeTest.exe .\TaskbarChinaClock.exe --resize`，在隔离桌面上检查四边四角缩放、日期命中、尺寸恢复和吸附排列。将环境变量 `TICKUMO_TEST_SHOTS` 指向已有目录可输出测试截图。
+完整验证后，可在 `artifacts/windows/` 目录单独复测以下项目。将环境变量 `TICKUMO_TEST_SHOTS` 指向已有目录可输出组件测试截图。
+
+| 隔离桌面测试 | 范围 |
+| --- | --- |
+| `.\ClockResumeTest.exe .\TaskbarChinaClock.exe --wide-recovery` | 模拟任务栏占位与恢复，检查恢复进程句柄失效、退出和启动失败后的重试 |
+| `.\ClockResumeTest.exe .\TaskbarChinaClock.exe --resize` | 检查桌面组件四边四角缩放、日期命中、尺寸恢复和吸附排列 |
 
 桌面检查的测试进程按 DPI 感知运行，布局跟随当前显示缩放，而不是被系统虚拟化成 96 DPI。在 125%、150% 这类非整数缩放的机器上，组件的手动尺寸按整 DIP 保存，拖动松手后对侧边缘可能有 1 个设备像素的取整误差，缩放检查对此留了余量；100% 缩放下仍要求完全吻合。
 
-主程序支持 `--show-panel`、`--settings`、`--settings:0` 至 `--settings:5`（5 直接打开「关于与更新」页）、`--agenda-demo`、`--list-demo`、`--picker-demo`、`--day-detail`、`--feishu-demo`、`--quota-demo` 等界面测试入口。可用 `--pretend-dock:left`、`--pretend-dock:top` 或 `--pretend-dock:right` 模拟任务栏停靠位置。
+主程序支持 `--show-panel`、`--settings`、`--agenda-demo`、`--list-demo`、`--picker-demo`、`--day-detail`、`--feishu-demo`、`--quota-demo` 等界面测试入口。`--settings:N` 按固定编号打开页面，0 为外观、1 为时钟、2 为日程与提醒、3 为备份与同步、4 为桌面、5 为关于与更新。可用 `--pretend-dock:left`、`--pretend-dock:top` 或 `--pretend-dock:right` 模拟任务栏停靠位置。模拟停靠时不启用宽时钟占位。
 
 ## 版本与程序更新
 
@@ -51,7 +56,7 @@ powershell -File scripts/verify.ps1
 
 ## 更新本地部署
 
-若使用 `%LocalAppData%\ChinaClock\` 里的部署副本，先确认目标目录，再运行下列命令。脚本会关闭该目录的时钟实例，替换程序后重新启动。
+若使用 `%LocalAppData%\ChinaClock\` 里的部署副本，先确认目标目录，保存未完成的编辑并从时钟右键菜单退出刻豆，再运行下列命令。部署脚本会强制结束该目录中仍在运行的时钟实例，替换程序后重新启动。
 
 ```powershell
 powershell -File scripts/build.ps1
@@ -98,7 +103,8 @@ powershell -File windows/tools/update-deploy.ps1
 ## 图标、截图与官网
 
 - 修改 `AppIcon.DrawMark` 后运行 `powershell -File windows/tools/make-ico.ps1` 并重新编译。详见[品牌与图标](brand/README.md)。
-- 使用 `scripts/site-shots.ps1` 在隔离目录生成示例截图。旧版 `windows/tools/oss-shots.ps1` 已停用。
+- 在 Windows 图形会话中运行 `powershell -NoProfile -File .\scripts\site-shots.ps1`。脚本默认读取仓库根目录已编译的 `TaskbarChinaClock.exe`，用隔离桌面和临时演示数据生成 15 张界面图及社交分享图，写入 `docs/`。可用 `-Executable` 指定程序路径，或用 `-OutputDirectory` 先输出到其他目录。官网尺寸以 100% 显示缩放为准。
+- 更新截图时，一并核对根目录 README、使用指南和官网的图注、尺寸与操作路径。主线预览功能与当前正式版有差异时，在下载入口附近标明。
 - [官网](https://oyjq0000.github.io/Tickumo/)由 GitHub Pages 发布 `main` 分支的 `docs/` 目录。源码为 `index.html` 和 `site.css`。
 
 ## 参考资料

@@ -59,7 +59,7 @@ code, kbd {
   font-family: Consolas, "Cascadia Mono", ui-monospace, "SF Mono", Menlo, monospace;
   font-size: .92em;
 }
-code { background: var(--lilac-soft); padding: .1em .4em; border-radius: 6px; }
+code { background: var(--lilac-soft); padding: .1em .4em; border-radius: 6px; overflow-wrap: anywhere; }
 kbd {
   background: var(--lilac-soft); border: 1px solid var(--line); border-bottom-width: 2px;
   padding: .05em .45em; border-radius: 6px; color: var(--ink-2);
@@ -170,6 +170,8 @@ p { margin: 0; }
 }
 
 /* 舞台：面板截图 + 底部任务栏 */
+.hero-preview { margin: 0; min-width: 0; }
+.hero-preview figcaption { margin-top: 14px; text-align: center; text-wrap: balance; color: var(--ink-2); font-size: 13px; }
 .stage {
   position: relative; border-radius: 24px; padding: 28px 28px 68px;
   background: linear-gradient(145deg, var(--lilac) 0%, #F6EEFF 55%, #FFF3D6 100%);
@@ -187,7 +189,8 @@ p { margin: 0; }
 }
 .taskbar img { height: 48px; width: auto; }
 @media (max-width: 980px) {
-  .hero-grid { grid-template-columns: 1fr; padding: 48px 0 48px; gap: 36px; }
+  .hero-grid { grid-template-columns: minmax(0, 1fr); padding: 48px 0; gap: 36px; }
+  .hero-preview { width: min(100%, 744px); margin: auto; }
   .stage { padding: 18px 18px 56px; }
   .taskbar { height: 52px; }
   .taskbar img { height: 40px; }
@@ -266,7 +269,7 @@ p { margin: 0; }
 }
 
 /* ---------- 截图画廊 ---------- */
-.gallery { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; margin-top: 40px; }
+.gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 40px; }
 .shot {
   display: flex; flex-direction: column; justify-content: center;
   background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-sm);
@@ -274,13 +277,11 @@ p { margin: 0; }
   transition: transform .2s ease;
 }
 .shot:hover { text-decoration: none; transform: translateY(-3px); }
-.shot img { width: 100%; border-radius: 8px; }
+.shot img { width: auto; max-width: 100%; margin: auto; border-radius: 8px; }
 .shot span { display: block; font-size: 13.5px; padding: 10px 4px 2px; color: var(--ink-3); }
-.shot-widget img { width: auto; max-width: 100%; margin: auto; }
-.shot-wide { grid-column: span 2; }   /* 当日详情大图独占一行，限制宽度避免放大发虚 */
-.shot-wide img { max-width: 720px; margin: 0 auto; }
+.shot-wide { grid-column: span 2; }
 @media (max-width: 620px) {
-  .gallery { grid-template-columns: 1fr; }
+  .gallery { grid-template-columns: minmax(0, 1fr); }
   .shot-wide { grid-column: span 1; }
 }
 
@@ -330,7 +331,7 @@ p { margin: 0; }
 .footer-brand img { border-radius: 10px; }
 .footer-name { font-weight: 700; }
 .footer-tag { color: var(--ink-3); font-size: 14px; }
-.footer-links { display: flex; gap: 22px; font-size: 15px; }
+.footer-links { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 15px; }
 .footer-links a { color: var(--ink-2); }
 .footer-note { grid-column: 1 / -1; color: var(--ink-3); font-size: 13.5px; }
 @media (max-width: 620px) {

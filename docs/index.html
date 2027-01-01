@@ -3,16 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>刻豆 · Tickumo — 小小一颗，记着每一刻</title>
-<meta name="description" content="刻豆 Tickumo：免费开源的 Windows 任务栏与 macOS 菜单栏日历。支持 ICS 订阅、飞书和 CalDAV 同步、日程提醒，可在桌面查看今日安排、倒数日和常驻月历。不改系统时区，退出即恢复。">
+<title>刻豆 Tickumo · Windows 任务栏时钟与 macOS 菜单栏日历</title>
+<meta name="description" content="刻豆是免费开源的 Windows 任务栏时钟与 macOS 菜单栏日历。查看北京时间、农历和调休，快速记录日程、设置提醒，支持 ICS 订阅、飞书和 CalDAV 同步。">
 <link rel="canonical" href="https://oyjq0000.github.io/Tickumo/">
 <meta name="theme-color" content="#FF6B28">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="刻豆 · Tickumo">
-<meta property="og:title" content="刻豆 · Tickumo — 小小一颗，记着每一刻">
-<meta property="og:description" content="Windows 任务栏与 macOS 菜单栏上的北京时间、农历、ICS 订阅与日程提醒，以及可按需开启的桌面伙伴和订阅额度。免费开源，不改系统时区，退出即恢复。">
+<meta property="og:title" content="刻豆 Tickumo · Windows 任务栏时钟与 macOS 菜单栏日历">
+<meta property="og:description" content="查看北京时间、农历与调休，记录日程、设置提醒。支持桌面组件、ICS 订阅、飞书和 CalDAV 同步，免费开源。">
 <meta property="og:url" content="https://oyjq0000.github.io/Tickumo/">
 <meta property="og:image" content="https://oyjq0000.github.io/Tickumo/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="刻豆 Tickumo 标志和带农历、调休标记的月历">
 <meta property="og:locale" content="zh_CN">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="brand/icon-small.svg" type="image/svg+xml">
@@ -60,7 +63,7 @@
     <div class="hero-copy">
       <p class="eyebrow">Windows 10 / 11 · macOS 13+ · 免费开源</p>
       <h1>小小一颗，<br>记着每一刻。</h1>
-      <p class="lead">在 Windows 任务栏或 Mac 菜单栏查看<strong>北京时间</strong>，点开月历就能查<strong>农历、节气、黄历和调休</strong>，记录日程、设置提醒。无需修改系统时区。</p>
+      <p class="lead">在 Windows 任务栏或 Mac 菜单栏查看<strong>北京时间</strong>，保留系统原有时区。点开月历查<strong>农历、节气和调休</strong>，输入「明天下午3点开会」就能记日程。</p>
       <div class="hero-actions">
         <a class="btn btn-primary" href="https://github.com/oyjq0000/Tickumo/releases/latest" data-pvuv-event="download_click" data-pvuv-platform="windows" data-pvuv-placement="hero" target="_blank" rel="noopener">下载 Windows 版<span class="ext" aria-hidden="true">↗</span></a>
         <a class="btn btn-ghost" href="https://github.com/oyjq0000/Tickumo/releases/tag/macos-v0.13.0-preview" data-pvuv-event="download_click" data-pvuv-platform="macos" data-pvuv-placement="hero" target="_blank" rel="noopener">macOS 预览版</a>
@@ -71,18 +74,21 @@
       </p>
       <ul class="hero-meta">
         <li>本地存储</li>
-        <li>零第三方依赖</li>
+        <li>支持双时区</li>
         <li>无需管理员权限</li>
         <li>本地数据可备份</li>
       </ul>
     </div>
 
-    <div class="stage" role="img" aria-label="刻豆界面：左侧是当日详情卡片，右侧是月历面板，底部任务栏显示北京时间">
-      <img class="stage-panel" src="day-detail.png" alt="刻豆日历面板与当日详情卡片：农历、黄历、日程与休班角标" width="708" height="624" fetchpriority="high">
-      <div class="taskbar">
-        <img src="clock.png" alt="任务栏时钟：10:44:20 星期四 2026/12/3" width="200" height="48">
+    <figure class="hero-preview">
+      <div class="stage">
+        <img class="stage-panel" src="day-detail.png" alt="刻豆月历与当日详情，包含农历、黄历、日程和休班角标" width="708" height="624" fetchpriority="high">
+        <div class="taskbar">
+          <img src="clock.png" alt="宽时钟同时显示时间、星期、公历和农历" width="200" height="48">
+        </div>
       </div>
-    </div>
+      <figcaption>Windows 主线预览 · v1.16 正式版暂不含宽时钟</figcaption>
+    </figure>
   </div>
 </section>
 
@@ -97,26 +103,26 @@
 
 <section id="features" class="section">
   <div class="wrap">
-    <h2 class="section-title">时钟 · 农历 · 日程，一颗豆子全包了</h2>
-    <p class="section-sub">C# / WinForms，使用 Windows 自带的 .NET Framework 编译，主程序为单个 EXE。</p>
+    <h2 class="section-title">从任务栏查看时间、农历和日程</h2>
+    <p class="section-sub">以下操作适用于 Windows。Mac 用户可查看<a href="https://github.com/oyjq0000/Tickumo/blob/main/macos/README.md">菜单栏与桌面组件指南</a>。</p>
     <div class="cards">
 
       <article class="card">
         <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
         <h3>任务栏时钟</h3>
-        <p>默认显示北京时间，主时区通过下拉选择常用城市或「跟随系统」。可选标准或紧凑双行模板，实时预览时间和日期的占宽。悬停可看农历、假期倒计时和今天的下一项日程，默认隐藏日程标题。全屏时自动隐藏时钟。</p>
+        <p>默认显示北京时间，可切换城市或跟随系统。选择「简洁」「大字」「农历」等模板，也能自定义两行内容、字体和位置。悬停查看假期倒计时和下一项日程，默认隐藏日程标题。</p>
       </article>
 
       <article class="card">
         <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg></div>
         <h3>农历 · 生肖 · 节气</h3>
-        <p>月历标出干支生肖年。点击月份标题，再点「选择年份」，就能查到每年春节是哪天。点开日期可看黄历、节气、月相和每日一言。字号可调至 200%，滚轮翻月，方向键移日，<kbd>T</kbd> 回到今天。</p>
+        <p>点击月份标题，再点「选择年份」，查看每年生肖和春节日期。点开日期可看黄历、节气、月相和每日一句。字号可调至 200%，滚轮翻月，方向键移日，<kbd>T</kbd> 回到今天。</p>
       </article>
 
       <article class="card">
         <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 3v4M16 3v4M4 9h16M9 15l2 2 4-4"/><rect x="3" y="5" width="18" height="16" rx="2"/></svg></div>
         <h3>假日休班一目了然</h3>
-        <p>自动接入 holiday-cn 开源数据，法定假日标「休」、调休补班标「班」，次年安排公布后无需更新程序。离线有内置法定假日兜底，也能在月历上直接点选手动标休/标班。</p>
+        <p>法定假日标「休」，调休补班标「班」。在「设置 → 日程与提醒」里可更新 holiday-cn 假日数据，也能逐日标记自己的休息日和补班日。</p>
       </article>
 
       <article class="card">
@@ -134,7 +140,7 @@
       <article class="card">
         <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><path d="M4 7h12M4 12h8M4 17h15"/></svg></div>
         <h3>订阅额度能量条</h3>
-        <p>自动发现 CC Switch 中已启用查询的来源，无需重填 Token 或接口地址。最多同时展示三个订阅，摘要优先五小时周期；默认每分钟刷新，也可手动刷新，重置时间按第一时区显示。</p>
+        <p>从本机 CC Switch 读取支持额度查询的来源，最多同时查看三个订阅。可自定义刷新间隔、低额提醒和能量条配色。</p>
       </article>
 
       <article class="card">
@@ -146,7 +152,7 @@
       <article class="card">
         <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="2"/><path d="M9 11h.01M15 11h.01M9 15h6M12 3v3M12 18v3"/></svg></div>
         <h3>接入本地 AI（MCP）</h3>
-        <p>内置 MCP stdio server，把日程暴露给 ZCode、Claude Desktop、Cursor 等本地 AI 宿主。一行配置，就能对 AI 说「看看我这周有什么安排」「把明天 15:00 的评审记到日历」。写入经校验、去重与原子写，绝不丢数据。</p>
+        <p>在「设置 → 备份与同步」预览 MCP 接入提示词。将桥接程序配置给可信的 AI 客户端后，它可以查询、新增、修改和删除本机日程。<a href="https://github.com/oyjq0000/Tickumo/blob/main/docs/mcp.md">查看接入步骤</a></p>
       </article>
 
       <article class="card">
@@ -156,7 +162,7 @@
       </article>
 
     </div>
-    <p class="more">还有深浅色主题与强调色、全局热键 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd>、任务栏四边停靠适配、explorer 重启自动恢复……<a href="https://github.com/oyjq0000/Tickumo#readme" target="_blank" rel="noopener">完整功能清单见 README</a>。</p>
+    <p class="more">中键点击时钟打开设置。可更改主题、强调色和月历工具栏，也可以为快速记日程设置全局快捷键。<a href="https://github.com/oyjq0000/Tickumo/blob/main/docs/guide.md" target="_blank" rel="noopener">查看 Windows 使用指南</a></p>
   </div>
 </section>
 
@@ -164,50 +170,70 @@
   <div class="wrap companion-grid">
     <figure class="companion-visual">
       <img src="companion-quota.png" alt="刻豆桌面伙伴与三条订阅额度能量条的实际收起界面" width="330" height="230" loading="lazy">
-      <figcaption>实际界面 · 人物与三条能量条同时显示</figcaption>
+      <figcaption>桌面伙伴与三条能量条 · 额度为演示数据</figcaption>
     </figure>
     <div class="companion-copy">
       <p class="eyebrow">桌面伙伴 · 订阅额度</p>
       <h2 class="section-title">人物有动作，<br>额度有数。</h2>
-      <p class="section-sub">不是另一张占满屏幕的面板。人物待在桌面一角，能量条保持小巧，需要时单击展开详情。</p>
+      <p class="section-sub">在「设置 → 桌面」分别开启桌面伙伴和订阅额度。单击能量条展开详情。</p>
       <dl class="companion-facts">
         <div>
-          <dt>少填，或者不填</dt>
-          <dd>检测到 CC Switch 后自动发现可用来源，当前使用优先，默认最多选三个；不必重新填写 Token 或接口地址。</dd>
+          <dt>选择订阅</dt>
+          <dd>首次开启优先选中 CC Switch 正在使用的来源，无需重填 Token 或接口地址。</dd>
         </div>
         <div>
-          <dt>外面简要，里面完整</dt>
-          <dd>收起时优先五小时周期，没有则显示每周；展开后查看多个周期、重置时间和更新时间，均按第一时区显示。</dd>
+          <dt>查看用量</dt>
+          <dd>收起时优先显示五小时额度，其次为每周额度。展开后可查看各周期的余额，重置时间和更新时间都按主时区显示。</dd>
         </div>
         <div>
-          <dt>各管各的，也彼此配合</dt>
-          <dd>人物和额度可分别启停。只有当前展示的全部订阅都确认偏低或耗尽，人物才进入低能量状态。</dd>
+          <dt>低额提醒</dt>
+          <dd>只有当前展示的全部订阅都确认偏低或耗尽，桌面伙伴才会进入低能量状态。</dd>
         </div>
       </dl>
-      <p class="companion-note">默认每 1 分钟刷新，可调整频率；切换账号后在「设置 → 桌面」点「订阅额度」右侧的「调整」，重新扫描并立即刷新。自定义人物只需替换对应动作的 PNG 和清单，缺图自动跳过。</p>
+      <p class="companion-note">默认每分钟刷新。切换账号后，点「订阅额度」右侧的「调整」，先「重新扫描」，再「立即刷新」。<a href="https://github.com/oyjq0000/Tickumo/blob/main/docs/quota.md">额度设置</a> · <a href="https://github.com/oyjq0000/Tickumo/blob/main/docs/companion-actions.md">替换人物动作</a></p>
     </div>
   </div>
 </section>
 
 <section id="shots" class="section">
   <div class="wrap">
-    <h2 class="section-title">看看长什么样</h2>
-    <p class="section-sub">点击图片查看原尺寸。</p>
+    <h2 class="section-title">Windows 界面预览</h2>
+    <p class="section-sub">截图来自主线预览版，点击可看原图。v1.16 正式版的设置布局和部分按钮名称不同，暂未提供「公历与农历」模板和宽时钟模式。</p>
     <div class="gallery">
+      <a class="shot" href="appearance.png" target="_blank" rel="noopener">
+        <img src="appearance.png" alt="外观设置中的主题、强调色和日历字号" width="720" height="520" loading="lazy">
+        <span>外观 · 选择主题和强调色，预览日历字号</span>
+      </a>
+      <a class="shot" href="settings.png" target="_blank" rel="noopener">
+        <img src="settings.png" alt="时钟设置中的时区、点击操作和悬停提示" width="720" height="520" loading="lazy">
+        <span>时钟 · 选择主时区和第二时区，设置鼠标操作</span>
+      </a>
+      <a class="shot" href="taskbar-time.png" target="_blank" rel="noopener">
+        <img src="taskbar-time.png" alt="任务栏时间设置已开启宽时钟模式，预览公历与农历模板" width="480" height="500" loading="lazy">
+        <span>任务栏时间 · 选择时钟模板，实时预览两行排版</span>
+      </a>
+      <a class="shot" href="feishu-sync.png" target="_blank" rel="noopener">
+        <img src="feishu-sync.png" alt="首次连接飞书日历的凭据表单和接入教程入口" width="520" height="374" loading="lazy">
+        <span>飞书同步 · 填写应用凭据和飞书手机号</span>
+      </a>
       <a class="shot shot-wide" href="day-detail.png" target="_blank" rel="noopener">
         <img src="day-detail.png" alt="月历面板与当日详情卡片" width="708" height="624" loading="lazy">
-        <span>当日详情 · 在「…」中记日程、添加生日或自定义工具栏</span>
+        <span>当日详情 · 查看日程、黄历和每日一句</span>
       </a>
-      <a class="shot shot-widget" href="widget-today.png" target="_blank" rel="noopener">
+      <a class="shot" href="widget-today.png" target="_blank" rel="noopener">
         <img src="widget-today.png" alt="今日小卡展开后显示今明两天的三项日程" width="288" height="213" loading="lazy">
         <span>今日小卡 · 展开查看接下来的安排</span>
       </a>
-      <a class="shot shot-widget" href="widget-month.png" target="_blank" rel="noopener">
-        <img src="widget-month.png" alt="常驻月历标出除夕、春节和丁未羊年起始日" width="331" height="324" loading="lazy">
+      <a class="shot" href="widget-month.png" target="_blank" rel="noopener">
+        <img src="widget-month.png" alt="常驻月历标出周数和丁未羊年起始日" width="354" height="308" loading="lazy">
         <span>常驻月历 · 春节所在月标注生肖切换日</span>
       </a>
-      <a class="shot shot-wide" href="agenda-delay.png" target="_blank" rel="noopener">
-        <img src="agenda-delay.png" alt="两项安排同时到点，勾选其中一项推迟 5 分钟" width="432" height="292" loading="lazy" style="max-width:432px">
+      <a class="shot" href="agenda-editor.png" target="_blank" rel="noopener">
+        <img src="agenda-editor.png" alt="日程编辑器中的多行输入和保存预览" width="408" height="362" loading="lazy">
+        <span>日程编辑 · 每行一条，保存前核对日期和时间</span>
+      </a>
+      <a class="shot" href="agenda-delay.png" target="_blank" rel="noopener">
+        <img src="agenda-delay.png" alt="多条日程同时到点，可选中部分日程推迟 5 分钟" width="432" height="292" loading="lazy">
         <span>稍后提醒 · 只推迟勾选的日程</span>
       </a>
       <a class="shot" href="panel-light.png" target="_blank" rel="noopener">
@@ -216,27 +242,15 @@
       </a>
       <a class="shot" href="panel-dark.png" target="_blank" rel="noopener">
         <img src="panel-dark.png" alt="深色月历面板" width="464" height="624" loading="lazy">
-        <span>月历面板 · 深色（跟随系统）</span>
+        <span>月历面板 · 深色</span>
       </a>
       <a class="shot" href="agenda-list.png" target="_blank" rel="noopener">
         <img src="agenda-list.png" alt="近期日程列表" width="464" height="624" loading="lazy">
-        <span>近期日程：未来 14 天</span>
+        <span>近期日程 · 从今天起的 14 天</span>
       </a>
       <a class="shot" href="picker.png" target="_blank" rel="noopener">
         <img src="picker.png" alt="年份选择器列出干支生肖和正月初一的公历日期" width="464" height="624" loading="lazy">
         <span>年份选择器 · 查生肖和春节日期</span>
-      </a>
-      <a class="shot" href="settings.png" target="_blank" rel="noopener">
-        <img src="settings.png" alt="设置窗口的「时钟」页" width="720" height="520" loading="lazy">
-        <span>设置窗口：主时区通过下拉选择跟随系统或城市</span>
-      </a>
-      <a class="shot" href="taskbar-time.png" target="_blank" rel="noopener">
-        <img src="taskbar-time.png" alt="任务栏时间设置弹窗：字号、显示项、快捷格式与实时预览" width="440" height="450" loading="lazy">
-        <span>任务栏时间：集中调整，实时预览</span>
-      </a>
-      <a class="shot" href="feishu-sync.png" target="_blank" rel="noopener">
-        <img src="feishu-sync.png" alt="飞书同步状态卡片" width="519" height="397" loading="lazy">
-        <span>飞书同步：已连接 · 自动同步中</span>
       </a>
     </div>
   </div>
@@ -253,7 +267,7 @@
         <li><strong>使用</strong>　左键点击时钟或按 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd> 打开月历，右键可新建日程或打开设置。选择「退出刻豆」即可恢复系统时钟。</li>
         <li><strong>更新</strong>　在「设置 → 关于与更新」里点「检查更新」查看更新日志并确认升级，默认不自动检查版本。v1.13 及更早版本请先退出刻豆，手动替换程序文件。</li>
       </ol>
-      <p class="req">系统要求：Windows 10 / 11，.NET Framework 4.8（系统自带）。无需安装，无需管理员权限。</p>
+      <p class="req">Windows 10 / 11 需具备 .NET Framework 4.8。刻豆解压即可运行，无需管理员权限。<a href="https://github.com/oyjq0000/Tickumo/blob/v1.16/docs/guide.md">v1.16 正式版指南</a></p>
     </div>
     <aside class="dl-card">
       <img src="brand/icon.svg" alt="" width="96" height="96">
@@ -280,7 +294,11 @@
     </details>
     <details>
       <summary>支持多显示器或任务栏竖排吗？</summary>
-      <p>Windows 版时钟覆盖主显示器的任务栏；任务栏停靠在下、左、顶、右都会自动适配定位与面板锚点（Windows 11 原生仅支持底部停靠，其余需 ExplorerPatcher 等工具）。</p>
+      <p>Windows 版覆盖主显示器的时钟。普通模式根据任务栏停靠边调整时钟和月历的位置。宽时钟模式仅适用于部分 Windows 11 主屏横向任务栏。</p>
+    </details>
+    <details>
+      <summary>怎样让任务栏同时显示公历和农历？</summary>
+      <p>在「设置 → 时钟 → 任务栏时间 → 调整」选择「自定义」，第二行输入 <code>M/d {农历}</code>。主线预览版还可直接选择「公历与农历」模板。空间不足时可开启<a href="https://github.com/oyjq0000/Tickumo/blob/main/docs/guide.md#宽时钟模式">宽时钟模式</a>，或减小字号。</p>
     </details>
     <details>
       <summary>生肖年从哪一天开始？</summary>
