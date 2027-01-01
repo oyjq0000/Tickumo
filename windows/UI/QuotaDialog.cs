@@ -235,9 +235,8 @@ namespace ChinaClock
 
         private void ChooseQuotaColor(int index)
         {
-            using (ColorDialog dialog = new ColorDialog())
+            using (var dialog = new AnchoredColorDialog(_quotaColorButtons[index], Scale(6)))
             {
-                dialog.FullOpen = true;
                 dialog.Color = QuotaAppearance.ForHealth((QuotaHealth)index, P);
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
                 string value = QuotaAppearance.Html(dialog.Color);

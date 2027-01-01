@@ -23,6 +23,7 @@ namespace ChinaClock
             CalendarTodayBadgeRendering(check);
             SettingsHeaderRendering(check);
             SettingsSmallScreen(check);
+            ColorDialogPlacement(check);
             SettingsFontPreviews(check);
             TaskbarFormatRollback(check);
             SecondTimezoneSetting(check);
@@ -1100,6 +1101,31 @@ namespace ChinaClock
                         HasWindowBorder(form, frame, form.ClientRectangle, colors.WindowBorder)
                         && Math.Abs(colors.WindowBorder.R - colors.Back.R) > Math.Abs(colors.Border.R - colors.Back.R), "");
                 }
+            }
+        }
+
+        private static void ColorDialogPlacement(Action<string, bool, string> check)
+        {
+            foreach (int dpi in new[] { 96, 120, 144 })
+            {
+                Func<int, int> s = n => (int)Math.Round(n * dpi / 96.0);
+                var area = new Rectangle(-s(1920), -60, s(1920), s(1040));
+                var size = new Size(s(526), s(418));
+                var button = new Rectangle(-s(102), area.Bottom - s(356), s(76), s(30));
+                int gap = s(6);
+                Func<Rectangle> popup = () => new Rectangle(AnchoredColorDialog.Position(button, size, area, gap), size);
+                Rectangle above = popup();
+                check("右下角选色框贴在按钮上方 " + dpi + " DPI", area.Contains(above)
+                    && above.Right == button.Right && above.Bottom == button.Top - gap, above.ToString());
+                button.Location = area.Location;
+                Rectangle below = popup();
+                check("副屏左上角选色框向下展开 " + dpi + " DPI", area.Contains(below)
+                    && below.Left == area.Left && below.Top == button.Bottom + gap, below.ToString());
+                area.Height = s(600);
+                button.Location = new Point(-s(102), area.Top + s(280));
+                Rectangle side = popup();
+                check("矮屏选色框移至按钮左边 " + dpi + " DPI", area.Contains(side)
+                    && side.Right == button.Left - gap, side.ToString());
             }
         }
 

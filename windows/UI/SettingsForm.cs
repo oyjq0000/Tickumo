@@ -569,9 +569,8 @@ namespace ChinaClock
             _sheet.PlaceIn(pn, custom, pn.Width - custom.Width);
             custom.Click += delegate
             {
-                using (ColorDialog cd = new ColorDialog())
+                using (var cd = new AnchoredColorDialog(custom, Scale(6)))
                 {
-                    cd.FullOpen = true;
                     try { cd.Color = ColorTranslator.FromHtml(_accent); } catch { }
                     if (cd.ShowDialog(this) == DialogResult.OK)
                     {
