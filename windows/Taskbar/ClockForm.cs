@@ -781,10 +781,11 @@ namespace ChinaClock
         {
             if (_settings == null || _settings.IsDisposed) return;
             Form f = _settings;
-            // 设置页的日历预览只用于展示，拉回设置时不能把焦点交给它。
+            // 遮罩在弹窗加载时才挂到同一个 owner，常是 OwnedForms 的最后一项。
+            // 每一层都只拉回实际窗口，否则置顶遮罩会盖住弹窗的关闭按钮。
             while (true)
             {
-                Form child = Array.FindLast(f.OwnedForms, owned => owned.Visible &&
+                Form child = Array.FindLast(f.OwnedForms, owned => owned.Visible && !(owned is ThemedDialog.DialogShade) &&
                     !(f == _settings && owned is CalendarPanel));
                 if (child == null) break;
                 f = child;

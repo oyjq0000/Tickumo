@@ -176,6 +176,7 @@ namespace ChinaClock
         {
             foreach (Form form in Application.OpenForms)
                 if (!form.IsDisposed && !(form is ClockForm || form is SettingsForm || form is CalendarPanel ||
+                    form is UpdateDialog || form is ThemedDialog.DialogShade ||
                     form is DesktopWidgetForm || form is DesktopOverlayForm)) return true;
             foreach (var source in IcsSubscriptions.All) if (source.Busy) return true;
             return FeishuSync.InProgress || CalDavSync.InProgress;
@@ -190,7 +191,7 @@ namespace ChinaClock
             return "程序目录不可写或文件被占用，请手动下载";
         }
 
-        // owner 是「关于与更新」页所在的设置窗：下载期间它被关闭就取消重启。restart 在替换成功后关闭设置与时钟。
+        // 下载期间关闭更新弹窗或设置窗就取消重启。提交成功后再退出模态循环、关闭设置与时钟。
         internal void Install(Form owner, Action restart)
         {
             if (clock == null || Checking || Installing || Latest == null || Latest.Digest == null ||

@@ -67,23 +67,28 @@ namespace ChinaClock
             base.OnLoad(e);
             if (Owner != null)
             {
-                // 月历窗体含详情卡预留区，只以可见的月历和它所在的屏幕定位。
-                CalendarPanel calendar = Owner as CalendarPanel;
-                Rectangle ow = calendar == null ? Owner.Bounds : calendar.CalendarScreenBounds;
-                Rectangle wa = Screen.FromRectangle(ow).WorkingArea;
-                int x = ow.Left + (ow.Width - Width) / 2;
-                int y = ow.Top + (ow.Height - Height) / 2;
-                // 夹回工作区：owner 贴边或弹窗大于 owner 时不至于跑出屏幕
-                Location = new Point(Math.Max(wa.Left, Math.Min(x, wa.Right - Width)),
-                    Math.Max(wa.Top, Math.Min(y, wa.Bottom - Height)));
+                CenterOnOwner();
                 // 只压暗直接父窗。独立打开的编辑器、月历和非模态教程保持可见。
                 if (Modal && (Owner is SettingsForm || Owner is ThemedDialog) && Owner.Visible && _shade == null)
                 {
-                    _shade = new DialogShade(Owner, Scale(10), P.Dark);
+                    _shade = new DialogShade(this, Scale(10), P.Dark);
                     _shade.Show(Owner);
                     _shade.Enabled = false;
                 }
             }
+        }
+
+        protected void CenterOnOwner()
+        {
+            // 月历窗体含详情卡预留区，只以可见的月历和它所在的屏幕定位。
+            CalendarPanel calendar = Owner as CalendarPanel;
+            Rectangle ow = calendar == null ? Owner.Bounds : calendar.CalendarScreenBounds;
+            Rectangle wa = Screen.FromRectangle(ow).WorkingArea;
+            int x = ow.Left + (ow.Width - Width) / 2;
+            int y = ow.Top + (ow.Height - Height) / 2;
+            // 夹回工作区：owner 贴边或弹窗大于 owner 时不至于跑出屏幕
+            Location = new Point(Math.Max(wa.Left, Math.Min(x, wa.Right - Width)),
+                Math.Max(wa.Top, Math.Min(y, wa.Bottom - Height)));
         }
 
         protected override void OnVisibleChanged(EventArgs e)
@@ -100,14 +105,15 @@ namespace ChinaClock
         }
 
         // 与父窗一起最小化、移动和关闭，不抢焦点、不进任务栏，也不截取父窗中的凭据。
-        private sealed class DialogShade : Form
+        internal sealed class DialogShade : Form
         {
-            private readonly Form _parent;
+            private readonly Form _parent, _dialog;
             private readonly int _radius;
 
-            internal DialogShade(Form parent, int radius, bool dark)
+            internal DialogShade(ThemedDialog dialog, int radius, bool dark)
             {
-                _parent = parent;
+                _parent = dialog.Owner;
+                _dialog = dialog;
                 _radius = radius;
                 AutoScaleMode = AutoScaleMode.None;
                 FormBorderStyle = FormBorderStyle.None;
@@ -116,17 +122,41 @@ namespace ChinaClock
                 BackColor = dark ? Color.Black : Color.FromArgb(21, 18, 34);
                 Opacity = dark ? .32 : .15;
                 FollowParent(null, EventArgs.Empty);
-                parent.LocationChanged += FollowParent;
-                parent.SizeChanged += FollowParent;
+                _parent.LocationChanged += FollowParent;
+                _parent.SizeChanged += FollowParent;
+                _dialog.LocationChanged += UpdateClip;
+                _dialog.SizeChanged += UpdateClip;
             }
 
             protected override bool ShowWithoutActivation { get { return true; } }
+
+            protected override CreateParams CreateParams
+            {
+                get
+                {
+                    CreateParams cp = base.CreateParams;
+                    cp.ExStyle |= 0x08000000 | 0x20; // WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
+                    return cp;
+                }
+            }
 
             private void FollowParent(object sender, EventArgs e)
             {
                 if (_parent.WindowState == FormWindowState.Minimized) return;
                 Bounds = _parent.Bounds;
-                Region = UiDraw.WindowRegion(ClientRectangle, _radius);
+                UpdateClip(sender, e);
+            }
+
+            // 遮罩只画在父窗露出的部分。即使系统恢复窗口时调换了同级窗口的顺序，
+            // 也不会压暗弹窗或截走它的点击。拖动弹窗和更新日志改变高度时同步裁剪。
+            private void UpdateClip(object sender, EventArgs e)
+            {
+                Region backdrop = UiDraw.WindowRegion(ClientRectangle, _radius);
+                Rectangle cutout = _dialog.Bounds;
+                cutout.Offset(-Left, -Top);
+                if (cutout.IntersectsWith(ClientRectangle))
+                    using (Region hole = UiDraw.WindowRegion(cutout, _radius)) backdrop.Exclude(hole);
+                Region = backdrop;
             }
 
             protected override void Dispose(bool disposing)
@@ -135,6 +165,8 @@ namespace ChinaClock
                 {
                     _parent.LocationChanged -= FollowParent;
                     _parent.SizeChanged -= FollowParent;
+                    _dialog.LocationChanged -= UpdateClip;
+                    _dialog.SizeChanged -= UpdateClip;
                 }
                 base.Dispose(disposing);
             }

@@ -527,6 +527,80 @@ internal static class ClockResumeTest
         }
     }
 
+    // A disabled layered shade can intercept both title-bar and child-control clicks.
+    // Test actual desktop hit targets, not just the controls' Visible/Enabled state.
+    private static void CheckUpdateHitTargets(Form clock, Form owner, Form dialog, Control primary)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var close = (Rectangle)dialog.GetType().BaseType.GetField("_closeRect", fields).GetValue(dialog);
+        Point point = new Point(close.Left + close.Width / 2, close.Top + close.Height / 2);
+        Form shade = owner.OwnedForms.Single(w => w.GetType().Name == "DialogShade");
+        Action check = delegate
+        {
+            Application.DoEvents();
+            if (WindowFromPoint(dialog.PointToScreen(point)) != dialog.Handle ||
+                WindowFromPoint(primary.PointToScreen(new Point(primary.Width / 2, primary.Height / 2))) != primary.Handle)
+                throw new Exception("Update close or confirmation button is covered after raising settings.");
+            if (IsWindowEnabled(owner.Handle) || IsWindowEnabled(shade.Handle))
+                throw new Exception("Reactivating the update dialog enabled the backdrop or owner.");
+        };
+        check();
+        using (var other = new Form { StartPosition = FormStartPosition.Manual, Bounds = dialog.Bounds })
+        {
+            other.Show();
+            other.Activate();
+            Application.DoEvents();
+            if (!IsAbove(other, dialog)) throw new Exception("Could not cover settings before reactivation.");
+            // The clock click and global shortcut bring the active dialog back via RaiseSettings.
+            clock.GetType().GetMethod("SmartPanelToggle", fields).Invoke(clock, null);
+            check();
+            if (!IsAbove(dialog, shade) || !IsAbove(shade, owner) || dialog.TopMost || shade.TopMost)
+                throw new Exception("Raising settings restored the wrong window order.");
+        }
+        // Even a transient z-order change must not leave an unclickable dialog.
+        shade.TopMost = true;
+        shade.TopMost = false;
+        check();
+        dialog.Left = owner.Left + (owner.Width - dialog.Width) / 4;
+        check();
+        IntPtr target = WindowFromPoint(dialog.PointToScreen(point));
+        if (target != dialog.Handle) throw new Exception("Close no longer hits the update dialog.");
+        SendMessage(target, 0x0201, (IntPtr)1, (IntPtr)(point.X | (point.Y << 16))); // WM_LBUTTONDOWN
+        if (dialog.DialogResult == DialogResult.None) throw new Exception("Update title-bar close did not dismiss the modal.");
+    }
+
+    // Use the cached release entry so ShowDialog runs normally without contacting GitHub.
+    private static void InspectUpdateDialog(Form owner, Control entry, Action<Form> inspect)
+    {
+        if (!entry.Enabled || entry.Text != "查看更新") throw new Exception("No entry for the cached release.");
+        Exception failure = null;
+        Form dialog = null;
+        using (var timer = new System.Windows.Forms.Timer { Interval = 60 })
+        {
+            timer.Tick += delegate
+            {
+                dialog = Application.OpenForms.Cast<Form>().FirstOrDefault(w => w.Modal && w.Visible);
+                if (dialog == null) return;
+                timer.Stop();
+                try
+                {
+                    if (dialog.GetType().Name != "UpdateDialog" || dialog.Owner != owner || IsWindowEnabled(owner.Handle) ||
+                        !Screen.FromControl(owner).WorkingArea.Contains(dialog.Bounds))
+                        throw new Exception("The update must open in a visible modal owned by Settings.");
+                    inspect(dialog);
+                }
+                catch (Exception ex) { failure = ex; }
+                finally { if (dialog.Visible) dialog.Close(); }
+            };
+            timer.Start();
+            typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(entry, new object[] { EventArgs.Empty });
+        }
+        if (failure != null) throw new Exception("Update dialog check failed.", failure);
+        if (dialog == null || !dialog.IsDisposed || !IsWindowEnabled(owner.Handle))
+            throw new Exception("The update dialog did not open, dispose or release Settings.");
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void CheckAboutPage(Assembly app, string data)
     {
@@ -570,85 +644,131 @@ internal static class ClockResumeTest
                 var status = service.GetField("Status", f);
                 var content = (Panel)t.GetField("_content", f).GetValue(form);
                 var versionLabel = (Label)t.GetField("_aboutVersion", f).GetValue(form);
-                var heading = (Label)t.GetField("_aboutHeading", f).GetValue(form);
-                var notes = (Label)t.GetField("_aboutNotes", f).GetValue(form);
-                var log = (Panel)t.GetField("_aboutScroll", f).GetValue(form);
                 var check = (Control)t.GetField("_aboutCheck", f).GetValue(form);
-                var primary = (Control)t.GetField("_aboutPrimary", f).GetValue(form);
-                var later = (Control)t.GetField("_aboutLater", f).GetValue(form);
-                var skip = (Control)t.GetField("_aboutSkip", f).GetValue(form);
                 var auto = (CheckBox)t.GetField("_cbAutoUpdate", f).GetValue(form);
-                float scale = (float)t.GetField("_s", f).GetValue(form);
-                int blockTop = (int)t.GetField("_aboutBlockTop", f).GetValue(form);
-                Func<int, int> px = delegate(int v) { return (int)Math.Round(v * scale); };
-                // The result block stays collapsed until the user asks, so the rows below follow the version row.
-                if ((bool)checking.GetValue(updates) || auto.Checked || heading.Visible || log.Visible ||
-                    !versionLabel.Text.Contains("尚未检查更新") || check.Text != "检查更新" || !check.Enabled ||
-                    primary.Visible || later.Visible || skip.Visible || auto.Top >= blockTop + px(58))
-                    throw new Exception("Opening the page started a check, showed the result block or offered an action: " + heading.Text);
-                // Simulate an in-flight request. The regular desktop suite stays offline.
-                checking.SetValue(updates, true);
-                refresh();
-                if (heading.Text != "正在检查更新…" || check.Enabled || primary.Visible || !log.Visible || auto.Top < log.Bottom)
-                    throw new Exception("The result block did not expand on request, or an update action was available early.");
-                checking.SetValue(updates, false);
-                status.SetValue(updates, "连接失败，请检查网络或手动下载");
-                refresh();
-                if (heading.Text != "暂时无法检查更新" || check.Text != "重新检查" || !check.Enabled || !notes.Text.Contains("连接失败"))
-                    throw new Exception("No retry.");
-                status.SetValue(updates, null);
-                latest.SetValue(updates, Activator.CreateInstance(releaseType, f, null, new object[] { "v0.1", null, "" }, null));
-                refresh();
-                if (check.Text != "重新检查" || !notes.Text.Contains("暂无") || primary.Visible || heading.Text.Contains("v0.1") ||
-                    log.Height >= px(112) || log.VerticalScroll.Visible)
-                    throw new Exception("Downgrade, missing log or an empty frame around a one-line log.");
-                latest.SetValue(updates, Activator.CreateInstance(releaseType, f, null,
-                    new object[] { newer, null, "手动升级。" }, null));
-                refresh();
-                if (heading.Text != "发现新版本 " + newer || primary.Text != "手动下载" ||
-                    !primary.Visible || !later.Visible || !skip.Visible ||
-                    (bool)primary.GetType().GetField("Primary", f).GetValue(primary) ||
-                    (Color)primary.GetType().GetField("TextC", f).GetValue(primary) == Color.White)
-                    throw new Exception("Offered an unverified update or hid the manual download button.");
+                int row = auto.Top;
+                if ((bool)checking.GetValue(updates) || auto.Checked || !versionLabel.Text.Contains("尚未检查更新") ||
+                    check.Text != "检查更新" || !check.Enabled || content.VerticalScroll.Visible)
+                    throw new Exception("Opening About started a check or displayed an expanded result.");
                 string sample = "•  精简月历底栏，常用操作更容易找到。\r\n\r\n" +
                     "•  调整桌面组件的圆角和边框，让卡片与壁纸自然过渡。\r\n\r\n" +
                     "•  修复自定义工具栏偶尔被月历遮挡的问题。";
-                latest.SetValue(updates, Activator.CreateInstance(releaseType, f, null,
-                    new object[] { newer, new string('a', 64), sample }, null));
-                state.GetType().GetField("Known", f).SetValue(state, newer);
+                string digest = new string('a', 64);
+                Action<string, string, string> release = delegate(string tag, string hash, string text)
+                {
+                    latest.SetValue(updates, Activator.CreateInstance(releaseType, f, null, new object[] { tag, hash, text }, null));
+                    state.GetType().GetField("Known", f).SetValue(state, tag);
+                    refresh();
+                };
+                // A background check can change the entry, but must not move the rows or steal focus.
+                checking.SetValue(updates, true);
                 refresh();
-                Snapshot(form, "update" + suffix);
-                if (heading.Text != "发现新版本 " + newer || primary.Text != "确认更新" || !primary.Visible || !primary.Enabled ||
-                    !(bool)primary.GetType().GetField("Primary", f).GetValue(primary) ||
-                    !HasDarkTextOnOrange(primary) ||
-                    notes.UseMnemonic || !notes.Text.Contains("圆角") || (bool)installing.GetValue(updates) || (bool)editing.Invoke(null, null))
-                    throw new Exception("Missing release details or confirmation.");
-                // A long log scrolls inside the capped box instead of stretching the page.
-                latest.SetValue(updates, Activator.CreateInstance(releaseType, f, null,
-                    new object[] { newer, new string('a', 64), sample + "\r\n\r\n" + sample + "\r\n\r\n" + sample }, null));
-                refresh();
-                if (log.Height != px(112) || !log.VerticalScroll.Visible)
-                    throw new Exception("Long changelog is not scrolled inside the log box.");
-                // 更新状态可以在用户下滚到「自动检查更新」之后刷新，重排不能改变行距或滚动位置。
-                content.AutoScrollPosition = new Point(0, content.DisplayRectangle.Height);
-                Application.DoEvents();
-                int scroll = content.AutoScrollPosition.Y, titleY = heading.Top, rowY = auto.Top;
-                refresh();
-                if (scroll >= 0 || content.AutoScrollPosition.Y != scroll || heading.Top != titleY || auto.Top != rowY)
-                    throw new Exception("Refreshing a scrolled About page moved its rows.");
-                content.AutoScrollPosition = Point.Empty;
+                if (check.Enabled || auto.Top != row) throw new Exception("An in-flight check moved rows or allowed a second check.");
+                checking.SetValue(updates, false);
+                release(newer, digest, sample);
+                if (auto.Top != row || content.VerticalScroll.Visible || form.OwnedForms.Any(w => w.Visible && w.Modal) ||
+                    content.Controls.Cast<Control>().Any(c => c.Visible && (c is Panel && ((Panel)c).AutoScroll ||
+                        c.Text == "确认更新" || c.Text == "明天提醒" || c.Text == "跳过此版")))
+                    throw new Exception("An update expanded About or appeared without a user request.");
                 foreach (Control c in content.Controls)
                     if (c.Left < 0 || c.Right > content.ClientSize.Width)
                         throw new Exception("Page overflow: " + c.Text);
-                using (var editor = new Form())
+
+                Func<Form, string, Control> field = (d, name) => (Control)d.GetType().GetField(name, f).GetValue(d);
+                InspectUpdateDialog(form, check, delegate(Form dialog)
                 {
-                    editor.Show();
-                    if (!(bool)editing.Invoke(null, null)) throw new Exception("Restart allowed with editor open.");
-                    click.Invoke(primary, new object[] { EventArgs.Empty });
-                    if ((bool)installing.GetValue(updates) || status.GetValue(updates) == null)
-                        throw new Exception("Editor did not block install.");
+                    var notes = (Label)field(dialog, "_notes");
+                    var log = (Panel)field(dialog, "_scroll");
+                    var primary = field(dialog, "_primary");
+                    var later = field(dialog, "_later");
+                    var skip = field(dialog, "_skip");
+                    var retry = field(dialog, "_retry");
+                    Snapshot(dialog, "update" + suffix);
+                    if (dialog.Text != "发现新版本 " + newer || primary.Text != "确认更新" || !primary.Visible || !primary.Enabled ||
+                        !(bool)primary.GetType().GetField("Primary", f).GetValue(primary) || !HasDarkTextOnOrange(primary) ||
+                        notes.UseMnemonic || !notes.Text.Contains("圆角") || (bool)installing.GetValue(updates) || (bool)editing.Invoke(null, null))
+                        throw new Exception("Missing release details, unsafe confirmation or dialog blocked its own update.");
+
+                    checking.SetValue(updates, true);
+                    refresh();
+                    if (dialog.Text != "正在检查更新…" || primary.Visible || later.Visible || skip.Visible || retry.Enabled && retry.Visible)
+                        throw new Exception("An update action was available before the check completed.");
+                    checking.SetValue(updates, false);
+                    latest.SetValue(updates, null);
+                    status.SetValue(updates, "连接失败，请检查网络或手动下载");
+                    refresh();
+                    if (dialog.Text != "暂时无法检查更新" || !retry.Visible || !retry.Enabled || retry.Text != "重新检查" ||
+                        !notes.Text.Contains("连接失败") || primary.Visible)
+                        throw new Exception("No retry or stale update action after a failed check.");
+                    status.SetValue(updates, null);
+                    release("v0.1", null, "");
+                    if (!notes.Text.Contains("暂无") || primary.Visible || dialog.Text.Contains("v0.1") || log.VerticalScroll.Visible)
+                        throw new Exception("Downgrade, missing log or a scrollbar around a one-line log.");
+                    release(newer, null, "手动升级。");
+                    if (dialog.Text != "发现新版本 " + newer || primary.Text != "手动下载" ||
+                        !primary.Visible || !later.Visible || !skip.Visible ||
+                        (bool)primary.GetType().GetField("Primary", f).GetValue(primary) ||
+                        (Color)primary.GetType().GetField("TextC", f).GetValue(primary) == Color.White)
+                        throw new Exception("Offered an unverified update or hid the manual download button.");
+
+                    release(newer, digest, string.Join("\r\n\r\n", Enumerable.Repeat(sample, 8)));
+                    if (!log.VerticalScroll.Visible || log.HorizontalScroll.Visible || content.VerticalScroll.Visible || auto.Top != row)
+                        throw new Exception("Only the release notes should scroll.");
+                    var actions = new[] { retry, later, skip, primary };
+                    var positions = actions.Select(c => c.Bounds).ToArray();
+                    log.AutoScrollPosition = new Point(0, log.DisplayRectangle.Height);
+                    refresh();
+                    if (log.AutoScrollPosition.Y >= 0 || !positions.SequenceEqual(actions.Select(c => c.Bounds)) ||
+                        actions.Any(c => !c.Visible || !dialog.ClientRectangle.Contains(c.Bounds) || c.Top < log.Bottom ||
+                            actions.Any(other => other != c && other.Bounds.IntersectsWith(c.Bounds))) ||
+                        form.OwnedForms.Count(w => w.Modal && w.Visible) != 1)
+                        throw new Exception("Refreshing long notes lost the scroll position, covered actions or duplicated the modal.");
+
+                    using (var editor = new Form())
+                    {
+                        editor.Show();
+                        if (!(bool)editing.Invoke(null, null)) throw new Exception("Restart allowed with editor open.");
+                        click.Invoke(primary, new object[] { EventArgs.Empty });
+                        if ((bool)installing.GetValue(updates) || status.GetValue(updates) == null ||
+                            !field(dialog, "_hint").Text.Contains("编辑"))
+                            throw new Exception("Editor did not block install or the warning was hidden.");
+                    }
+                    status.SetValue(updates, null);
+                    dialog.GetType().GetMethod("ProcessCmdKey", f).Invoke(dialog, new object[] { new Message(), Keys.Escape });
+                    if (dialog.DialogResult == DialogResult.None) throw new Exception("Escape did not dismiss the update dialog.");
+                });
+                refresh();
+                Func<string, string> choice = name => (string)state.GetType().GetField(name, f).GetValue(state);
+                if (choice("Skipped") != "" || choice("Later") != "" || auto.Top != row || (bool)installing.GetValue(updates))
+                    throw new Exception("Closing the dialog must not skip, defer or start the release.");
+                InspectUpdateDialog(form, check, delegate(Form dialog)
+                {
+                    CheckUpdateHitTargets(clock, form, dialog, field(dialog, "_primary"));
+                });
+                if (choice("Skipped") != "" || choice("Later") != "" || (bool)installing.GetValue(updates))
+                    throw new Exception("Clicking close must not choose an update action.");
+                // Finishing a retry after dismissal must update only the page, without reopening stale UI.
+                InspectUpdateDialog(form, check, delegate(Form dialog)
+                {
+                    checking.SetValue(updates, true);
+                    refresh();
+                    dialog.Close();
+                });
+                checking.SetValue(updates, false);
+                release(newer, digest, sample);
+                if (form.OwnedForms.Any(w => w.Visible && w.Modal) || !check.Enabled || auto.Top != row)
+                    throw new Exception("A late result reopened the dialog or disabled the entry.");
+                foreach (bool skip in new[] { false, true })
+                {
+                    InspectUpdateDialog(form, check, delegate(Form dialog)
+                    {
+                        click.Invoke(field(dialog, skip ? "_skip" : "_later"), new object[] { EventArgs.Empty });
+                        if (dialog.DialogResult == DialogResult.None || choice(skip ? "Skipped" : "Later") != newer)
+                            throw new Exception("Defer/skip did not record the release and dismiss the dialog.");
+                    });
+                    if (!versionLabel.Text.Contains((skip ? "已跳过 " : "明天提醒 ") + newer))
+                        throw new Exception("About did not reflect the choice made in the update dialog.");
                 }
-                status.SetValue(updates, null);
                 // Automatic checks stay off until the user chooses; the choice is what gets persisted.
                 auto.Checked = true;
                 if (!(bool)state.GetType().GetField("Automatic", f).GetValue(state) ||
@@ -658,11 +778,19 @@ internal static class ClockResumeTest
                 if ((bool)state.GetType().GetField("Automatic", f).GetValue(state) ||
                     !File.ReadAllText(preferences).Contains("\"auto\":false,\"autoChosen\":true"))
                     throw new Exception("Turning automatic checks off was not saved.");
-                installing.SetValue(updates, true);
-                refresh();
-                if (primary.Visible || later.Visible || skip.Visible || check.Enabled)
-                    throw new Exception("Double confirmation enabled.");
+                InspectUpdateDialog(form, check, delegate(Form dialog)
+                {
+                    installing.SetValue(updates, true);
+                    refresh();
+                    if (dialog.Text != "正在下载并校验…" ||
+                        new[] { "_primary", "_later", "_skip", "_retry" }.Any(name => field(dialog, name).Visible))
+                        throw new Exception("Double confirmation enabled.");
+                    dialog.Close();
+                });
+                if (!(bool)service.GetField("CancelRestart", f).GetValue(updates) || check.Enabled)
+                    throw new Exception("Closing the update dialog did not cancel restart or exposed a second install.");
                 // Closing settings while the package is being verified cancels the restart.
+                service.GetField("CancelRestart", f).SetValue(updates, false);
                 form.Close();
                 if (!(bool)service.GetField("CancelRestart", f).GetValue(updates))
                     throw new Exception("Closing settings failed to cancel restart.");
@@ -670,7 +798,7 @@ internal static class ClockResumeTest
                 clock.Close();
             }
         }
-        Console.WriteLine("PASS About page: collapsed until asked, no check on open, retry, changelog, manual download, confirmation, editor and restart guards, automatic choice in both themes.");
+        Console.WriteLine("PASS About page and update modal: no background popup, retry, scrolling, manual download, confirmation, reopen, defer, skip, editor and restart guards in both themes.");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
