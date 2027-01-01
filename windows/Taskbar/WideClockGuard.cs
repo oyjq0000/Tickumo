@@ -3,14 +3,25 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace ChinaClock
 {
     internal sealed partial class ClockForm
     {
+        private readonly object _wideGuardLock = new object();
         private Process _wideGuard;
+        private int _wideGuardPid;
+        private DateTime _wideGuardStarted, _wideGuardRetryAt;
         private EventWaitHandle _wideStop;
+        private string _wideStopName;
+
+        // The UI thread also receives tray/fullscreen callbacks. Avoid pumping
+        // messages in the middle of a guard check or the startup handshake.
+        [DllImport("kernel32.dll")]
+        private static extern uint WaitForSingleObject(SafeHandle handle, uint milliseconds);
+        private const uint GuardWaitTimeout = 258;
 
         // Keep the updater's single application payload. Never run an unchecked
         // file from the cache, even when a previous launch already populated it.
@@ -61,34 +72,94 @@ namespace ChinaClock
 
         private bool EnsureWideGuard()
         {
-            if (_wideGuard != null) return !_wideGuard.HasExited;
-            string id = Guid.NewGuid().ToString("N");
+            return TryArmWideGuard(StartWideGuard);
+        }
+
+        // A lost managed handle does not mean the helper has exited. Reopen
+        // only the original process, never a later user of the same PID.
+        private bool WideGuardAlive()
+        {
+            if (_wideGuard == null) return false;
             try
             {
-                using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\Tickumo.Ready." + id))
-                {
-                    _wideStop = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\Tickumo.Stop." + id);
-                    _wideGuard = StartWideGuard(id);
-                    if (_wideGuard != null && ready.WaitOne(1500) && !_wideGuard.HasExited) return true;
-                }
+                return WaitForSingleObject(_wideGuard.SafeHandle, 0) == GuardWaitTimeout;
             }
-            catch (Exception ex) { Debug.WriteLine(ex); }
-            StopWideGuard();
-            return false;
+            catch (InvalidOperationException) // includes ObjectDisposedException
+            {
+                Process reopened = Process.GetProcessById(_wideGuardPid);
+                try
+                {
+                    if (reopened.StartTime != _wideGuardStarted ||
+                        WaitForSingleObject(reopened.SafeHandle, 0) != GuardWaitTimeout) return false;
+                    _wideGuard.Dispose();
+                    _wideGuard = reopened;
+                    return true;
+                }
+                finally { if (_wideGuard != reopened) reopened.Dispose(); }
+            }
+        }
+
+        private bool TryArmWideGuard(Func<string, Process> start)
+        {
+            lock (_wideGuardLock)
+            {
+                if (DateTime.UtcNow < _wideGuardRetryAt || (_wideGuard == null && _wideStop != null)) return false;
+                try
+                {
+                    if (WideGuardAlive()) return true;
+                    StopWideGuard();
+                    string id = Guid.NewGuid().ToString("N");
+                    using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\Tickumo.Ready." + id))
+                    {
+                        _wideStopName = @"Local\Tickumo.Stop." + id;
+                        var stop = _wideStop = new EventWaitHandle(false, EventResetMode.ManualReset, _wideStopName);
+                        var process = start(id);
+                        // A reentrant Stop already signalled this launch. Do not
+                        // publish a cancelled process over a newer guard.
+                        if (stop != _wideStop)
+                        {
+                            if (process != null) process.Dispose();
+                            return false;
+                        }
+                        _wideGuard = process;
+                        if (process != null && WaitForSingleObject(ready.SafeWaitHandle, 1500) == 0 &&
+                            WaitForSingleObject(process.SafeHandle, 0) == GuardWaitTimeout)
+                        {
+                            _wideGuardPid = process.Id;
+                            _wideGuardStarted = process.StartTime;
+                            return true;
+                        }
+                    }
+                }
+                catch (Exception ex) { Debug.WriteLine(ex); }
+                StopWideGuard();
+                _wideGuardRetryAt = DateTime.UtcNow.AddSeconds(4);
+                return false;
+            }
         }
 
         private void StopWideGuard()
         {
-            if (_wideStop != null)
+            lock (_wideGuardLock)
             {
-                _wideStop.Set();
-                _wideStop.Dispose();
-                _wideStop = null;
-            }
-            if (_wideGuard != null)
-            {
-                _wideGuard.Dispose();
-                _wideGuard = null;
+                using (var process = _wideGuard)
+                using (var stop = _wideStop)
+                {
+                    string name = _wideStopName;
+                    _wideStopName = null;
+                    _wideStop = null;
+                    _wideGuardPid = 0;
+                    _wideGuardStarted = default(DateTime);
+                    _wideGuard = null;
+                    if (stop == null) return;
+                    try { stop.Set(); }
+                    catch (ObjectDisposedException)
+                    {
+                        // The helper holds the other end of this named event.
+                        try { using (var signal = EventWaitHandle.OpenExisting(name)) signal.Set(); }
+                        catch (WaitHandleCannotBeOpenedException) { } // already gone
+                    }
+                }
             }
         }
     }

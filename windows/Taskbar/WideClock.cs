@@ -14,7 +14,7 @@ namespace ChinaClock
         private Size _wideOriginal;
         private bool _wideFailed, _wideSuspended;
         private DateTime _wideChangedAt;
-        internal bool WideClockUnavailable { get { return Settings.WideClock && _wideFailed; } }
+        internal bool WideClockUnavailable { get { return Settings.WideClock && (_wideFailed || DateTime.UtcNow < _wideGuardRetryAt); } }
 
         private static int WideTextWidth(string text, int pixels)
         {
@@ -96,12 +96,20 @@ namespace ChinaClock
             IntPtr bridge = FindWindowEx(_trayHwnd, IntPtr.Zero, BridgeClass, null);
             bool ours = bridge != IntPtr.Zero && bridge == _wideBridge && _wideTray == _trayHwnd &&
                 _wideOriginal == _trayRect.Size && BridgeMatches(bridge, _trayRect, _wideShift);
-            if (ours && !EnsureWideGuard()) return FailWideClock(r);
+            if (!ours)
+            {
+                RestoreWideClock();
+                if (!BridgeMatches(bridge, _trayRect, 0)) return FailWideClock(r);
+            }
+            if (!EnsureWideGuard())
+            {
+                // A temporary helper failure should not disable wide mode until recalibration.
+                RestoreWideClock();
+                return r;
+            }
             if (!ours || shift != _wideShift)
             {
-                if (!ours) RestoreWideClock();
-                if ((!ours && (!BridgeMatches(bridge, _trayRect, 0) || !EnsureWideGuard())) ||
-                    (ours && !SetProp(bridge, PreviousKey, new IntPtr(_wideShift))) ||
+                if ((ours && !SetProp(bridge, PreviousKey, new IntPtr(_wideShift))) ||
                     !MarkReservation(bridge, _trayRect.Width, shift))
                     return FailWideClock(r);
                 if (!SetBridgeWidth(bridge, _trayRect.Size, shift))

@@ -180,7 +180,62 @@ internal static class ClockResumeTest
                 if (!guard.WaitForExit(3000) || guard.ExitCode != 0) throw new Exception("Native helper did not stop cleanly.");
             }
         }
+        CheckWideGuard(type, helper, owner);
         Console.WriteLine("PASS native recovery handshake, ownership, interrupted resize, repeat cleanup and external layout changes.");
+    }
+
+    private static void CheckWideGuard(Type type, string helper, IntPtr owner)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        using (var clock = (Form)Activator.CreateInstance(type, false, -1, false, false, false, false, false, false, true))
+        {
+            var arm = type.GetMethod("TryArmWideGuard", flags);
+            var guard = type.GetField("_wideGuard", flags);
+            var stop = type.GetField("_wideStop", flags);
+            Action release = () => type.GetMethod("StopWideGuard", flags).Invoke(clock, null);
+            int launches = 0;
+            Func<string, Process> launch = id => {
+                launches++;
+                return Process.Start(new ProcessStartInfo(helper, owner.ToInt32() + " " + id) { UseShellExecute = false });
+            };
+            Func<bool> ensure = () => (bool)arm.Invoke(clock, new object[] { launch });
+            try
+            {
+                if (!ensure()) throw new Exception("Could not arm the isolated helper.");
+                using (var first = Process.GetProcessById(((Process)guard.GetValue(clock)).Id))
+                {
+                    ((Process)guard.GetValue(clock)).SafeHandle.Dispose();
+                    if (!ensure()) throw new Exception("A closed safe handle disabled the clock.");
+                    ((Process)guard.GetValue(clock)).Dispose();
+                    if (!ensure() || launches != 1 || ((Process)guard.GetValue(clock)).Id != first.Id)
+                        throw new Exception("A disposed wrapper replaced a live helper.");
+                    first.Kill();
+                    if (!first.WaitForExit(3000) || !ensure() || launches != 2)
+                        throw new Exception("The exited helper was not replaced exactly once.");
+                }
+                using (var second = Process.GetProcessById(((Process)guard.GetValue(clock)).Id))
+                {
+                    ((EventWaitHandle)stop.GetValue(clock)).Dispose();
+                    release();
+                    release();
+                    if (!second.WaitForExit(3000))
+                        throw new Exception("The helper failed to stop after losing the event handle.");
+                }
+                Func<string, Process> fail = id => { throw new IOException("Test launch failure"); };
+                if ((bool)arm.Invoke(clock, new object[] { fail }) || ensure() || launches != 2 ||
+                    guard.GetValue(clock) != null || stop.GetValue(clock) != null)
+                    throw new Exception("A failed launch left stale state or triggered an immediate retry.");
+                type.GetField("_wideGuardRetryAt", flags).SetValue(clock, DateTime.MinValue);
+                if (!ensure() || launches != 3) throw new Exception("The helper did not retry.");
+                using (var last = Process.GetProcessById(((Process)guard.GetValue(clock)).Id))
+                {
+                    release();
+                    if (!last.WaitForExit(3000)) throw new Exception("Retry leaked a helper.");
+                }
+            }
+            finally { release(); }
+        }
+        Console.WriteLine("PASS wide guard handle recovery, helper exit, repeat stop and launch retry.");
     }
 
     // Do not initialize WinForms until the thread has switched desktops.
